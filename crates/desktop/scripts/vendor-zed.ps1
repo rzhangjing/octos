@@ -67,6 +67,24 @@ $removedList = @()
 $removedPath = Join-Path $PSScriptRoot 'removed-crates.txt'
 if (Test-Path $removedPath) { $removedList = Get-Content $removedPath | Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object { $_.Trim() } }
 $srcFiles = Get-RelativeFiles $Source | Where-Object { $rel = $_; -not ($removedList | Where-Object { $rel.StartsWith($_) }) }
+
+# Directory renames (upstream path -> local path), see renamed-crates.txt.
+$renamedPath = Join-Path $PSScriptRoot 'renamed-crates.txt'
+$renames = @()
+if (Test-Path $renamedPath) {
+    $renames = Get-Content $renamedPath | Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object {
+        $parts = $_ -split '->'
+        [pscustomobject]@{ From = $parts[0].Trim().TrimEnd('/'); To = $parts[1].Trim().TrimEnd('/') }
+    }
+}
+function Get-DestRel([string]$rel) {
+    foreach ($r in $renames) {
+        if ($rel -eq $r.From -or $rel.StartsWith($r.From + '/')) {
+            return $r.To + $rel.Substring($r.From.Length)
+        }
+    }
+    return $rel
+}
 Write-Host "上游文件数 = $($srcFiles.Count)"
 
 switch ($Mode) {
@@ -100,9 +118,10 @@ switch ($Mode) {
             $expected = $lock.files.$rel
             if ($null -eq $expected) { $drift += $rel; continue }
             if ($srcHash -ne $expected) { $drift += $rel; continue }
-            $dst = Join-Path $dest $rel
-            if (-not (Test-Path $dst)) { $missing += $rel; continue }
-            if ((Get-NormalizedHash $dst) -ne $srcHash) { $changed += $rel }
+            $dstRel = Get-DestRel $rel
+            $dst = Join-Path $dest $dstRel
+            if (-not (Test-Path $dst)) { $missing += $dstRel; continue }
+            if ((Get-NormalizedHash $dst) -ne $srcHash) { $changed += $dstRel }
         }
         $expectedPath = Join-Path $PSScriptRoot 'expected-changes.txt'
         $expected = @()
@@ -123,7 +142,7 @@ switch ($Mode) {
         $copied = 0
         foreach ($rel in $srcFiles) {
             $src = Join-Path $Source $rel
-            $dst = Join-Path $dest $rel
+            $dst = Join-Path $dest (Get-DestRel $rel)
             $need = $true
             if (Test-Path $dst) {
                 if ((Get-NormalizedHash $dst) -eq (Get-NormalizedHash $src)) { $need = $false }

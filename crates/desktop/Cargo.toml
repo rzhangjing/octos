@@ -211,7 +211,7 @@ members = [
     "crates/workspace",
     "crates/worktree",
     "crates/worktree_benchmarks",
-    "crates/zed",
+    "crates/ewfuse",
     "crates/zed_actions",
     "crates/zed_credentials_provider",
     "crates/zed_env_vars",
@@ -221,7 +221,7 @@ members = [
     "crates/ztracing",
     "crates/ztracing_macro",
 ]
-default-members = ["crates/zed"]
+default-members = ["crates/ewfuse"]
 
 [workspace.package]
 publish = false
