@@ -317,3 +317,16 @@ cargo build -p zed -p cli
 - 已完成：结构验收（补丁面逐条分类，无渲染代码改动）+ 5 张真实截图（首启、工作台、设置、Agent 空态、命令面板）；
 - 待人工：项目面板、终端、搜索、agent 对话/工具卡片/审批（清单见下）；
 - 该部分标记为"环境阻塞"，不计入本仓库可自动验收的范围。
+### 第 21 轮：清理未使用的 gpui 子树
+
+`crates/desktop` 里原有 13 个 `gpui*` 目录。换底后依赖全部走 crates.io 的 `gpui-pre 0.3.14`，
+只有 **`gpui_tokio` 仍在用**（12 个 crate 依赖它，而 registry 上没有 `gpui-pre-tokio` 对应包）。
+
+| 处置 | 内容 |
+| --- | --- |
+| 删除 12 个未使用 crate | `gpui`、`gpui_apple`、`gpui_ios`、`gpui_linux`、`gpui_macos`、`gpui_macros`、`gpui_platform`、`gpui_shared_string`、`gpui_util`、`gpui_web`、`gpui_wgpu`、`gpui_windows`（源码共 11 MB） |
+| workspace members | 235 → **222**（同时移除了之前裁剪的 20 个，现在是 222 个成员） |
+| 保留 | `crates/gpui_tokio`（仍以 path 依赖被 agent / zed / language_models 等 12 个 crate 使用） |
+| 登记 | 12 条写入 `scripts/removed-crates.txt`，`vendor-zed -Check` 仍为 缺失 10 / 被改 41 / 漂移 0 |
+
+验证：`cargo check -p zed`、`cargo build -p zed` 均通过（1m53s），二进制 513.6 MB 不变。

@@ -20,3 +20,16 @@ crates/x_ai_subscribed
 crates/openai_subscribed
 crates/opencode
 crates/language_models_cloud
+# [换底] gpui 子树由 crates.io 的 gpui-pre 0.3.14 提供（与 zed@f126950 逐字节一致），以下目录已删除
+crates/gpui
+crates/gpui_apple
+crates/gpui_ios
+crates/gpui_linux
+crates/gpui_macos
+crates/gpui_macros
+crates/gpui_platform
+crates/gpui_shared_string
+crates/gpui_util
+crates/gpui_web
+crates/gpui_wgpu
+crates/gpui_windows
