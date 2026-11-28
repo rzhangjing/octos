@@ -87,7 +87,6 @@ members = [
     "crates/grammars",
     "crates/hang_telemetry",
     "crates/html_to_markdown",
-    "crates/http_client",
     "crates/http_client_tls",
     "crates/http_proxy",
     "crates/icons",
@@ -148,7 +147,6 @@ members = [
     "crates/proto",
     "crates/proxy_handshake",
     "crates/recent_projects",
-    "crates/refineable",
     "crates/release_channel",
     "crates/remote",
     "crates/remote_connection",
@@ -159,7 +157,6 @@ members = [
     "crates/rpc",
     "crates/sandbox",
     "crates/sandbox_linux",
-    "crates/scheduler",
     "crates/schema_generator",
     "crates/search",
     "crates/session",
@@ -403,7 +400,6 @@ rope = { path = "crates/rope" }
 rpc = { path = "crates/rpc" }
 sandbox = { path = "crates/sandbox" }
 sandbox_linux = { path = "crates/sandbox_linux" }
-scheduler = { path = "crates/scheduler" }
 search = { path = "crates/search" }
 session = { path = "crates/session" }
 settings = { path = "crates/settings" }

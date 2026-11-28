@@ -330,3 +330,28 @@ cargo build -p zed -p cli
 | 登记 | 12 条写入 `scripts/removed-crates.txt`，`vendor-zed -Check` 仍为 缺失 10 / 被改 41 / 漂移 0 |
 
 验证：`cargo check -p zed`、`cargo build -p zed` 均通过（1m53s），二进制 513.6 MB 不变。
+### 第 22 轮：清理"无依赖方"的 crate
+
+方法：`cargo metadata --filter-platform x86_64-pc-windows-gnu` + 解析 `resolve.nodes`，
+统计每个 workspace member 的**入度**（有多少其它 member 依赖它）；入度为 0 且不是 bin 入口的即为候选死代码。
+
+**本轮删除（确认无任何依赖方）**
+
+| crate | 体积 | 原因 |
+| --- | --- | --- |
+| `crates/http_client` | 19 KB | 工作区依赖已指向 `gpui-pre-http-client` |
+| `crates/refineable` | 23 KB | 已指向 `gpui-pre-refineable`（`theme`/`theme_settings` 仍写 `refineable.workspace`，解析到 registry） |
+| `crates/scheduler` | 106 KB | 无 crate 依赖（协作移除后残留），workspace 依赖行一并删除 |
+| `crates/edit_prediction_cli` | 728 KB | 不在 members 里的孤儿目录 |
+| `crates/eval_cli` | 331 KB | 同上 |
+
+members 223 → **219**；`cargo check/build -p zed` 通过，exe 513.6 MB 不变；源码 69.3 MB。
+
+**仍为零入度但有保留理由**
+
+| crate | 体积 | 结论 |
+| --- | --- | --- |
+| `sandbox_linux` | 374 KB | `zed` 在 Linux 下依赖（cfg 门控），Windows 过滤后入度为 0 属正常 |
+| `extension_api` | 177 KB | 第三方扩展 SDK，不链进 app，但要保留才能构建/校验扩展 |
+| `explorer_command_injector` | 18 KB | Windows 资源管理器右键集成（安装器用），cdylib 不链进 app |
+| 7 个 bench crate | 172 KB | 纯基准测试（`agent_ui_benchmarks`/`bench_metrics`/`benchmarks`/`editor_benchmarks`/`fs_benchmarks`/`project_benchmarks`/`worktree_benchmarks`），产品不需要，可按需删除 |

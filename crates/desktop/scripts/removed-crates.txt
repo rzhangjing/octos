@@ -33,3 +33,10 @@ crates/gpui_util
 crates/gpui_web
 crates/gpui_wgpu
 crates/gpui_windows
+# [换底/瘦身] 以下 crate 已无任何依赖方，删除
+crates/http_client
+crates/refineable
+crates/scheduler
+# [瘦身] 不在 workspace members 里的孤儿目录
+crates/edit_prediction_cli
+crates/eval_cli
