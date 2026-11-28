@@ -1,0 +1,24 @@
+From: ewfuse port
+Subject: [PATCH 0001] util: dev_repo_root() 也接受 .ewfuse-root 标记
+
+原因：调试构建下 fs_embed! 在运行时从“最近的 .git 祖先目录/assets”读资源。
+本子树位于 octos 仓库内，最近的 .git 是 E:\Rust\octos，导致它去找
+octos/assets/settings/default.json（不存在）并 panic。
+
+改法：在 .git 之外再接受一个 .ewfuse-root 标记文件（子树根已放置空的该文件）。
+影响：仅 dev 构建的资源定位；release 构建内嵌资源，行为不变。
+
+warning: in the working copy of 'crates/util/src/util.rs', LF will be replaced by CRLF the next time Git touches it
+diff --git a/crates/util/src/util.rs b/crates/util/src/util.rs
+index a06f850ed..699804b42 100644
+--- a/crates/util/src/util.rs
++++ b/crates/util/src/util.rs
+@@ -689,7 +689,7 @@ pub fn dev_repo_root() -> Option<&'static std::path::Path> {
+             Some(
+                 start
+                     .ancestors()
+-                    .find(|dir| dir.join(".git").exists())?
++                    .find(|dir| dir.join(".git").exists() || dir.join(".ewfuse-root").exists())?
+                     .to_path_buf(),
+             )
+         })

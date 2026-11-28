@@ -1,0 +1,24 @@
+Subject: [PATCH 0002] 二进制改名 ewfuse
+
+把 [[bin]] name 与 default-run 从 zed 改为 ewfuse；不涉及任何渲染/UI 代码。
+
+--- a/crates/zed/Cargo.toml
++++ b/crates/zed/Cargo.toml
+@@ -6,7 +6,7 @@ version = "1.31.0"
+ publish.workspace = true
+ license = "GPL-3.0-or-later"
+ authors = ["Zed Team <hi@zed.dev>"]
+-default-run = "zed"
++default-run = "ewfuse"
+ 
+ [lints]
+ workspace = true
+@@ -55,7 +55,7 @@ visual-tests = [
+ ]
+ 
+ [[bin]]
+-name = "zed"
++name = "ewfuse"
+ path = "src/main.rs"
+ 
+ [[bin]]

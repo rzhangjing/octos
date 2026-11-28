@@ -1,0 +1,199 @@
+Subject: [PATCH 0007] 只注册本地模型 provider
+
+ewfuse 不接云端模型服务。register_language_model_providers() 里保留
+  Ollama / LM Studio / llama.cpp（本地）与 register_compatible_providers()（用户自定义 OpenAI 兼容端点），
+注释掉 Cloud(zed.dev) / Anthropic / OpenAI / DeepSeek / Google / Mistral / Bedrock / OpenRouter /
+Vercel AI Gateway / xAI(含 Subscribed)。crate 依赖与实现均保留，便于回退。
+
+--- a/crates/language_models/src/language_models.rs
++++ b/crates/language_models/src/language_models.rs
+@@ -232,30 +232,30 @@ fn register_language_model_providers(
+     credentials_provider: Arc<dyn CredentialsProvider>,
+     cx: &mut Context<LanguageModelRegistry>,
+ ) {
+-    registry.register_provider(
+-        Arc::new(CloudLanguageModelProvider::new(
+-            user_store,
+-            client.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
+-    registry.register_provider(
+-        Arc::new(AnthropicLanguageModelProvider::new(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
+-    registry.register_provider(
+-        Arc::new(OpenAiLanguageModelProvider::new(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(CloudLanguageModelProvider::new(
++    // user_store,
++    // client.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(AnthropicLanguageModelProvider::new(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(OpenAiLanguageModelProvider::new(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
+     registry.register_provider(
+         Arc::new(OllamaLanguageModelProvider::new(
+             client.http_client(),
+@@ -280,70 +280,70 @@ fn register_language_model_providers(
+         )),
+         cx,
+     );
+-    registry.register_provider(
+-        Arc::new(DeepSeekLanguageModelProvider::new(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
+-    registry.register_provider(
+-        Arc::new(GoogleLanguageModelProvider::new(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
+-    registry.register_provider(
+-        MistralLanguageModelProvider::global(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        ),
+-        cx,
+-    );
+-    registry.register_provider(
+-        Arc::new(BedrockLanguageModelProvider::new(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
+-    registry.register_provider(
+-        Arc::new(OpenRouterLanguageModelProvider::new(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
+-    registry.register_provider(
+-        Arc::new(VercelAiGatewayLanguageModelProvider::new(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
+-    registry.register_provider(
+-        Arc::new(XAiLanguageModelProvider::new(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
+-    registry.register_provider(
+-        Arc::new(XAiSubscribedProvider::new(
+-            client.http_client(),
+-            credentials_provider.clone(),
+-            cx,
+-        )),
+-        cx,
+-    );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(DeepSeekLanguageModelProvider::new(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(GoogleLanguageModelProvider::new(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // MistralLanguageModelProvider::global(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // ),
++    // cx,
++    // );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(BedrockLanguageModelProvider::new(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(OpenRouterLanguageModelProvider::new(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(VercelAiGatewayLanguageModelProvider::new(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(XAiLanguageModelProvider::new(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
++    // [ewfuse P3] 不需要云 provider：registry.register_provider(
++    // Arc::new(XAiSubscribedProvider::new(
++    // client.http_client(),
++    // credentials_provider.clone(),
++    // cx,
++    // )),
++    // cx,
++    // );
+     registry.register_provider(
+         Arc::new(OpenCodeLanguageModelProvider::new(
+             client.http_client(),

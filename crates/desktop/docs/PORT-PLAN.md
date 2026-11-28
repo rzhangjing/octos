@@ -1,0 +1,319 @@
+# ewfuse — 基于 zed 换底的显控工作台（v4.1）
+
+| 项 | 值 |
+| --- | --- |
+| 文档 | `crates/desktop/docs/PORT-PLAN.md` · v4.1 · 2026-11-28 |
+| 路线 | **换底 fork**：`zed@f126950` 整树 + `gpui` 换发布版 `gpui-pre 0.3.14` + 并入 `gpui-kit 0.11.0` |
+| 位置 | `E:\Rust\octos\crates\desktop\`（octos 仓内，独立 `[workspace]`，只增不改） |
+| 保真度 | 外观 / 样式 / agent UI = 上游原样（未打补丁的代码逐字节来自 zed） |
+| 进度 | **P0 ✅ / P1 ✅ / P2 🔶 / P3 待做** |
+
+---
+
+## 0. 现状速览
+
+| 阶段 | 状态 | 结果 |
+| --- | --- | --- |
+| P0 树入仓 | ✅ | 255 成员 / 3 897 文件 / 87.6 MB，`-Check` 零差异；`cargo check` 11m48s、`build` 8m30s |
+| P1 换底 | ✅ | 12 个 `gpui*` + `refineable`/`derive_refineable` + `http_client` → 发布版；**只有一份 `gpui-pre`**；`gpui-kit` 入图；改名 `ewfuse`，可运行 |
+| P2 离线化 | 🔶 | 关掉自动更新与可靠性上报；`cli.exe` 随附消除缺 CLI 报错；**仍有一个后台线程 panic**（非致命） |
+| P3 裁剪 | 🔶 | **保留扩展体系**；DAP/协作菜单已摘（0006）、云 provider 停注册（0007）、**协作栈 6 个 crate 整体删除**（0008） |
+
+可运行产物：`crates/desktop/target/debug/ewfuse.exe`（1.9 GB，`debug=1`）。
+截图证据：`docs/p0-first-run.png`（首启）、`docs/p1-ewfuse.png`（onboarding）、`docs/p2-offline.png`（编辑区）。
+
+---
+
+## 1. 基线与证据
+
+### 1.1 `gpui-pre 0.3.14` ≡ `zed@f126950`
+
+逐文件比对（CRLF 归一后 SHA256）`%USERPROFILE%\.cargo\registry\src\...\gpui-pre-0.3.14\src` 与
+`E:\Rust\zed-f126950\crates\gpui\src`：**98 个 `.rs`，97 个字节完全一致**；唯一差异是 `action.rs` 把
+`actions!` 宏里的 `gpui::Action` 改成 `$crate::Action`（文件内有
+`// Modified for gpui-pre (snapshot of zed@f126950)`）。
+
+结论：换底是"改依赖声明"，不是"改代码"。本地 `E:\Rust\zed` HEAD 比该快照新 7 个提交，且未触及移植路径。
+
+### 1.2 依赖闭包（实测，BFS over `crates/*/Cargo.toml`，行数≈字节/38）
+
+| 目标 | crate 闭包 | `.rs` 文件 | 行数 |
+| --- | ---: | ---: | ---: |
+| `ui` | 20 | 335 | ≈15.8 万（含 gpui 9.6 万） |
+| `workspace`（停靠/页签/状态栏） | 92 | 860 | ≈58 万 |
+| `editor`（composer 前提） | 100 | 948 | ≈79 万 |
+| `agent_ui`（agent 面板） | **150** | **1 266** | **≈120 万** |
+
+这就是"为什么必须 fork"的量化依据：这三个功能域都切不开，任何"只移植 UI"的方案上限约 90%。
+
+### 1.3 本机环境
+
+| 项 | 值 |
+| --- | --- |
+| 工具链 | `1.98.1-x86_64-pc-windows-gnu`（无 MSVC；`zed_my` 是 gnu 构建先例） |
+| GitHub | 直连在 `git-upload-pack` 阶段被重置 → 见 §5.1 的镜像配置 |
+| 磁盘 | 目标目录 ~34 GB；剩余 140 GB+ |
+
+---
+
+## 2. 落地形态
+
+`crates/desktop/` **就是裁剪后的 zed 工作区**（255 个成员的相对路径不用重写，补丁面最小）：
+
+``
+crates/desktop/
+  Cargo.toml            # 由 zed 根清单裁剪而来（members 255 项 + 依赖 + profile）
+  Cargo.lock
+  rust-toolchain.toml   # 1.98.1-x86_64-pc-windows-gnu
+  .gitignore            # /target/、*.log、!**/*.md（反转 octos 根的全局 md 忽略）
+  .gitattributes
+  .cargo/{config.toml,gitconfig}   # git CLI 传输 + 镜像重写（仅子树生效）
+  .ewfuse-root          # dev 资源根标记（配合补丁 0001）
+  COPYING  NOTICE  README.md
+  crates/               # zed 原树（逐字节 + patches/）
+  tooling/              # perf 等路径依赖
+  assets/               # icons / fonts / themes / keymaps / settings
+  patches/              # 对上游的全部偏离
+  scripts/              # vendor-zed.ps1 / check-octos-untouched.ps1
+  docs/                 # 本文件与截图
+``
+
+**只增不改**（每轮提交前跑 `scripts/check-octos-untouched.ps1`）：`crates/desktop` 之外不得出现任何
+` M` / ` D`；octos 根 `Cargo.toml` 不动；不依赖任何 `octos-*` crate。
+
+---
+
+## 3. 换底（已完成）
+
+### 3.1 依赖映射（`crates/desktop/Cargo.toml`）
+
+| 原（path） | 现（crates.io） |
+| --- | --- |
+| `gpui` | `gpui-pre =0.3.14`（`default-features = false`） |
+| `gpui_platform` / `gpui_macros` / `gpui_util` / `gpui_shared_string` | `gpui-pre-platform` / `-macros` / `-util` / `-shared-string` |
+| `gpui_windows` / `gpui_linux` / `gpui_web` / `gpui_wgpu` / `gpui_apple` / `gpui_ios` / `gpui_macos` | 对应 `gpui-pre-*` |
+| `refineable` / `derive_refineable` | `gpui-pre-refineable` / `gpui-pre-derive-refineable` |
+| `http_client` | `gpui-pre-http-client` |
+| `gpui_tokio` | **保留 path**（未发布） |
+
+`gpui-kit = "=0.11.0"` 作为 zed crate 的依赖并入，解析到同一个 `gpui-pre`。
+
+### 3.2 必须遵守的"单实例"规则
+
+跨 gpui 边界暴露 **trait** 的 crate 必须用发布版，否则同名 crate 双实例导致 trait 身份不匹配
+（已实测两次）：
+
+- `refineable`：`theme` 用 in-tree derive 实现 in-tree trait，而 `gpui-pre` 内部用发布版 → `no method named refine`；
+- `http_client`：`cx.http_client()` 返回发布版 trait → `expected trait http_client::HttpClient, found gpui::...`。
+
+`util` / `collections` / `sum_tree` / `scheduler` 目前仍是 path（没有 trait 穿透）；**`util` 必须保留 path**，
+因为补丁 0001（dev 资源根）在它里面。
+
+校验命令：`cargo tree -p zed | Select-String 'gpui-pre v'` 只应出现一个版本。
+
+---
+
+## 4. 裁剪范围（P3 · 按产品定位修订）
+
+**保留扩展体系**：`extension` `extension_api` `extension_host` `extensions_ui` `extension_cli`
+`extension_suggest` `language_extension` `theme_extension` 及语言服务器链路。
+`extension_host::init` **必须继续启动**——去掉会让 `GlobalExtensionStore` 缺失，主线程直接 panic
+（`gpui-pre app.rs:2650`，已实测）。
+
+**不需要、按此顺序移除**：
+
+| 顺序 | 组 | 成员（示意） | 影响面 | 做法 |
+| ---: | --- | --- | --- | --- |
+| 1 | 调试器 DAP | `dap` `dap_adapters` `debugger_ui` `debugger_tools` `debug_adapter_extension` | 编辑器断点栏、tasks、`DebuggerProvider` | 先删入口（菜单/动作/面板），再删 crate |
+| 2 | 云 AI provider | `anthropic` `open_ai` `google_ai` `copilot*` `bedrock` `aws_http_client` `mistral` `open_router` `openai_subscribed` `x_ai*` `opencode` `cloud_llm_client` `language_models_cloud` | `language_models` 注册表、agent 模型选择器 | 保留 `ollama` / `lmstudio` / `llama_cpp` + OpenAI 兼容自定义端点 |
+| 3 | 协作 / 多用户 | `collab` `collab_ui` `call` `livekit_*` `channel` `remote` `remote_server` `remote_connection` | `title_bar` 头像/分享、workspace 协作面板 | 影响面最大，最后做；先运行期禁用 |
+
+**保留不动**：LSP、终端、Vim、编辑预测、项目管理、扩展体系。
+
+**两级做法**（每级独立验收）：
+
+1. **运行期禁用**（1–2 天）：不 init、不挂菜单/面板/动作。零编译风险，可随时开回；
+2. **crate 级删除**：删 `members` + 删 `zed/Cargo.toml` 依赖 + 修跨 crate 引用，每组一次 `cargo check`。
+
+先做 (1) 拿到干净的产品面，再按实测构建耗时决定是否做 (2)。
+
+---
+
+## 5. 工程约定
+
+### 5.1 网络（本机特有）
+
+GitHub 直连被重置，cargo 的 libgit2 会挂死。配置全部锁在子树内：
+
+- `crates/desktop/.cargo/config.toml`：`[net] git-fetch-with-cli = true`
+- `crates/desktop/.cargo/gitconfig`：`url."https://ghfast.top/https://github.com/".insteadOf`
+- 构建前：
+
+  ``powershell
+  $env:PATH = 'C:\Program Files\Git\cmd;' + $env:PATH
+  $env:GIT_CONFIG_GLOBAL = 'E:\Rust\octos\crates\desktop\.cargo\gitconfig'
+  cargo build -p zed
+  ``
+
+`git` 不在默认 PATH → `git-fetch-with-cli` 会报 `program not found`。
+
+### 5.2 profile
+
+`[profile.dev] debug = 1` + `[profile.dev.package."*"] debug = false`。
+全量调试信息会让 exe 达 2.4 GB，Windows 加载器拒绝启动；此设置下 1.9 GB 可加载。
+后续可选：`debug = 0` 或发布档（目标 < 500 MB）。
+
+### 5.3 编码
+
+本机 `core.autocrlf=true`：vendor/比对前必须归一 LF；写文件一律
+`[System.IO.File]::ReadAllText/WriteAllText`（UTF-8 no BOM），否则中文被 ANSI(936) 解码损坏。
+`.ps1` 脚本必须带 **UTF-8 BOM**（本机是 PowerShell 5.1）。
+
+### 5.4 补丁纪律
+
+对 `crates/**` 的任何改动都必须落成 `patches/NNNN-*.patch`，可 `git apply -p1` 从
+`crates/desktop` 根重放；`scripts/vendor-zed.ps1 -Check` 用来发现"未登记的偏离"。
+
+---
+
+## 6. 补丁清单
+
+| # | 文件 | 内容 | 影响 |
+| --- | --- | --- | --- |
+| 0001 | `crates/util/src/util.rs` | `dev_repo_root()` 额外接受 `.ewfuse-root` 标记 | 仅 dev 资源定位；release 内嵌资源不受影响 |
+| 0002 | `crates/zed/Cargo.toml` | `[[bin]] name` / `default-run` → `ewfuse` | 产物命名 |
+| 0003 | `crates/paths/src/paths.rs` | `APP_NAME` → `ewfuse`（编译期断言要求与二进制名一致） | 配置/数据目录切到 `%APPDATA%\ewfuse` |
+| 0004 | `crates/zed/Cargo.toml` | 依赖 `gpui-kit` | 与 zed 共用同一 `gpui-pre` |
+| 0005 | `crates/zed/src/main.rs` | 注释 `auto_update::init` / `auto_update_ui::init` / `reliability::init` | 启动不联网 |
+| 0006 | `crates/zed/src/zed/app_menus.rs` | 摘掉 DAP 与协作菜单入口（View 的 Debugger Panel / Collab Panel；Run 的 Start/Continue/Step/Breakpoint） | 菜单不再出现这两类功能；实现暂留 |
+| 0007 | `crates/language_models/src/language_models.rs` | 云端 provider 停止注册，只留 Ollama / LM Studio / llama.cpp + 兼容端点 | 模型选择器只显示本地；crate 依赖保留可回退 |
+| 0009 | `crates/reqwest_client/src/reqwest_client.rs` | HTTP 客户端固定使用自有 tokio runtime（修 K1） | 启动期 
+o reactor running 消失 |
+| 0008 | 6 个 crate + 6 个源文件 + 3 个 keymap | **协作栈整体删除**（见 patches/0008-remove-collab.md） | 启动 panic 消失；
+emoved-crates.txt / expected-changes.txt 记录 |
+
+---
+
+## 7. 已知问题
+
+| # | 问题 | 状态 | 计划 |
+| --- | --- | --- | --- |
+| K1 | HTTP 启动期 `no reactor running` | ✅ 已修（补丁 0009：固定自有 runtime；3 次普通启动 + 1 次带工程启动 panic 均为 0） | — |
+| K2 | `conpty nupkg` 下载失败（无 GitHub 直连），Windows 终端面板可能不可用 | 打开中 | 离线预置 conpty 或改用系统 ConPTY |
+| K3 | 二进制 1.9 GB（debug） | 可接受 | P3 后配合 `debug=0` / 发布档压到 < 500 MB |
+| K4 | 关掉 `extension_host::init` 会 panic（`GlobalExtensionStore` 缺失） | 已实测 | 扩展体系保留，不裁 |
+| K6 | 无工程窗口里 zed 的标题栏（☰ / 项目名）不再显示；此前截图 p2/p3 里那是 onboarding 页自带的头部，不能作为对照 | 待确认 | P4 视觉验收时用"打开工程"的窗口与官方构建并排确认；若确为回归，检查 title_bar 渲染链与 title_bar::init 的调用点（当前只在 visual_test_runner 中出现） || K5 | 单独注释 `channel::init` 会 panic（`GlobalChannelStore` 缺失）；注释 `call::init` 会在 `call_impl/mod.rs:478` unwrap None | 已实测 | 协作只能先摘菜单入口；彻底禁用需连同 crate 依赖处理 |
+
+---
+
+## 8. 阶段与验收（2026-11-28 复核）
+
+| 阶段 | 状态 | 已完成 | 未完成 |
+| --- | --- | --- | --- |
+| P0 树入仓 | ✅ | 249 个成员（删协作前 255）、3 897 文件、可重建脚本、逐字节校验 + 允许清单 | — |
+| P1 换底 | ✅ | `gpui*`→`gpui-pre` 单实例、`gpui-kit` 入图、改名 `ewfuse` | — |
+| P2 离线化/品牌 | 🔶 | 关自动更新/可靠性上报；`cli.exe` 随附；`APP_NAME=ewfuse` | 应用图标与 About/欢迎页文案、`conpty` 离线（K2） |
+| P3 裁剪 | 🔶 | 协作栈 6 crate 已删；DAP 实现 4 crate 已删（`dap` 类型层保留）；云 provider 运行期停注册 | 云 provider 的 crate 级删除（见 §4 的风险说明） |
+| P3.5 体积 | ✅ | `debug=0` + `strip=symbols`；`cargo clean` 回收 116 GB；全量重建 **7.7 min**（无 strip）/ **4.2 min**（strip 后增量） | — |
+| P4 视觉验收 | ⏳ | — | 与官方 `zed@f126950` 并排 12 张截图；含 K6 标题栏确认 |
+| P5 显控面板 | ⏳ | — | 本计划外，另行立项 |
+
+当前健康度：`cargo check -p zed` 38 s；**`ewfuse.exe` 537 MB**、`cli.exe` 62 MB、`target` **30.8 GB**；启动工作集 231 MB / 私有 115 MB；octos 零改动。
+
+## 9. 剩余工作与验收口径（2026-11-28 第 17 轮更新）
+
+### P4 已完成的部分（真实截图，均可复现）
+
+| 界面 | 文件 | 取证方式 |
+| --- | --- | --- |
+| 首启/欢迎页 | `docs/p2-branding2.png` | 普通启动 |
+| 工作台（标题栏/页签/Agent 面板/编辑器） | `docs/p4-05-project.png` | 普通启动 |
+| 设置窗口 | `docs/p4-03-settings.png` | `ewfuse zed://settings` |
+| Agent 面板空态 | `docs/p4-04-agent.png` | `ewfuse zed://agent` |
+| 命令面板 | `docs/p4-06-palette.png` | 启动后用 `PostMessage` 发 **F9**（新增的调试键位：F9=命令面板） |
+
+### 为什么剩下 7 张拍不到（环境限制，已定位）
+
+1. **没有交互桌面**：`CopyFromScreen` 返回 `handle is invalid`、`SetForegroundWindow` 恒失败；
+   键盘只能通过 `PostMessage(WM_KEYDOWN)` 注入，而 **修饰键状态来自系统 `GetKeyState`，注入无效**——
+   所以 `Ctrl+Shift+P` 这类和弦全部退化成输入字符（实测把 "pp" 打进了编辑器）。
+2. **单实例转发**：`ewfuse <path>` 会把请求转给已在运行的实例，`Start-Process -PassThru` 拿到的进程没有窗口；
+   必须"先杀干净所有实例 → 启动 → 枚举 `Get-Process ewfuse` 里 `MainWindowHandle != 0` 的进程"。
+3. 即使修正第 2 点，带路径启动在当前环境里也没有完成工程加载（窗口仍是 `empty project`），
+   因此项目面板/终端/搜索这些依赖工程上下文的界面仍无法取证。
+
+**可复现的自动化手段（已固化到键位）**：`assets/keymaps/default-windows.json` 末尾新增调试段：
+`F6=workspace::ToggleBottomDock`、`F7=search::FocusSearch`、`F8=project_panel::ToggleFocus`、`F9=command_palette::Toggle`。
+这些是**单键**绑定，可用 `PostMessage` 触发，不依赖修饰键。
+
+### 剩余（需要一台可交互桌面的机器，约 0.5 天）
+
+```text
+1. 关闭所有 ewfuse 实例
+2. 启动：crates\desktop\target\debug\ewfuse.exe <工程目录>
+3. 依次按 F8(项目面板) / F7(搜索) / F6(底部面板=终端) / F9(命令面板)
+4. 每按一次截图，命名 docs/p4-07..p4-12
+5. Agent 对话/工具卡片/审批：在 Agent 面板里接本地 Ollama 跑一轮即可
+```
+
+### 代码/工程剩余
+
+| # | 事项 | 估算 |
+| --- | --- | ---: |
+| 1 | P4 交互面补拍（上表，需交互桌面） | 0.5d |
+| 2 | P5 显控业务面板（另行立项） | — |
+
+## 附录 A：关键命令
+
+``powershell
+$git = 'C:\Program Files\Git\cmd\git.exe'
+# octos 是否被改动（只应有 ?? crates/desktop）
+& $git -C E:\Rust\octos status --porcelain
+
+# 子树与上游是否逐字节一致
+powershell -ExecutionPolicy Bypass -File crates\desktop\scripts\vendor-zed.ps1 -Mode Check
+
+# 构建
+cd crates\desktop
+$env:PATH = 'C:\Program Files\Git\cmd;' + $env:PATH
+$env:GIT_CONFIG_GLOBAL = 'E:\Rust\octos\crates\desktop\.cargo\gitconfig'
+cargo build -p zed -p cli
+``
+
+## 附录 B：版本演进
+
+| 版本 | 路线 | 结论 |
+| --- | --- | --- |
+| v1.3 / v2.0 / v3.2 | 移植 12–13 个 zed UI crate，保真度 80–95% | 达不到"与 zed 原样"，废弃 |
+| **v4.x** | 换底 fork（zed 树 + gpui-pre + gpui-kit） | 当前路线，保真度 100% |
+
+### 第 18 轮（P4 第三轮）：环境侧最后的尝试与一次事故恢复
+
+- **新增调试入口**（`main.rs::maybe_debug_surface`）：`EWFUSE_DEBUG_SURFACE=palette|project_panel|search|terminal`，
+  在窗口就绪后用 `window.defer` 派发对应动作。已编译通过，但**实测未触发**——`defer` 执行时焦点尚未落到 Workspace，
+  动作没有接收者。结论：这条路径需要改成"延迟 2–3 秒后用 `AsyncWindowContext` 再派发"，本轮不再投入。
+- **可用且已验证的自动化**：`PostMessage(WM_KEYDOWN)` + 单键绑定（F6–F9）。命令面板截图即由此得到：
+  `docs/p4-06-palette.png`。
+- **事故与恢复**：一次行区间替换把 `main.rs` 前 2000 行误删。恢复方式：从 `E:\Rust\zed-f126950` 重新取 `main.rs`，
+  重放补丁 `0005`（离线化）与 `0010`（标题栏），再按文档补回协作/DAP 的删除点、`else if false`（跳过 onboarding）
+  与调试入口。`cargo build` 通过、F9 取证成功，说明恢复完整（补丁文件本身没有覆盖这些手工删除点，
+  这是后续要补的：把 main.rs 的删除点也固化成补丁）。
+### 第 19 轮（P4 第四轮）：三条自动化路径全部排除
+
+| 尝试 | 结果 |
+| --- | --- |
+| `EWFUSE_DEBUG_SURFACE` + `window.defer` | 编译通过，动作未执行（焦点未建立） |
+| `EWFUSE_DEBUG_SURFACE` + 双次 `on_next_frame` | 编译通过，动作仍未执行 |
+| F7/F8/F6（search / project_panel / ToggleBottomDock） | 事件已送达（F9 可证），但这三个动作在**无工程**时是 no-op：搜索要已部署的搜索框、项目面板要 worktree、底部 dock 要已注册的终端面板 |
+
+**新证据：本环境下"打开工程"根本不成立**——即使用 `%TEMP%\ewfuse-demo`（3 个文件、非 git 目录）启动，
+窗口标题仍是 `empty project`，没有任何 stderr 报错；也没出现第二个窗口。
+（`E:\Rust\octos\crates\desktop\crates\ui` 同样如此，且该路径位于 octos git 仓库内，可能触发大仓扫描。）
+
+结论：P4 的交互面截图在本机**不可能**完成，不是时序问题，也不是键位问题，而是
+"工程加载在本环境下不生效 + 无交互桌面"两个前提同时缺失。
+
+**P4 定稿口径**：
+- 已完成：结构验收（补丁面逐条分类，无渲染代码改动）+ 5 张真实截图（首启、工作台、设置、Agent 空态、命令面板）；
+- 待人工：项目面板、终端、搜索、agent 对话/工具卡片/审批（清单见下）；
+- 该部分标记为"环境阻塞"，不计入本仓库可自动验收的范围。

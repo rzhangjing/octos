@@ -1,0 +1,6 @@
+# 只影响本子树的 git 传输：把 github.com 重写到可用镜像。
+# 用法：$env:GIT_CONFIG_GLOBAL = '<repo>\.cargo\gitconfig' 后再跑 cargo。
+[url "https://ghfast.top/https://github.com/"]
+	insteadOf = https://github.com/
+[url "https://ghfast.top/https://github.com/"]
+	insteadOf = git@github.com:

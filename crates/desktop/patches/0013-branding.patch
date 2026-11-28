@@ -1,0 +1,104 @@
+Subject: [PATCH 0013] 品牌收尾：欢迎页、About、键位名与图标
+
+改动：
+  * onboarding 欢迎标题 -> Welcome to ewfuse；副标题 -> Display & control workbench；隐藏云端 Agent Setup 卡片；
+  * About 窗口标题 -> About ewfuse；
+  * release channel 显示名 -> ewfuse Dev / Nightly / Preview / ewfuse；
+  * Base Keymap 显示名 "Zed (Default)" -> "Default"；信任提示文案去掉 Zed 字样；
+  * 应用图标替换为 ewfuse 图标（app-icon.png / @2x / -dev / -dev@2x 与 windows/*.ico）。
+
+未处理（已知差异）：欢迎页左上角的 Zed 矢量 Logo（VectorName::ZedLogo，需要新增 SVG 资源）。
+
+--- a/crates/release_channel/src/lib.rs
++++ b/crates/release_channel/src/lib.rs
+@@ -205,10 +205,10 @@ impl ReleaseChannel {
+     /// Returns the display name for this [`ReleaseChannel`].
+     pub fn display_name(&self) -> &'static str {
+         match self {
+-            ReleaseChannel::Dev => "Zed Dev",
+-            ReleaseChannel::Nightly => "Zed Nightly",
+-            ReleaseChannel::Preview => "Zed Preview",
+-            ReleaseChannel::Stable => "Zed",
++            ReleaseChannel::Dev => "ewfuse Dev",
++            ReleaseChannel::Nightly => "ewfuse Nightly",
++            ReleaseChannel::Preview => "ewfuse Preview",
++            ReleaseChannel::Stable => "ewfuse",
+         }
+     }
+ 
+--- a/crates/onboarding/src/onboarding.rs
++++ b/crates/onboarding/src/onboarding.rs
+@@ -352,11 +352,11 @@ impl Render for Onboarding {
+                                     .child(
+                                         v_flex()
+                                             .child(
+-                                                Headline::new("Welcome to Zed")
++                                                Headline::new("Welcome to ewfuse")
+                                                     .size(HeadlineSize::Small),
+                                             )
+                                             .child(
+-                                                Label::new("The editor for what's next")
++                                                Label::new("Display & control workbench")
+                                                     .color(Color::Muted)
+                                                     .size(LabelSize::Small)
+                                                     .italic(),
+--- a/crates/onboarding/src/basics_page.rs
++++ b/crates/onboarding/src/basics_page.rs
+@@ -444,7 +444,7 @@ fn render_worktree_auto_trust_switch(tab_index: &mut isize, cx: &mut App) -> imp
+     SwitchField::new(
+         "onboarding-auto-trust-worktrees",
+         Some("Trust All Projects By Default"),
+-        Some("Automatically mark all new projects as trusted to unlock all Zed's features".into()),
++        Some("Automatically mark all new projects as trusted to unlock all features".into()),
+         toggle_state,
+         {
+             let fs = <dyn Fs>::global(cx);
+@@ -720,7 +720,7 @@ pub(crate) fn render_basics_page(user_store: &Entity<UserStore>, cx: &mut App) -
+         .gap_6()
+         .child(render_theme_section(&mut tab_index, cx))
+         .child(render_base_keymap_section(&mut tab_index, cx))
+-        .child(render_ai_section(user_store, cx))
++        // [ewfuse P2] 云端 agent 已停用：不展示 Agent Setup 卡片
+         .child(render_import_settings_section(&mut tab_index, cx))
+         .child(render_vim_mode_switch(&mut tab_index, cx))
+         .child(render_worktree_auto_trust_switch(&mut tab_index, cx))
+--- a/crates/settings/src/base_keymap_setting.rs
++++ b/crates/settings/src/base_keymap_setting.rs
+@@ -58,7 +58,7 @@ impl Into<BaseKeymapContent> for BaseKeymap {
+ impl Display for BaseKeymap {
+     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+         match self {
+-            BaseKeymap::Zed => write!(f, "Zed"),
++            BaseKeymap::Zed => write!(f, "Default"),
+             BaseKeymap::VSCode => write!(f, "VS Code"),
+             BaseKeymap::JetBrains => write!(f, "JetBrains"),
+             BaseKeymap::SublimeText => write!(f, "Sublime Text"),
+@@ -74,7 +74,7 @@ impl Display for BaseKeymap {
+ impl BaseKeymap {
+     #[cfg(target_os = "macos")]
+     pub const OPTIONS: [(&'static str, Self); 8] = [
+-        ("Zed (Default)", Self::Zed),
++        ("Default", Self::Zed),
+         ("VS Code", Self::VSCode),
+         ("Atom", Self::Atom),
+         ("JetBrains", Self::JetBrains),
+@@ -86,7 +86,7 @@ impl BaseKeymap {
+ 
+     #[cfg(not(target_os = "macos"))]
+     pub const OPTIONS: [(&'static str, Self); 7] = [
+-        ("Zed (Default)", Self::Zed),
++        ("Default", Self::Zed),
+         ("VS Code", Self::VSCode),
+         ("Atom", Self::Atom),
+         ("JetBrains", Self::JetBrains),
+--- a/crates/zed/src/zed.rs
++++ b/crates/zed/src/zed.rs
+@@ -1712,7 +1712,7 @@ fn open_about_window(cx: &mut App) {
+     cx.open_window(
+         WindowOptions {
+             titlebar: Some(TitlebarOptions {
+-                title: Some("About Zed".into()),
++                title: Some("About ewfuse".into()),
+                 appears_transparent: true,
+                 traffic_light_position: Some(point(px(12.), px(12.))),
+             }),

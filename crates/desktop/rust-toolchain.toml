@@ -1,0 +1,7 @@
+[toolchain]
+# 三元组必须写全：只写 "1.98.1" 时 rustup 会按本机 default_host_tuple 解析，
+# 在默认 msvc 的机器上会静默偏离本文件意图。这里钉 Windows GNU。
+channel = "1.98.1-x86_64-pc-windows-gnu"
+profile = "minimal"
+components = [ "rustfmt", "clippy", "rust-src" ]
+targets = [ "x86_64-pc-windows-gnu" ]

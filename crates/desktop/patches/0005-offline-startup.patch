@@ -1,0 +1,24 @@
+Subject: [PATCH 0005] 离线化：启动不检查更新、不上报可靠性
+
+ewfuse 不连 zed.dev。注释掉 auto_update::init / auto_update_ui::init / reliability::init，
+其余初始化顺序不变（extension_host 仍需启动，否则 GlobalExtensionStore 缺失会 panic）。
+
+--- a/crates/zed/src/main.rs
++++ b/crates/zed/src/main.rs
+@@ -666,10 +666,13 @@ fn main() {
+         AppState::set_global(app_state.clone(), cx);
+ 
+         watcher_debug::init(app_state.clone(), cx);
+-        auto_update::init(client.clone(), cx);
++        // [ewfuse P2] 离线化：不检查更新（上游默认启动即联网）
++        // auto_update::init(client.clone(), cx);
+         dap_adapters::init(cx);
+-        auto_update_ui::init(cx);
+-        reliability::init(client.clone(), app_state.workspace_store.clone(), cx);
++        // [ewfuse P2] 离线化：更新 UI 不挂载
++        // auto_update_ui::init(cx);
++        // [ewfuse P2] 离线化：不上报可靠性/心跳
++        // reliability::init(client.clone(), app_state.workspace_store.clone(), cx);
+         extension_host::init(
+             extension_host_proxy.clone(),
+             app_state.fs.clone(),

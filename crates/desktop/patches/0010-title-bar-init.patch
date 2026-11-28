@@ -1,0 +1,19 @@
+Subject: [PATCH 0010] 恢复自定义标题栏（K6）
+
+现象：无工程窗口只有页签条，没有 zed 的标题栏（☰ 菜单 + 项目名）。
+原因：本仓库的 main.rs 从未调用 title_bar::init(cx)，TitleBar 的 observe_new 不会注册，
+      apply_title_bar_visibility 因此从不执行，标题栏实体不存在。
+改法：在 workspace::init 之后补 title_bar::init(cx)。
+验证：窗口顶部恢复"☰ Open Recent Project"；启动无 panic。
+
+--- a/crates/zed/src/main.rs
++++ b/crates/zed/src/main.rs
+@@ -748,6 +748,8 @@ fn main() {
+ 
+         audio::init(cx);
+         workspace::init(app_state.clone(), cx);
++        // [ewfuse K6] 上游 main 未调用 title_bar::init，导致自定义标题栏从未创建；这里补上。
++        title_bar::init(cx);
+         ui_prompt::init(cx);
+ 
+         go_to_line::init(cx);

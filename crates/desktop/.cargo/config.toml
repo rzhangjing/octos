@@ -1,0 +1,4 @@
+# 本机 GitHub 直连会被重置（git-upload-pack 阶段），此处仅使用 git CLI 传输，
+# 具体 URL 重写由 .cargo\gitconfig 提供；构建时用 GIT_CONFIG_GLOBAL 指向它。
+[net]
+git-fetch-with-cli = true

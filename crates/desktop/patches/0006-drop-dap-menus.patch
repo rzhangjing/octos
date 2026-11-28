@@ -1,0 +1,50 @@
+Subject: [PATCH 0006] 移除调试器（DAP）与协作的菜单入口
+
+ewfuse 不需要调试器与多人协作。第一步只摘菜单入口：
+  * View 菜单：Debugger Panel、Collab Panel
+  * Run 菜单：Start Debugger / Continue / Step Over·Into·Out / Toggle·Edit Breakpoint / Clear All Breakpoints / Edit debug.json
+不改动 debugger_ui / collab_ui 的实现与注册；运行期行为验证见 docs/PORT-PLAN.md §7。
+
+--- a/crates/zed/src/zed/app_menus.rs
++++ b/crates/zed/src/zed/app_menus.rs
+@@ -42,9 +42,9 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
+         MenuItem::separator(),
+         MenuItem::action("Project Panel", project_panel::ToggleFocus),
+         MenuItem::action("Outline Panel", outline_panel::ToggleFocus),
+-        MenuItem::action("Collab Panel", collab_panel::ToggleFocus),
++        // [ewfuse P3] 不需要协作/多用户：MenuItem::action("Collab Panel", collab_panel::ToggleFocus),
+         MenuItem::action("Terminal Panel", terminal_panel::Toggle),
+-        MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),
+     ];
+ 
+     if !DisableAiSettings::get_global(cx).disable_ai {
+@@ -276,19 +276,19 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
+                         reveal_target: None,
+                     },
+                 ),
+-                MenuItem::action("Start Debugger", debugger_ui::Start),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Start Debugger", debugger_ui::Start),
+                 MenuItem::separator(),
+                 MenuItem::action("Edit tasks.json…", zed_actions::OpenProjectTasks),
+-                MenuItem::action("Edit debug.json…", zed_actions::OpenProjectDebugTasks),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Edit debug.json…", zed_actions::OpenProjectDebugTasks),
+                 MenuItem::separator(),
+-                MenuItem::action("Continue", debugger_ui::Continue),
+-                MenuItem::action("Step Over", debugger_ui::StepOver),
+-                MenuItem::action("Step Into", debugger_ui::StepInto),
+-                MenuItem::action("Step Out", debugger_ui::StepOut),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Continue", debugger_ui::Continue),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Step Over", debugger_ui::StepOver),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Step Into", debugger_ui::StepInto),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Step Out", debugger_ui::StepOut),
+                 MenuItem::separator(),
+-                MenuItem::action("Toggle Breakpoint", editor::actions::ToggleBreakpoint),
+-                MenuItem::action("Edit Breakpoint", editor::actions::EditLogBreakpoint),
+-                MenuItem::action("Clear All Breakpoints", debugger_ui::ClearAllBreakpoints),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Toggle Breakpoint", editor::actions::ToggleBreakpoint),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Edit Breakpoint", editor::actions::EditLogBreakpoint),
++        // [ewfuse P3] 不需要调试器（DAP）：MenuItem::action("Clear All Breakpoints", debugger_ui::ClearAllBreakpoints),
+             ],
+         },
+         Menu {

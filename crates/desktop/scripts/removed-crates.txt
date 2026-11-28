@@ -1,0 +1,22 @@
+﻿# 已从上游 zed 移除的 crate（ewfuse 不需要协作/多用户）。
+# vendor-zed.ps1 -Check 会跳过这些路径；升级 zed 基线时从这里开始重建删除清单。
+crates/collab
+crates/collab_ui
+crates/call
+crates/channel
+crates/livekit_client
+crates/livekit_api
+crates/dap_adapters
+crates/debugger_ui
+crates/debugger_tools
+crates/debug_adapter_extension
+crates/google_ai
+crates/bedrock
+crates/aws_http_client
+crates/mistral
+crates/open_router
+crates/x_ai
+crates/x_ai_subscribed
+crates/openai_subscribed
+crates/opencode
+crates/language_models_cloud

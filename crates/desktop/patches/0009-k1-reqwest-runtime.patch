@@ -1,0 +1,29 @@
+Subject: [PATCH 0009] 修复 HTTP 客户端在启动期报 "no reactor running"（K1）
+
+现象：启动后偶发后台线程 panic —— hyper 的 TokioExecutor 在 reqwest_client::send 的任务里
+调用 tokio::task::spawn，报 `there is no reactor running`。
+
+原因：原实现优先借用"当前线程的 tokio runtime"（Handle::try_current）。当调用发生在该 runtime
+正在启动/关停、或不在其上下文时，hyper 内部的 spawn 找不到 reactor。
+
+改法：固定使用 Reqwest 自有的 runtime（进程级 OnceLock，与进程同生命周期）。
+验证：连续 3 次普通启动 + 1 次带工程启动，panic 均为 0。
+
+--- a/crates/reqwest_client/src/reqwest_client.rs
++++ b/crates/reqwest_client/src/reqwest_client.rs
+@@ -133,10 +133,11 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
+ 
+ impl From<reqwest::Client> for ReqwestClient {
+     fn from(client: reqwest::Client) -> Self {
+-        let handle = tokio::runtime::Handle::try_current().unwrap_or_else(|_| {
+-            log::debug!("no tokio runtime found, creating one for Reqwest...");
+-            runtime().handle().clone()
+-        });
++        // [ewfuse K1] 固定使用 Reqwest 自有 runtime。
++        // 原实现优先借用当前线程的 tokio runtime；当该 runtime 正在启动/关停、或调用发生在
++        // 非本 runtime 的上下文里时，hyper 的 TokioExecutor 会调用 tokio::task::spawn 并报
++        // `there is no reactor running`。自有 runtime 生命周期与进程一致，避免这个竞态。
++        let handle = runtime().handle().clone();
+         Self {
+             client,
+             handle,

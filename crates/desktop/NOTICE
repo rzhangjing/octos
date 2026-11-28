@@ -1,0 +1,16 @@
+ewfuse — 一个基于 Zed (https://github.com/zed-industries/zed) 源码的桌面工作台。
+
+本目录（crates/desktop）包含 Zed 项目的派生作品。Zed 的源代码以
+GPL-3.0-or-later 授权（见本目录 LICENSE-GPL），部分工具与基础库以
+Apache-2.0 授权（见 LICENSE-APACHE）。
+
+修改说明：
+  * 应用名、二进制名、应用标识与品牌资源改为 ewfuse；
+  * 依赖层改接 crates.io 发布的 gpui-pre / gpui-kit；
+  * 关闭 zed.dev 账号、协作、自动更新与遥测等网络服务；
+  * 其他改动逐条记录在 patches/ 目录。
+
+对应源码：本目录即完整对应源码；vendor-zed.lock.json 记录了上游基线
+（zed@f126950）与每个文件的校验和，可据此从上游重建。
+
+Zed 名称与 Logo 归 Zed Industries, Inc. 所有；ewfuse 不使用其商标。

@@ -1,0 +1,15 @@
+Subject: [PATCH 0004] zed crate 依赖 gpui-kit
+
+把 crates.io 的 gpui-kit =0.11.0 引入 zed crate，用于证明两栈共用同一个 gpui-pre。
+（当前仅建立依赖关系；P5 的显控面板才真正渲染 gpui-kit 组件。）
+
+--- a/crates/zed/Cargo.toml
++++ b/crates/zed/Cargo.toml
+@@ -122,6 +122,7 @@ git_ui = { workspace = true, features = ["call"] }
+ git_ui_core.workspace = true
+ go_to_line.workspace = true
+ gpui = { workspace = true, features = ["profiler", "stacker"] }
++gpui-kit.workspace = true
+ gpui_platform = { workspace = true, features = [
+     "screen-capture",
+     "font-kit",

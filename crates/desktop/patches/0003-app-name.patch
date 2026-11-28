@@ -1,0 +1,16 @@
+Subject: [PATCH 0003] 应用名改为 ewfuse
+
+zed/src/main.rs 有编译期断言：APP_NAME_LOWERCASE 必须等于二进制名（上游为 fork 预留）。
+改 APP_NAME 同时把配置/数据目录切到 ewfuse，避免与已安装的 Zed 争用同一目录。
+
+--- a/crates/paths/src/paths.rs
++++ b/crates/paths/src/paths.rs
+@@ -15,7 +15,7 @@ pub const EDITORCONFIG_NAME: &str = ".editorconfig";
+ /// and state directory paths.
+ ///
+ /// Forks should change this to avoid colliding with Zed's user data.
+-pub const APP_NAME: &str = "Zed";
++pub const APP_NAME: &str = "ewfuse";
+ 
+ /// Lowercased form of [`APP_NAME`], for use in XDG-style paths on
+ /// Linux/FreeBSD and the macOS `~/.config` fallback.
