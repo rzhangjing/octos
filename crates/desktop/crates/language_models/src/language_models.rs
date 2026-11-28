@@ -14,15 +14,12 @@ mod settings;
 
 pub use crate::extension::init_proxy as init_extension_proxy;
 
-use crate::provider::anthropic::AnthropicLanguageModelProvider;
 use crate::provider::anthropic_compatible::AnthropicCompatibleLanguageModelProvider;
 use crate::provider::copilot_chat::CopilotChatLanguageModelProvider;
 use crate::provider::llama_cpp::LlamaCppLanguageModelProvider;
 use crate::provider::lmstudio::LmStudioLanguageModelProvider;
 use crate::provider::ollama::OllamaLanguageModelProvider;
-use crate::provider::open_ai::OpenAiLanguageModelProvider;
 use crate::provider::open_ai_compatible::OpenAiCompatibleLanguageModelProvider;
-use crate::provider::vercel_ai_gateway::VercelAiGatewayLanguageModelProvider;
 pub use crate::settings::*;
 
 pub fn init(user_store: Entity<UserStore>, client: Arc<Client>, cx: &mut App) {
@@ -218,7 +215,7 @@ fn register_compatible_providers(
 
 fn register_language_model_providers(
     registry: &mut LanguageModelRegistry,
-    user_store: Entity<UserStore>,
+    _user_store: Entity<UserStore>,
     client: Arc<Client>,
     credentials_provider: Arc<dyn CredentialsProvider>,
     cx: &mut Context<LanguageModelRegistry>,
@@ -337,7 +334,6 @@ fn register_language_model_providers(
     // );
     registry.register_provider(Arc::new(CopilotChatLanguageModelProvider::new(cx)), cx);
     // [ewfuse] 启动时打印已注册 provider，便于确认 DeepSeek 生效（日志：%LOCALAPPDATA%\ewfuse\logs）
-    let ids: Vec<String> = registry.providers().iter().map(|p| p.id().to_string()).collect();
     // [ewfuse] 调试：EWFUSE_DUMP_PROVIDERS=1 时把 provider 列表写到临时文件（日志是缓冲的，强杀会丢）
     if std::env::var("EWFUSE_DUMP_PROVIDERS").is_ok() {
         let mut dump = String::new();

@@ -1,0 +1,15 @@
+[package]
+name = "ewfuse_hmi"
+version = "0.0.1"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui.workspace = true
+ui.workspace = true
+sysinfo.workspace = true
+platform_title_bar.workspace = true

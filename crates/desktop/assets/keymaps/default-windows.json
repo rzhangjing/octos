@@ -1544,6 +1544,7 @@
   },
   {
     "bindings": {
+      "f5": "ewfuse_hmi::OpenHmi",
       "f6": "workspace::ToggleBottomDock",
       "f7": "search::FocusSearch",
       "f8": "project_panel::ToggleFocus",

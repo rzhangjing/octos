@@ -53,3 +53,6 @@ crates/agent/src/agent.rs
 crates/agent_ui/src/agent_ui.rs
 crates/agent_ui/src/agent_panel.rs
 assets/settings/default.json
+crates/zed/Cargo.toml
+crates/ewfuse_hmi/Cargo.toml
+crates/ewfuse_hmi/src/lib.rs

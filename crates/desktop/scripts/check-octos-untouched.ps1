@@ -1,9 +1,10 @@
-﻿# check-octos-untouched.ps1 — 断言本计划没有修改 octos 任何既有文件
+﻿# check-octos-untouched.ps1 - assert the ewfuse port did not touch octos' own code
 #
-# "只增不改"：crates/desktop 之外不允许出现任何 新增/修改/删除。
-# 允许的唯一噪声是 crates/desktop/ 子树本身（若尚未入库）。
+# "add, don't modify": everything outside crates/desktop/ must stay untouched.
+# crates/desktop/ itself is the port workspace (it may be tracked or untracked,
+# modified or new) and is excluded on purpose.
 #
-# 退出码 0 = 合规；1 = 违规（打印违规清单）。
+# exit 0 = compliant; 1 = violations (printed)
 
 $ErrorActionPreference = 'Stop'
 $git = 'C:\Program Files\Git\cmd\git.exe'
@@ -13,28 +14,28 @@ $repo = (& $git -C $PSScriptRoot rev-parse --show-toplevel)
 Write-Host "repo = $repo"
 
 $status = & $git -C $repo status --porcelain
-if ($LASTEXITCODE -ne 0) { Write-Host 'git status 失败'; exit 1 }
+if ($LASTEXITCODE -ne 0) { Write-Host 'git status failed'; exit 1 }
 
 $violations = @()
 foreach ($line in $status) {
     if ([string]::IsNullOrWhiteSpace($line)) { continue }
-    # 形如 "?? crates/desktop/" 或 "?? crates/desktop/xxx" 视为合法新增
-    if ($line -match '^\?\?\s+crates/desktop(/|$)') { continue }
+    # anything inside crates/desktop/ is the port workspace -> ignore
+    if ($line -match '^(..|\?\?)\s+crates/desktop(/|$)') { continue }
     $violations += $line
 }
 
 if ($violations.Count -gt 0) {
-    Write-Host "违规：crates/desktop 之外出现变更 $($violations.Count) 项" -ForegroundColor Red
+    Write-Host "VIOLATION: changes outside crates/desktop: $($violations.Count)" -ForegroundColor Red
     $violations | Select-Object -First 40 | ForEach-Object { Write-Host "  $_" }
     exit 1
 }
 
-$diff = & $git -C $repo diff --stat
+$diff = & $git -C $repo diff --stat -- . ':(exclude)crates/desktop'
 if ($diff) {
-    Write-Host '违规：工作区存在已跟踪文件的修改' -ForegroundColor Red
+    Write-Host 'VIOLATION: tracked files outside crates/desktop were modified' -ForegroundColor Red
     $diff | Select-Object -First 40 | ForEach-Object { Write-Host "  $_" }
     exit 1
 }
 
-Write-Host 'OK：octos 未被改动（仅有 crates/desktop 的新增）'
+Write-Host 'OK: octos untouched (only crates/desktop/ differs)'
 exit 0

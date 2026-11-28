@@ -5036,6 +5036,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ewfuse_hmi"
+version = "0.0.1"
+dependencies = [
+ "gpui-pre",
+ "platform_title_bar",
+ "sysinfo 0.39.6",
+ "ui",
+]
+
+[[package]]
 name = "exec"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -21831,6 +21841,7 @@ dependencies = [
  "encoding_selector",
  "env_logger 0.11.8",
  "etw_tracing",
+ "ewfuse_hmi",
  "extension",
  "extension_host",
  "extensions_ui",

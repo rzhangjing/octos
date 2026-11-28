@@ -1,6 +1,8 @@
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// [ewfuse] 可靠性上报已关闭（reliability::init 不再调用）；整模块保留但屏蔽 dead_code
+#[allow(dead_code)]
 mod reliability;
 mod watcher_debug;
 mod zed;
@@ -746,6 +748,9 @@ fn main() {
         workspace::init(app_state.clone(), cx);
         // [ewfuse K6] 上游 main 未调用 title_bar::init，导致自定义标题栏从未创建；这里补上。
         title_bar::init(cx);
+
+    // [ewfuse P5] 显控面板：注册全局动作 ewfuse_hmi::OpenHmi
+    ewfuse_hmi::init(cx);
         ui_prompt::init(cx);
 
         go_to_line::init(cx);
