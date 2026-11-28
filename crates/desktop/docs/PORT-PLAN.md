@@ -227,7 +227,7 @@ emoved-crates.txt / expected-changes.txt 记录 |
 | 界面 | 文件 | 取证方式 |
 | --- | --- | --- |
 | 首启/欢迎页 | `docs/p2-branding2.png` | 普通启动 |
-| 工作台（标题栏/页签/Agent 面板/编辑器） | `docs/p4-05-project.png` | 普通启动 |
+| 工作台（标题栏/页签/Agent 面板/编辑器） | `docs/running-now.png` | 普通启动 |
 | 设置窗口 | `docs/p4-03-settings.png` | `ewfuse zed://settings` |
 | Agent 面板空态 | `docs/p4-04-agent.png` | `ewfuse zed://agent` |
 | 命令面板 | `docs/p4-06-palette.png` | 启动后用 `PostMessage` 发 **F9**（新增的调试键位：F9=命令面板） |
@@ -252,7 +252,7 @@ emoved-crates.txt / expected-changes.txt 记录 |
 1. 关闭所有 ewfuse 实例
 2. 启动：crates\desktop\target\debug\ewfuse.exe <工程目录>
 3. 依次按 F8(项目面板) / F7(搜索) / F6(底部面板=终端) / F9(命令面板)
-4. 每按一次截图，命名 docs/p4-07..p4-12
+4. 每按一次截图，命名 docs/p4-05-project.png / p4-07-project-panel.png / p4-08-terminal.png / p4-09-search.png
 5. Agent 对话/工具卡片/审批：在 Agent 面板里接本地 Ollama 跑一轮即可
 ```
 
