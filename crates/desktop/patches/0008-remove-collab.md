@@ -36,7 +36,7 @@
 
 ## 验证
 
-- `cargo check -p zed` 通过；`cargo build -p zed` 通过；
+- `cargo check -p ewfuse` 通过；`cargo build -p ewfuse` 通过；
 - 启动无 panic（此前 `hyper` 的 `no reactor running` 也随之消失，说明它来自协作链路）；
 - `scripts/vendor-zed.ps1 -Check`：缺失 1（预期）、被改 15（预期）、漂移 0，退出 0。
 

@@ -6,7 +6,7 @@
 ## 构建
 
     cd crates/desktop
-    cargo build -p zed          # 产物 target/debug/ewfuse.exe（改名后）
+    cargo build -p ewfuse          # 产物 target/debug/ewfuse.exe（改名后）
 
 ## 目录
 

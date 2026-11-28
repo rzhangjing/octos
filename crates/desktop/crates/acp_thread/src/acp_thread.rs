@@ -21568,7 +21568,7 @@ mod tests {
             "file:///tmp/authorize",
             "data:text/plain,authorize",
             "mailto:user@example.com",
-            "zed://settings",
+            "ewfuse://settings",
         ] {
             let result = thread.update(cx, |thread, cx| {
                 thread.request_elicitation(

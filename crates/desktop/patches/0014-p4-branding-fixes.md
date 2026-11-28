@@ -17,7 +17,7 @@
 
 ## 验证
 
-- `cargo build -p zed` 通过；
+- `cargo build -p ewfuse` 通过；
 - `zed://settings` 截图：标题 `ewfuse — Settings`、文案已改；
 - `zed://agent` 截图：标题 `New ewfuse Agent Thread`；
 - 带路径启动不再进入 onboarding，直接显示工作台（左侧 Agent 面板 + 右侧编辑器）。

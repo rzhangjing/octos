@@ -109,7 +109,7 @@ crates/desktop/
 `util` / `collections` / `sum_tree` / `scheduler` 目前仍是 path（没有 trait 穿透）；**`util` 必须保留 path**，
 因为补丁 0001（dev 资源根）在它里面。
 
-校验命令：`cargo tree -p zed | Select-String 'gpui-pre v'` 只应出现一个版本。
+校验命令：`cargo tree -p ewfuse | Select-String 'gpui-pre v'` 只应出现一个版本。
 
 ---
 
@@ -152,7 +152,7 @@ GitHub 直连被重置，cargo 的 libgit2 会挂死。配置全部锁在子树�
   ``powershell
   $env:PATH = 'C:\Program Files\Git\cmd;' + $env:PATH
   $env:GIT_CONFIG_GLOBAL = 'E:\Rust\octos\crates\desktop\.cargo\gitconfig'
-  cargo build -p zed
+  cargo build -p ewfuse
   ``
 
 `git` 不在默认 PATH → `git-fetch-with-cli` 会报 `program not found`。
@@ -218,7 +218,7 @@ emoved-crates.txt / expected-changes.txt 记录 |
 | P4 视觉验收 | ⏳ | — | 与官方 `zed@f126950` 并排 12 张截图；含 K6 标题栏确认 |
 | P5 显控面板 | ⏳ | — | 本计划外，另行立项 |
 
-当前健康度：`cargo check -p zed` 38 s；**`ewfuse.exe` 537 MB**、`cli.exe` 62 MB、`target` **30.8 GB**；启动工作集 231 MB / 私有 115 MB；octos 零改动。
+当前健康度：`cargo check -p ewfuse` 38 s；**`ewfuse.exe` 537 MB**、`cli.exe` 62 MB、`target` **30.8 GB**；启动工作集 231 MB / 私有 115 MB；octos 零改动。
 
 ## 9. 剩余工作与验收口径（2026-11-28 第 17 轮更新）
 
@@ -277,7 +277,7 @@ powershell -ExecutionPolicy Bypass -File crates\desktop\scripts\vendor-zed.ps1 -
 cd crates\desktop
 $env:PATH = 'C:\Program Files\Git\cmd;' + $env:PATH
 $env:GIT_CONFIG_GLOBAL = 'E:\Rust\octos\crates\desktop\.cargo\gitconfig'
-cargo build -p zed -p cli
+cargo build -p ewfuse -p cli
 ``
 
 ## 附录 B：版本演进
@@ -329,7 +329,7 @@ cargo build -p zed -p cli
 | 保留 | `crates/gpui_tokio`（仍以 path 依赖被 agent / zed / language_models 等 12 个 crate 使用） |
 | 登记 | 12 条写入 `scripts/removed-crates.txt`，`vendor-zed -Check` 仍为 缺失 10 / 被改 41 / 漂移 0 |
 
-验证：`cargo check -p zed`、`cargo build -p zed` 均通过（1m53s），二进制 513.6 MB 不变。
+验证：`cargo check -p ewfuse`、`cargo build -p ewfuse` 均通过（1m53s），二进制 513.6 MB 不变。
 ### 第 22 轮：清理"无依赖方"的 crate
 
 方法：`cargo metadata --filter-platform x86_64-pc-windows-gnu` + 解析 `resolve.nodes`，
@@ -345,7 +345,7 @@ cargo build -p zed -p cli
 | `crates/edit_prediction_cli` | 728 KB | 不在 members 里的孤儿目录 |
 | `crates/eval_cli` | 331 KB | 同上 |
 
-members 223 → **219**；`cargo check/build -p zed` 通过，exe 513.6 MB 不变；源码 69.3 MB。
+members 223 → **219**；`cargo check/build -p ewfuse` 通过，exe 513.6 MB 不变；源码 69.3 MB。
 
 **仍为零入度但有保留理由**
 
@@ -355,3 +355,13 @@ members 223 → **219**；`cargo check/build -p zed` 通过，exe 513.6 MB 不�
 | `extension_api` | 177 KB | 第三方扩展 SDK，不链进 app，但要保留才能构建/校验扩展 |
 | `explorer_command_injector` | 18 KB | Windows 资源管理器右键集成（安装器用），cdylib 不链进 app |
 | 7 个 bench crate | 172 KB | 纯基准测试（`agent_ui_benchmarks`/`bench_metrics`/`benchmarks`/`editor_benchmarks`/`fs_benchmarks`/`project_benchmarks`/`worktree_benchmarks`），产品不需要，可按需删除 |
+### 第 23 轮：去 zed 化 L1 + L2
+
+| 级别 | 内容 | 结果 |
+| --- | --- | --- |
+| L2 | cargo 包名 `zed` → `ewfuse`（+ `osx_url_schemes` 4 处、文档 8 个文件 10 处命令） | ✅ `cargo build -p ewfuse` 通过 |
+| L1 | `app_identifier`/`app_id` → `Ewfuse-*` / `dev.ewfuse.Ewfuse*`；`ZED_URL_SCHEME` → `ewfuse`；全仓 `zed://` → `ewfuse://`（13 文件 59 处）；onboarding/settings 用户可见文案 28 处 → ewfuse | ✅ 深链 `ewfuse://settings` 实测可用 |
+
+保留：`https://zed.dev` 文档链、命令 ID、`Zed Keybind Context`、`BaseKeymap::Zed`、`zed-cli://`、telemetry 事件名。
+
+校验：`vendor-zed -Check` 缺失 10 / 被改 57 / 漂移 0（未登记 0）；octos 零改动。

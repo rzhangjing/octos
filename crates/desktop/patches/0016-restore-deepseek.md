@@ -24,7 +24,7 @@
 
 ## 验证
 
-- `cargo build -p zed` 通过；
+- `cargo build -p ewfuse` 通过；
 - 以 `EWFUSE_DUMP_PROVIDERS=1` 启动，`%TEMP%\ewfuse-providers.txt` 内容为
   `copilot_chat` / `deepseek` / `llama.cpp` / `lmstudio` / `ollama` —— **deepseek 已在注册表里**；
 - 设置窗口搜索 "deepseek" 现在命中 `AI → LLM Providers`（截图 `docs/p4-10-deepseek-settings.png`）；

@@ -43,7 +43,7 @@
 
 ## 验证
 
-- `cargo check -p zed` / `cargo build -p zed` 通过；
+- `cargo check -p ewfuse` / `cargo build -p ewfuse` 通过；
 - 启动 `alive=True panics=0`；
 - `vendor-zed.ps1 -Check`：缺失 10（预期）、被改 24（预期）、漂移 0，退出 0。
 

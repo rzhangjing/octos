@@ -26,7 +26,7 @@
 
 ## 验证
 
-- `cargo check -p zed` ✅、`cargo build -p zed` ✅（6m55s，exe 513.6 MB）
+- `cargo check -p ewfuse` ✅、`cargo build -p ewfuse` ✅（6m55s，exe 513.6 MB）
 - 启动冒烟 ✅（窗口标题 `design`，238 MB）
 - `vendor-zed.ps1 -Check`：**缺失 10 / 被改 41 / 上游漂移 0**（未登记 0）→ exit 0
 - `check-octos-untouched`：OK
