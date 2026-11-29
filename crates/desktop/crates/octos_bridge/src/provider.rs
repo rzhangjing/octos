@@ -12,9 +12,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use eyre::Result;
 use octos_core::Message;
-use octos_llm::{
-    ChatConfig, ChatResponse, LlmProvider, StopReason, TokenUsage, ToolSpec,
-};
+use octos_llm::{ChatConfig, ChatResponse, LlmProvider, StopReason, TokenUsage, ToolSpec};
 
 /// ewfuse 侧 provider 设置的纯数据投影。
 #[derive(Clone, Debug, Default)]
@@ -33,27 +31,70 @@ pub struct ProviderSpec {
 
 impl ProviderSpec {
     pub fn is_local(&self) -> bool {
-        matches!(
-            self.provider.as_str(),
+        if matches!(
+            self.provider.to_ascii_lowercase().as_str(),
             "ollama" | "lmstudio" | "llama.cpp" | "local"
-        )
+        ) {
+            return true;
+        }
+        // 自定义 openai_compatible provider 指向本机时，也视为本地模型（无需 API key）。
+        let url = self.effective_api_url();
+        is_loopback_url(&url)
     }
 
-    /// base URL 缺省值（与 ewfuse 设置页的默认值保持一致）。
+    /// base URL 缺省值（须与 ewfuse 设置页默认值一致，且必须是 OpenAI 兼容入口）。
     pub fn effective_api_url(&self) -> String {
+        let provider = self.provider.to_ascii_lowercase();
         if let Some(url) = self.api_url.as_ref().filter(|url| !url.is_empty()) {
-            return url.clone();
+            return normalize_openai_base_url(&provider, url);
         }
-        match self.provider.as_str() {
-            "deepseek" => "https://api.deepseek.com/v1".to_string(),
-            "openai" => "https://api.openai.com/v1".to_string(),
-            "open_router" => "https://openrouter.ai/api/v1".to_string(),
-            "ollama" => "http://127.0.0.1:11434/v1".to_string(),
-            "lmstudio" => "http://127.0.0.1:1234/v1".to_string(),
-            "llama.cpp" => "http://127.0.0.1:8080/v1".to_string(),
-            _ => String::new(),
-        }
+        let url = match provider.as_str() {
+            "deepseek" => "https://api.deepseek.com/v1",
+            "openai" => "https://api.openai.com/v1",
+            "open_router" => "https://openrouter.ai/api/v1",
+            "ollama" => "http://127.0.0.1:11434/v1",
+            "lmstudio" => "http://127.0.0.1:1234/v1",
+            "llama.cpp" => "http://127.0.0.1:8080/v1",
+            _ => "",
+        };
+        url.to_string()
     }
+}
+
+/// 把 ewfuse 里 provider 的原生 base URL 归一成 OpenAI 兼容入口。
+///
+/// ewfuse 的 Ollama / llama.cpp / LM Studio provider 用的是各自的原生 API：
+/// * Ollama / llama.cpp：`http://host:port`（OpenAI 兼容入口在 `/v1`）
+/// * LM Studio：`http://host:port/api/v0`（OpenAI 兼容入口在 `/v1`）
+///
+/// octos 走的是 `{base_url}/chat/completions`，所以必须归一。
+pub fn normalize_openai_base_url(provider: &str, url: &str) -> String {
+    let trimmed = url.trim_end_matches('/');
+    match provider {
+        "ollama" | "llama.cpp" => {
+            if trimmed.ends_with("/v1") {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}/v1")
+            }
+        }
+        "lmstudio" => {
+            if let Some(base) = trimmed.strip_suffix("/api/v0") {
+                format!("{base}/v1")
+            } else if trimmed.ends_with("/v1") {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}/v1")
+            }
+        }
+        _ => trimmed.to_string(),
+    }
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let host = rest.split(['/', ':']).next().unwrap_or("");
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "0.0.0.0")
 }
 
 /// 离线/未配置时使用的 provider：固定返回一段文本，便于在没有网络与 key 的环境里跑通链路。
@@ -270,5 +311,49 @@ impl LlmProvider for FailingStubProvider {
 
     fn provider_name(&self) -> &str {
         "failing-stub"
+    }
+}
+
+#[cfg(test)]
+mod url_normalization_tests {
+    use super::*;
+
+    #[test]
+    fn should_append_v1_for_ollama_and_llama_cpp() {
+        assert_eq!(
+            normalize_openai_base_url("ollama", "http://localhost:11434"),
+            "http://localhost:11434/v1"
+        );
+        assert_eq!(
+            normalize_openai_base_url("llama.cpp", "http://localhost:8080"),
+            "http://localhost:8080/v1"
+        );
+        assert_eq!(
+            normalize_openai_base_url("ollama", "http://localhost:11434/v1"),
+            "http://localhost:11434/v1"
+        );
+    }
+
+    #[test]
+    fn should_map_lmstudio_native_api_to_openai_path() {
+        assert_eq!(
+            normalize_openai_base_url("lmstudio", "http://localhost:1234/api/v0"),
+            "http://localhost:1234/v1"
+        );
+        assert_eq!(
+            normalize_openai_base_url("lmstudio", "http://localhost:1234"),
+            "http://localhost:1234/v1"
+        );
+    }
+
+    #[test]
+    fn should_treat_custom_loopback_provider_as_local() {
+        let spec = ProviderSpec {
+            provider: "my-local".into(),
+            api_url: Some("http://127.0.0.1:8000/v1".into()),
+            api_key: None,
+            ..ProviderSpec::default()
+        };
+        assert!(spec.is_local());
     }
 }

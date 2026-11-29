@@ -376,7 +376,14 @@ what's missing.";
 
 pub(super) fn compose_system_prompt(agent: &Agent) -> String {
     let mut content = agent.system_prompt_snapshot();
-    content.push_str(TOOL_USE_DISCIPLINE);
+    if agent.has_tools() {
+        content.push_str(TOOL_USE_DISCIPLINE);
+    } else {
+        content.push_str(
+            "\n\n## Tools\n\nNo tools are available in this session. \
+             Do not emit tool calls or tool-call markup; answer in plain text.",
+        );
+    }
     if let Some(summary) = agent.realtime_sensor_summary() {
         if !content.ends_with('\n') {
             content.push('\n');

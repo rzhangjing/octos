@@ -259,8 +259,7 @@ impl AgentServer for CustomAgentServer {
             return cx.spawn(async move |cx| {
                 // K2：key 优先取 keychain（ewfuse 设置里保存的凭据），失败再退回环境变量/Stub。
                 if !spec.is_local() && spec.api_key.is_none() && !api_url.is_empty() {
-                    let credentials_provider =
-                        cx.update(|cx| zed_credentials_provider::global(cx));
+                    let credentials_provider = cx.update(|cx| zed_credentials_provider::global(cx));
                     if let Ok(api_key) = language_model::ApiKey::load_from_system_keychain(
                         &api_url,
                         credentials_provider.as_ref(),
@@ -483,34 +482,42 @@ fn octos_provider_spec(cx: &App) -> (octos_bridge::provider::ProviderSpec, Strin
     use language_models::AllLanguageModelSettings;
 
     let registry = LanguageModelRegistry::read_global(cx);
-    let (provider, model) = match registry.default_model() {
-        Some(model) => (
-            model.provider_name().0.to_string(),
-            model.id().0.to_string(),
-        ),
+    // provider 必须用 id（如 "deepseek"），不能用显示名（如 "DeepSeek"），
+    // 否则下面的 settings / 环境变量 / keychain 查找都会落空。
+    let (mut provider, mut model) = match registry.default_model() {
+        Some(model) => (model.provider_id().0.to_string(), model.id().0.to_string()),
         None => ("deepseek".to_string(), "deepseek-chat".to_string()),
     };
 
-    let api_url = cx.read_global(|store: &SettingsStore, _| {
-        let settings = store.get::<AllLanguageModelSettings>(None);
-        match provider.as_str() {
-            "deepseek" => settings.deepseek.api_url.clone(),
-            "openai" => settings.openai.api_url.clone(),
-            "ollama" => settings.ollama.api_url.clone(),
-            "lmstudio" => settings.lmstudio.api_url.clone(),
-            "llama.cpp" => settings.llama_cpp.api_url.clone(),
-            other => settings
-                .openai_compatible
-                .get(other)
-                .map(|provider| provider.api_url.clone())
-                .unwrap_or_default(),
-        }
-    });
+    // 先应用 provider 覆盖，再按最终 provider 取 api_url / key。
+    if let Ok(value) = std::env::var("EWFUSE_OCTOS_PROVIDER") {
+        provider = value;
+    }
+    if let Ok(value) = std::env::var("EWFUSE_OCTOS_MODEL") {
+        model = value;
+    }
 
-    let api_url = std::env::var("EWFUSE_OCTOS_API_URL").unwrap_or(api_url);
-    let model = std::env::var("EWFUSE_OCTOS_MODEL").unwrap_or(model);
-    let provider = std::env::var("EWFUSE_OCTOS_PROVIDER").unwrap_or(provider);
-    let api_key = match provider.as_str() {
+    let api_url = if let Ok(url) = std::env::var("EWFUSE_OCTOS_API_URL") {
+        url
+    } else {
+        cx.read_global(|store: &SettingsStore, _| {
+            let settings = store.get::<AllLanguageModelSettings>(None);
+            match provider.to_ascii_lowercase().as_str() {
+                "deepseek" => settings.deepseek.api_url.clone(),
+                "openai" => settings.openai.api_url.clone(),
+                "ollama" => settings.ollama.api_url.clone(),
+                "lmstudio" => settings.lmstudio.api_url.clone(),
+                "llama.cpp" => settings.llama_cpp.api_url.clone(),
+                _ => settings
+                    .openai_compatible
+                    .get(provider.as_str())
+                    .map(|provider| provider.api_url.clone())
+                    .unwrap_or_default(),
+            }
+        })
+    };
+
+    let api_key = match provider.to_ascii_lowercase().as_str() {
         "deepseek" => std::env::var("DEEPSEEK_API_KEY").ok(),
         "openai" => std::env::var("OPENAI_API_KEY").ok(),
         "open_router" => std::env::var("OPENROUTER_API_KEY").ok(),

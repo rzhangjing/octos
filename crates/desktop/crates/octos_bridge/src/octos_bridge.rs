@@ -29,11 +29,11 @@ use agent_client_protocol::v1::schema::{
     AgentCapabilities, CancelNotification, Content, ContentBlock, ContentChunk, InitializeRequest,
     InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionValue,
-    SessionConfigSelect,
-    SessionConfigSelectOption, SessionConfigSelectOptions, SessionConfigValueId, SessionId,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionConfigOptionResponse, StopReason, TextContent, ToolCall, ToolCallContent,
-    ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    SessionConfigSelect, SessionConfigSelectOption, SessionConfigSelectOptions,
+    SessionConfigValueId, SessionId, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
+    ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ToolKind,
 };
 use agent_client_protocol::{Agent, Client};
 use octos_agent::progress::ProgressEvent;
@@ -89,6 +89,30 @@ impl Drop for OctosBridge {
     }
 }
 
+/// Bridge 的默认工具集：只读文件检查工具。
+///
+/// 说明（DSML 事故）：octos 的系统提示词会无条件宣传 `read_file` / `list_dir` /
+/// `grep` / `glob` / `view_image`，但此前 bridge 注册的是空 registry，导致请求里
+/// 没有 `tools` 数组；DeepSeek V4 于是把原生 DSML 工具调用标记当正文输出。
+/// 这里注册只读工具（写/执行类工具仍被 provider policy 挡在 specs 之外），
+/// 让模型有真实的 tools 数组可用，同时不放开写盘和 shell。
+fn read_only_tools(cwd: &std::path::Path) -> octos_agent::tools::ToolRegistry {
+    use octos_agent::tools::{ToolPolicy, ToolRegistry};
+
+    let mut registry = ToolRegistry::with_builtins(cwd);
+    registry.set_provider_policy(ToolPolicy {
+        allow: vec![
+            "read_file".to_string(),
+            "list_dir".to_string(),
+            "glob".to_string(),
+            "grep".to_string(),
+            "view_image".to_string(),
+        ],
+        ..ToolPolicy::default()
+    });
+    registry
+}
+
 /// 启动桥：按 K2 规格构造 provider，octos 线程里跑 ACP 服务端。
 pub fn start_bridge(spec: ProviderSpec) -> std::io::Result<(HostTransport, OctosBridge)> {
     let provider = provider::build_provider(&spec);
@@ -97,7 +121,7 @@ pub fn start_bridge(spec: ProviderSpec) -> std::io::Result<(HostTransport, Octos
         provider,
         spec.model.clone(),
         spec.available_models.clone(),
-        Arc::new(octos_agent::tools::ToolRegistry::new),
+        Arc::new(read_only_tools),
         Some(spec_for_serve),
     )
 }
@@ -112,7 +136,7 @@ pub fn start_bridge_with_provider(
         provider,
         current_model,
         available_models,
-        Arc::new(octos_agent::tools::ToolRegistry::new),
+        Arc::new(read_only_tools),
         None,
     )
 }
@@ -122,7 +146,7 @@ pub fn start_bridge_with_provider_and_tools(
     provider: Arc<dyn LlmProvider>,
     current_model: String,
     available_models: Vec<String>,
-    tools_factory: Arc<dyn Fn() -> octos_agent::tools::ToolRegistry + Send + Sync>,
+    tools_factory: Arc<dyn Fn(&std::path::Path) -> octos_agent::tools::ToolRegistry + Send + Sync>,
     spec: Option<ProviderSpec>,
 ) -> std::io::Result<(HostTransport, OctosBridge)> {
     let (host_side, agent_side) = tokio::io::duplex(256 * 1024);
@@ -163,7 +187,12 @@ pub fn start_bridge_with_provider_and_tools(
 
     let transport =
         agent_client_protocol::ByteStreams::new(host_write.compat_write(), host_read.compat());
-    Ok((transport, OctosBridge { thread: Some(thread) }))
+    Ok((
+        transport,
+        OctosBridge {
+            thread: Some(thread),
+        },
+    ))
 }
 
 /// ACP 服务端：会话表 + prompt→Agent 的事件桥。
@@ -172,7 +201,7 @@ pub async fn serve(
     provider: Arc<dyn LlmProvider>,
     current_model: String,
     available_models: Vec<String>,
-    tools_factory: Arc<dyn Fn() -> octos_agent::tools::ToolRegistry + Send + Sync>,
+    tools_factory: Arc<dyn Fn(&std::path::Path) -> octos_agent::tools::ToolRegistry + Send + Sync>,
     spec: Option<ProviderSpec>,
 ) -> Result<(), agent_client_protocol::Error> {
     let sessions: Arc<Mutex<HashMap<String, PathBuf>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -264,7 +293,7 @@ pub async fn serve(
                     .join("
 ");
 
-                let tools = tools_factory();
+                let tools = tools_factory(cwd.as_path());
                 let session_provider = session_providers_prompt
                     .lock()
                     .expect("session providers")
@@ -467,9 +496,9 @@ fn send_text(
 ) -> Result<(), agent_client_protocol::Error> {
     cx.send_notification(SessionNotification::new(
         session_id.clone(),
-        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-            TextContent::new(text),
-        ))),
+        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
+            text,
+        )))),
     ))
 }
 
@@ -480,9 +509,9 @@ fn send_thought(
 ) -> Result<(), agent_client_protocol::Error> {
     cx.send_notification(SessionNotification::new(
         session_id.clone(),
-        SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(
-            TextContent::new(text),
-        ))),
+        SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
+            text,
+        )))),
     ))
 }
 
@@ -560,6 +589,24 @@ mod tests {
         drop(bridge);
     }
 
+    #[test]
+    fn should_expose_only_read_only_tools() {
+        let registry = read_only_tools(&std::env::temp_dir());
+        let names: Vec<String> = registry.specs().iter().map(|s| s.name.clone()).collect();
+        for expected in ["read_file", "list_dir", "glob", "grep"] {
+            assert!(
+                names.iter().any(|name| name == expected),
+                "expected {expected} in {names:?}"
+            );
+        }
+        assert!(
+            !names.iter().any(|name| matches!(
+                name.as_str(),
+                "shell" | "exec_command" | "bash" | "write_file"
+            )),
+            "write/exec tools must not be exposed: {names:?}"
+        );
+    }
 
     /// 工具卡片：octos 的工具调用应转成 ACP `ToolCall` + `ToolCallUpdate(Completed)`。
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -572,7 +619,7 @@ mod tests {
             provider,
             "tool-stub".to_string(),
             Vec::new(),
-            Arc::new(|| {
+            Arc::new(|_cwd| {
                 let mut registry = octos_agent::tools::ToolRegistry::new();
                 registry.register(agent_session::EchoTool);
                 registry
@@ -648,7 +695,6 @@ mod tests {
         drop(bridge);
     }
 
-
     /// 取消：`CancelNotification` 在 prompt 进行中到达时应中止 octos 任务并回 `Cancelled`。
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn should_cancel_running_prompt() {
@@ -664,10 +710,9 @@ mod tests {
 
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(20),
-            Client
-                .v1()
-                .name("ewfuse-cancel-test")
-                .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
+            Client.v1().name("ewfuse-cancel-test").connect_with(
+                transport,
+                |connection: ConnectionTo<Agent>| async move {
                     let _initialize = connection
                         .send_request(InitializeRequest::new(ProtocolVersion::V1))
                         .block_task()
@@ -694,7 +739,8 @@ mod tests {
                     let response = response?;
                     assert_eq!(response.stop_reason, StopReason::Cancelled);
                     Ok(())
-                }),
+                },
+            ),
         )
         .await
         .expect("cancel test should finish within 20s");
@@ -708,7 +754,6 @@ mod tests {
         drop(bridge);
     }
 
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_expose_model_config_options_on_new_session() {
         let mut spec = ProviderSpec::default();
@@ -720,10 +765,9 @@ mod tests {
 
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            Client
-                .v1()
-                .name("ewfuse-model-list-test")
-                .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
+            Client.v1().name("ewfuse-model-list-test").connect_with(
+                transport,
+                |connection: ConnectionTo<Agent>| async move {
                     let _initialize = connection
                         .send_request(InitializeRequest::new(ProtocolVersion::V1))
                         .block_task()
@@ -735,7 +779,9 @@ mod tests {
                     if let Some(options) = session.config_options {
                         for option in options {
                             if let SessionConfigKind::Select(select) = option.kind {
-                                if let SessionConfigSelectOptions::Ungrouped(values) = select.options {
+                                if let SessionConfigSelectOptions::Ungrouped(values) =
+                                    select.options
+                                {
                                     for value in values {
                                         sink.lock().expect("lock").push(value.name);
                                     }
@@ -744,7 +790,8 @@ mod tests {
                         }
                     }
                     Ok(())
-                }),
+                },
+            ),
         )
         .await
         .expect("new session should finish within 15s");

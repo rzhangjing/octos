@@ -1651,6 +1651,11 @@ impl Agent {
         self
     }
 
+    /// 当前会话是否有可用工具（决定系统提示是否宣传文件检查工具）。
+    pub(crate) fn has_tools(&self) -> bool {
+        !self.tools.specs().is_empty()
+    }
+
     /// Get a snapshot of the current system prompt.
     pub fn system_prompt_snapshot(&self) -> String {
         self.system_prompt
