@@ -1164,6 +1164,29 @@ impl From<PolychromeSprite> for Primitive {
     }
 }
 
+/// A GPU texture owned by another API, composited by the platform renderer.
+///
+/// On Windows gpui renders with D3D11, so a producer that renders with another
+/// API (wgpu on D3D12 here) publishes a **shared NT handle** plus a shared fence
+/// the renderer waits on, and the pixels never reach the CPU. The handles are
+/// `isize` so this type stays free of platform bindings.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct ExternalSurface {
+    /// `HANDLE` from `ID3D12Device::CreateSharedHandle` for the texture.
+    pub texture: isize,
+    /// `HANDLE` for the fence that says which frame is complete.
+    pub fence: isize,
+    /// `HANDLE` for the fence the renderer signals once it has drawn the frame.
+    pub ack_fence: isize,
+    /// The fence value the texture is complete at.
+    pub fence_value: u64,
+    /// Bumped whenever the producer recreates its texture, so the renderer can
+    /// drop a stale import instead of drawing a freed resource.
+    pub generation: u64,
+}
+
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub struct PaintSurface {
@@ -1172,6 +1195,8 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    #[cfg(target_os = "windows")]
+    pub external: ExternalSurface,
 }
 
 impl From<PaintSurface> for Primitive {

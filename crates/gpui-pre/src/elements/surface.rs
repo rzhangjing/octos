@@ -14,6 +14,16 @@ pub enum SurfaceSource {
     /// A CoreVideo image buffer
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     Surface(CFRetained<CVPixelBuffer>),
+    /// A GPU texture shared by another API.
+    #[cfg(target_os = "windows")]
+    External(crate::ExternalSurface),
+}
+
+#[cfg(target_os = "windows")]
+impl From<crate::ExternalSurface> for SurfaceSource {
+    fn from(value: crate::ExternalSurface) -> Self {
+        SurfaceSource::External(value)
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -31,7 +41,7 @@ pub struct Surface {
 }
 
 /// Create a new surface element.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
     Surface {
         source: source.into(),
@@ -89,7 +99,7 @@ impl Element for Surface {
         _global_id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         #[cfg_attr(
-            not(any(target_os = "macos", target_os = "ios")),
+            not(any(target_os = "macos", target_os = "ios", target_os = "windows")),
             allow(unused_variables)
         )]
         bounds: Bounds<Pixels>,
@@ -112,6 +122,10 @@ impl Element for Surface {
                 let new_bounds = self.object_fit.get_bounds(bounds, size);
                 // TODO: Add support for corner_radii
                 window.paint_surface(new_bounds, surface.clone());
+            }
+            #[cfg(target_os = "windows")]
+            SurfaceSource::External(frame) => {
+                window.paint_external_surface(bounds, *frame);
             }
             #[allow(unreachable_patterns)]
             _ => {}

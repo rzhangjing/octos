@@ -5665,6 +5665,34 @@ impl Window {
         });
     }
 
+    /// Paint an externally produced GPU texture into the scene.
+    ///
+    /// The platform renderer imports the shared handle and composites it
+    /// directly, so nothing is copied through the CPU: this is the path a wgpu
+    /// viewer uses to present at full resolution inside a gpui window.
+    ///
+    /// This method should only be called as part of the paint phase of element
+    /// drawing.
+    #[cfg(target_os = "windows")]
+    pub fn paint_external_surface(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        frame: crate::ExternalSurface,
+    ) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            external: frame,
+        });
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         for frame_index in 0..data.frame_count() {

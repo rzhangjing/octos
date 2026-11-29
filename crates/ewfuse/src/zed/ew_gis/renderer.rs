@@ -22,6 +22,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "windows")]
+use ew_gis::gpu::shared::{SharedFrame, SharedTarget};
 use ew_gis::scene::SceneMode;
 use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::{Viewer, ViewerKey, ViewerOptions};
@@ -196,6 +198,9 @@ impl Adapter {
 /// A finished frame or the error that stopped the viewer.
 pub enum FrameMessage {
     Frame(FrameRgba),
+    /// A frame the host composites straight from a shared GPU texture.
+    #[cfg(target_os = "windows")]
+    Shared(SharedFrame),
     Error(String),
 }
 
@@ -320,15 +325,31 @@ impl FrameFeed {
 /// where it cannot be created (an older driver, a remote session) the default
 /// backend set is used instead and presentation falls back to the CPU readback.
 fn new_viewer(width: u32, height: u32) -> Result<Viewer, String> {
-    // 说明：上游 zed 在 Windows 上优先创建 D3D12 设备以走共享纹理；
-    // 我们的 gpui-pre 0.3.14 没有 `ExternalSurface`，因此统一走 CPU 回读路径。
-    Viewer::new(ViewerOptions {
+    let options = |backends| ViewerOptions {
         width,
         height,
         mode: SceneMode::Plane,
-        backends: None,
+        backends,
         ..ViewerOptions::default()
-    })
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        match Viewer::new(options(ew_gis::gpu::HOST_SHARED_BACKENDS)) {
+            Ok(viewer) => return Ok(viewer),
+            Err(error) => {
+                log::info!(
+                    "[ew-gis] Direct3D 12 context unavailable ({error}); using the default backends"
+                );
+            }
+        }
+        Viewer::new(options(None))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Viewer::new(options(None))
+    }
 }
 
 fn run(
@@ -369,6 +390,16 @@ fn run(
         height
     );
 
+    #[cfg(target_os = "windows")]
+    if let Some(shared) = SharedTarget::try_new(&viewer.gpu, frame_width, frame_height) {
+        log::info!(
+            "[ew-gis] presenting through a shared D3D12 texture at {frame_width}x{frame_height}"
+        );
+        run_shared(&mut viewer, shared, &mut tx, &mut input, &running);
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    log::info!("[ew-gis] shared textures unavailable; presenting through a CPU readback");
 
     let mut tick = Duration::from_secs_f64(1.0 / adapter.target_fps);
     let mut next = Instant::now();
@@ -497,6 +528,85 @@ fn run(
     }
 }
 
+/// Present every frame through the host's shared texture.
+///
+/// `SharedTarget::begin` waits for the host to release the previous frame, so
+/// the loop is paced by the host's own draw rate — 60 Hz on a 60 Hz display —
+/// instead of a timer that could run ahead of it.
+#[cfg(target_os = "windows")]
+fn run_shared(
+    viewer: &mut Viewer,
+    mut shared: SharedTarget,
+    tx: &mut mpsc::Sender<FrameMessage>,
+    input: &mut mpsc::UnboundedReceiver<ViewerInput>,
+    running: &Arc<AtomicBool>,
+) {
+    let started = Instant::now();
+    let mut sent = 0u64;
+    let mut measured_from = Instant::now();
+    while running.load(Ordering::Relaxed) {
+        while let Ok(event) = input.try_recv() {
+            match event {
+                ViewerInput::Resize { width, height } => {
+                    viewer.resize(width, height);
+                    match SharedTarget::try_new(&viewer.gpu, width, height) {
+                        Some(next) => shared = next,
+                        None => log::warn!(
+                            "[ew-gis] could not recreate the shared texture at {width}x{height}; \
+                             keeping the previous one"
+                        ),
+                    }
+                }
+                other => apply(viewer, other),
+            }
+        }
+
+        //
+        // `render_to_view` uses the viewer's own depth buffer; only the colour
+        // attachment is the shared texture.
+        let color = match shared.begin() {
+            Some((color, _depth)) => color.clone(),
+            // The host still holds the texture (minimised, or its paint has not
+            // caught up). Skip this frame instead of overwriting what it reads.
+            None => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            }
+        };
+        // Advance the scene before drawing: tile streaming, camera lerps and
+        // the clocked layer effects all happen in `update`, and the readback
+        // path calls it inside `render_rgba`.
+        viewer.update(started.elapsed().as_secs_f32());
+        viewer.render_to_view(&color);
+        shared.signal(&viewer.gpu);
+        let frame = shared.publish();
+
+        sent += 1;
+        if sent % 300 == 0 {
+            let elapsed = measured_from.elapsed().as_secs_f64();
+            if elapsed > 0.0 {
+                log::info!(
+                    "[ew-gis] shared presentation: {:.1} fps over {sent} frames ({}x{}), {} skipped for the host",
+                    sent as f64 / elapsed,
+                    frame.width,
+                    frame.height,
+                    shared.skipped()
+                );
+            }
+            measured_from = Instant::now();
+            sent = 0;
+        }
+        match tx.try_send(FrameMessage::Shared(frame)) {
+            Ok(()) => {}
+            Err(error) if !error.is_disconnected() => {}
+            Err(_) => return,
+        }
+
+        // No extra sleep: `begin` blocks until the host acknowledged the
+        // previous frame, which already paces this loop to the window's
+        // presentation rate. Adding a timer on top would halve it.
+    }
+}
 
 fn apply(viewer: &mut Viewer, input: ViewerInput) {
     match input {

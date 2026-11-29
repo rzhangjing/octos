@@ -52,6 +52,8 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
+#[cfg(target_os = "windows")]
+use ew_gis::gpu::shared::SharedFrame;
 use renderer::{FrameFeed, FrameMessage, Renderer, ViewerInput};
 
 /// `ZED_EW_GIS_OPEN` — `1`/anything but `0` opens the viewer when Zed starts.
@@ -111,6 +113,12 @@ pub fn open(cx: &mut App) {
 pub struct EwGisView {
     /// The frame currently on screen.
     image: Option<Arc<RenderImage>>,
+    /// A frame composited straight from the renderer's GPU texture.
+    ///
+    /// When this is set the window draws the shared texture instead of an
+    /// image, which is the zero-copy path: no readback, no atlas upload.
+    #[cfg(target_os = "windows")]
+    shared: Option<SharedFrame>,
     /// Why the viewer could not start, if it could not.
     error: Option<String>,
     /// The render thread.
@@ -145,6 +153,8 @@ impl EwGisView {
         focus_handle.focus(window, cx);
         Self {
             image: None,
+            #[cfg(target_os = "windows")]
+            shared: None,
             error: None,
             renderer: None,
             input: None,
@@ -215,6 +225,16 @@ async fn collect_frames(view: WeakEntity<EwGisView>, mut feed: FrameFeed, cx: &m
                     view.presented_size = (frame.width, frame.height);
                     view.image = Some(frame_to_render_image(frame));
                     view.error = None;
+                    #[cfg(target_os = "windows")]
+                    {
+                        view.shared = None;
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                FrameMessage::Shared(frame) => {
+                    view.presented_size = (frame.width, frame.height);
+                    view.shared = Some(frame);
+                    view.error = None;
                 }
                 FrameMessage::Error(error) => view.error = Some(error),
             }
@@ -258,9 +278,27 @@ impl Render for EwGisView {
         let frame = self.presented_size;
         let scale = window.scale_factor();
 
+        #[cfg(target_os = "windows")]
+        let shared = self.shared;
+        #[cfg(not(target_os = "windows"))]
+        let shared: Option<()> = None;
 
-        let content = match (image, error) {
-            (Some(image), _) => div()
+        let content = match (image, error, shared) {
+            #[cfg(target_os = "windows")]
+            (_, _, Some(shared)) => div()
+                .size_full()
+                .child(
+                    gpui::surface(gpui::ExternalSurface {
+                        texture: shared.texture,
+                        fence: shared.fence,
+                        ack_fence: shared.ack_fence,
+                        fence_value: shared.fence_value,
+                        generation: shared.generation,
+                    })
+                    .size_full(),
+                )
+                .into_any_element(),
+            (Some(image), _, _) => div()
                 .size_full()
                 .child(
                     img(ImageSource::Render(image))
@@ -268,11 +306,11 @@ impl Render for EwGisView {
                         .size_full(),
                 )
                 .into_any_element(),
-            (None, Some(error)) => div()
+            (None, Some(error), _) => div()
                 .text_color(gpui::white())
                 .child(format!("EW GIS could not start: {error}"))
                 .into_any_element(),
-            (None, None) => div()
+            (None, None, _) => div()
                 .text_color(gpui::white())
                 .child("Loading EW GIS…")
                 .into_any_element(),

@@ -48,6 +48,9 @@ pub(crate) struct DirectXRenderer {
     width: u32,
     height: u32,
 
+    /// Imported external textures, keyed by the producer's shared handle.
+    surfaces: std::collections::HashMap<isize, SurfaceImport>,
+
     /// Whether we want to skip drwaing due to device lost events.
     ///
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
@@ -90,6 +93,7 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    surface: SurfacePipeline,
 }
 
 struct DirectXGlobalElements {
@@ -193,6 +197,7 @@ impl DirectXRenderer {
             font_info: Self::get_font_info(),
             width: 1,
             height: 1,
+            surfaces: std::collections::HashMap::new(),
             skip_draws: false,
         })
     }
@@ -846,7 +851,112 @@ impl DirectXRenderer {
         if surfaces.is_empty() {
             return Ok(());
         }
+        let Some(devices) = self.devices.as_ref() else {
+            return Ok(());
+        };
+        let device = devices.device.clone();
+        let device_context = devices.device_context.clone();
+        let Some(sampler) = self.globals.sampler.clone() else {
+            return Ok(());
+        };
+        let viewport = [self.width as f32, self.height as f32];
+
+        for surface in surfaces {
+            let frame = surface.external;
+            let import = match self.import_surface(&device, frame) {
+                Ok(import) => import,
+                Err(error) => {
+                    log::error!("[gpui] could not import a shared texture: {error:#}");
+                    continue;
+                }
+            };
+
+            // GPU-side wait: the producer signals this fence when the frame is
+            // complete. Waiting on the GPU keeps the UI thread free.
+            if let Some(fence) = import.fence.as_ref() {
+                if let Ok(context4) = device_context.cast::<ID3D11DeviceContext4>() {
+                    unsafe { context4.Wait(fence, frame.fence_value)? };
+                }
+            }
+
+            let bounds = surface.bounds;
+            let params = SurfaceParams {
+                bounds: [
+                    bounds.origin.x.0 as f32,
+                    bounds.origin.y.0 as f32,
+                    bounds.size.width.0 as f32,
+                    bounds.size.height.0 as f32,
+                ],
+                viewport,
+                _padding: [0.0; 2],
+            };
+            self.pipelines
+                .surface
+                .draw(&device_context, &import.view, &sampler, params)?;
+
+            // Acknowledge the frame on the ack fence: the producer waits for it
+            // before it reuses the texture, so the handshake is what paces the
+            // renderer to this window's presentation rate.
+            if let Some(ack_fence) = import.ack_fence.as_ref() {
+                if let Ok(context4) = device_context.cast::<ID3D11DeviceContext4>() {
+                    unsafe { context4.Signal(ack_fence, frame.fence_value)? };
+                }
+            }
+        }
         Ok(())
+    }
+
+    fn import_surface(
+        &mut self,
+        device: &ID3D11Device,
+        frame: gpui::ExternalSurface,
+    ) -> Result<SurfaceImport> {
+        if let Some(existing) = self.surfaces.get(&frame.texture) {
+            if existing.generation == frame.generation {
+                return Ok(existing.clone());
+            }
+        }
+
+        let device1: ID3D11Device1 = device.cast()?;
+        let texture: ID3D11Texture2D = unsafe {
+            device1
+                .OpenSharedResource1(windows::Win32::Foundation::HANDLE(frame.texture as *mut _))?
+        };
+        let mut view: Option<ID3D11ShaderResourceView> = None;
+        unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view))? };
+        let Some(view) = view else {
+            return Err(anyhow::anyhow!("shared texture has no view"));
+        };
+        let open_fence = |handle: isize| -> Option<ID3D11Fence> {
+            if handle == 0 {
+                return None;
+            }
+            match device.cast::<ID3D11Device5>() {
+                Ok(device5) => {
+                    let mut fence: Option<ID3D11Fence> = None;
+                    unsafe {
+                        let _ = device5.OpenSharedFence(
+                            windows::Win32::Foundation::HANDLE(handle as *mut _),
+                            &mut fence,
+                        );
+                    }
+                    fence
+                }
+                Err(_) => None,
+            }
+        };
+        let fence = open_fence(frame.fence);
+        let ack_fence = open_fence(frame.ack_fence);
+
+        let import = SurfaceImport {
+            generation: frame.generation,
+            view,
+            fence,
+            ack_fence,
+            _texture: texture,
+        };
+        self.surfaces.insert(frame.texture, import.clone());
+        Ok(import)
     }
 
     pub(crate) fn gpu_specs(&self) -> Result<GpuSpecs> {
@@ -1026,6 +1136,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            surface: SurfacePipeline::new(device)?,
         })
     }
 }
@@ -1741,6 +1852,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Surface,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1813,6 +1925,10 @@ pub(crate) mod shader_resources {
                 ShaderModule::PolychromeSprite => match target {
                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                },
+                ShaderModule::Surface => match target {
+                    ShaderTarget::Vertex => SURFACE_VERTEX_BYTES,
+                    ShaderTarget::Fragment => SURFACE_FRAGMENT_BYTES,
                 },
             };
             Self { inner: bytes }
@@ -1894,6 +2010,7 @@ pub(crate) mod shader_resources {
                 ShaderModule::MonochromeSprite => "monochrome_sprite",
                 ShaderModule::SubpixelSprite => "subpixel_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                ShaderModule::Surface => "surface",
             }
         }
     }
@@ -2079,5 +2196,84 @@ mod dxgi {
             (number >> 16) & 0xFFFF,
             number & 0xFFFF
         ))
+    }
+}
+
+/// A shared texture opened on this D3D11 device.
+#[derive(Clone)]
+struct SurfaceImport {
+    generation: u64,
+    view: ID3D11ShaderResourceView,
+    fence: Option<ID3D11Fence>,
+    ack_fence: Option<ID3D11Fence>,
+    _texture: ID3D11Texture2D,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SurfaceParams {
+    bounds: [f32; 4],
+    viewport: [f32; 2],
+    _padding: [f32; 2],
+}
+
+/// Draws an externally produced GPU texture as one screen-aligned quad.
+struct SurfacePipeline {
+    vertex: ID3D11VertexShader,
+    fragment: ID3D11PixelShader,
+    blend_state: ID3D11BlendState,
+    depth_stencil_state: ID3D11DepthStencilState,
+    params: ID3D11Buffer,
+}
+
+impl SurfacePipeline {
+    fn new(device: &ID3D11Device) -> Result<Self> {
+        let vertex = {
+            let raw_shader = RawShaderBytes::new(ShaderModule::Surface, ShaderTarget::Vertex)?;
+            create_vertex_shader(device, raw_shader.as_bytes())?
+        };
+        let fragment = {
+            let raw_shader = RawShaderBytes::new(ShaderModule::Surface, ShaderTarget::Fragment)?;
+            create_fragment_shader(device, raw_shader.as_bytes())?
+        };
+        let params =
+            create_constant_buffer::<SurfaceParams>(device)?.context("surface params buffer")?;
+        Ok(Self {
+            vertex,
+            fragment,
+            blend_state: create_opaque_blend_state(device)?,
+            depth_stencil_state: create_depth_stencil_state(device, D3D11_DEPTH_WRITE_MASK_ZERO)?,
+            params,
+        })
+    }
+
+    fn draw(
+        &self,
+        device_context: &ID3D11DeviceContext,
+        view: &ID3D11ShaderResourceView,
+        sampler: &ID3D11SamplerState,
+        params: SurfaceParams,
+    ) -> Result<()> {
+        update_buffer(device_context, &self.params, &[params])?;
+        unsafe {
+            let buffers = [Some(self.params.clone())];
+            device_context.VSSetConstantBuffers(0, Some(&buffers));
+            device_context.PSSetConstantBuffers(0, Some(&buffers));
+            device_context.PSSetSamplers(0, Some(&[Some(sampler.clone())]));
+            let views = [Some(view.clone())];
+            device_context.VSSetShaderResources(0, Some(&views));
+            device_context.PSSetShaderResources(0, Some(&views));
+        }
+        set_pipeline_state(
+            device_context,
+            &[],
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+            &self.vertex,
+            &self.fragment,
+            &self.blend_state,
+            &self.depth_stencil_state,
+        );
+        unsafe { device_context.Draw(4, 0) };
+        Ok(())
     }
 }

@@ -1370,3 +1370,43 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+
+// ---------------------------------------------------------------------------
+// External surface: a GPU texture produced by another API (wgpu on D3D12) and
+// imported by this D3D11 device through a shared handle. Drawn as one quad that
+// covers `surface_bounds`, sampling the whole texture.
+// ---------------------------------------------------------------------------
+
+cbuffer SurfaceParams: register(b0) {
+    // xy = top-left in device pixels, zw = size in device pixels.
+    float4 surface_bounds;
+    // Render target size in device pixels.
+    float2 surface_viewport;
+    float2 surface_padding;
+};
+
+Texture2D<float4> t_surface: register(t0);
+SamplerState s_surface: register(s0);
+
+struct SurfaceVertexOutput {
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+SurfaceVertexOutput surface_vertex(uint vertex_id : SV_VertexID) {
+    float2 corner = float2(vertex_id & 1u, vertex_id >> 1u);
+    float2 position = surface_bounds.xy + corner * surface_bounds.zw;
+    float2 ndc = float2(
+        position.x / surface_viewport.x * 2.0 - 1.0,
+        1.0 - position.y / surface_viewport.y * 2.0
+    );
+    SurfaceVertexOutput output;
+    output.position = float4(ndc, 0.0, 1.0);
+    output.uv = corner;
+    return output;
+}
+
+float4 surface_fragment(SurfaceVertexOutput input) : SV_Target {
+    return t_surface.Sample(s_surface, input.uv);
+}
