@@ -14,5 +14,5 @@ doctest = false
 test = false
 
 [dependencies]
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", path = "../../../gpui-pre-platform", default-features = false }
 smol = { version = "2.0" }

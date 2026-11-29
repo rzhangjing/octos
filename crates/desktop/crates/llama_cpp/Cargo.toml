@@ -19,7 +19,7 @@ schemars = ["dep:schemars"]
 [dependencies]
 anyhow = { version = "1.0.86" }
 futures = { version = "0.3.34" }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 language_model_core = { path = "../language_model_core" }
 schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"], optional = true }
 serde = { version = "1.0", features = ["rc"] }

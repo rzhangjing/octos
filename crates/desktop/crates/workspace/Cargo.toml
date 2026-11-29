@@ -41,8 +41,8 @@ futures-lite = { version = "2" }
 fs = { path = "../fs" }
 futures = { version = "0.3.34" }
 git = { path = "../git" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 itertools = { version = "0.14.0" }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
@@ -77,13 +77,13 @@ zed_actions = { path = "../zed_actions" }
 client = { path = "../client", features = ["test-support"] }
 db = { path = "../db", features = ["test-support"] }
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 lsp = { path = "../lsp" }
 project = { path = "../project", features = ["test-support"] }
 remote = { path = "../remote", features = ["test-support"] }
 session = { path = "../session", features = ["test-support"] }
 settings = { path = "../settings", features = ["test-support"] }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client", features = ["test-support"] }
 pretty_assertions = { version = "1.3.0", features = ["unstable"] }
 proptest = { version = "1.12.0", features = ["attr-macro"] }
 proptest-derive = { version = "0.8.0" }

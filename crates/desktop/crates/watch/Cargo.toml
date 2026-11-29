@@ -19,5 +19,5 @@ parking_lot = { version = "0.12.1" }
 
 [dev-dependencies]
 ctor = { version = "1.0.12" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 zlog = { path = "../zlog" }

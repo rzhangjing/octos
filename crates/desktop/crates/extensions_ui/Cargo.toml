@@ -26,7 +26,7 @@ extension_suggest = { path = "../extension_suggest" }
 fs = { path = "../fs" }
 fuzzy = { path = "../fuzzy" }
 git = { path = "../git" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 markdown = { path = "../markdown" }
@@ -50,8 +50,8 @@ zed_actions = { path = "../zed_actions" }
 db = { path = "../db", features = ["test-support"] }
 editor = { path = "../editor", features = ["test-support"] }
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client", features = ["test-support"] }
 language = { path = "../language", features = ["test-support"] }
 paths = { path = "../paths" }
 project = { path = "../project", features = ["test-support"] }

@@ -16,8 +16,8 @@ doctest = false
 anyhow = { version = "1.0.86" }
 cloud_api_types = { path = "../cloud_api_types" }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 parking_lot = { version = "0.12.1" }
 serde = { version = "1.0", features = ["rc"] }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }

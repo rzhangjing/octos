@@ -31,7 +31,7 @@ collections = { path = "../collections", version = "0.1.0" }
 futures = { version = "0.3.34" }
 github_releases = { path = "../github_releases" }
 globset = { version = "0.4" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 grammars = { path = "../grammars" }
 itertools = { version = "0.14.0" }
 json_schema_store = { path = "../json_schema_store" }

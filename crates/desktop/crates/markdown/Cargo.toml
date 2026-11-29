@@ -22,7 +22,7 @@ test-support = [
 anyhow = { version = "1.0.86" }
 base64 = { version = "0.22" }
 collections = { path = "../collections", version = "0.1.0" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 html5ever = { version = "0.39" }
 language = { path = "../language" }
 linkify = { version = "0.10.0" }
@@ -43,8 +43,8 @@ util = { path = "../util" }
 assets = { path = "../assets" }
 env_logger = { version = "0.11" }
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["wayland", "x11"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", path = "../../../gpui-pre-platform", default-features = false, features = ["wayland", "x11"] }
 image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
 indoc = { version = "2" }
 language = { path = "../language", features = ["test-support"] }

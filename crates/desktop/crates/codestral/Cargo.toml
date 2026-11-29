@@ -18,8 +18,8 @@ anyhow = { version = "1.0.86" }
 edit_prediction_types = { path = "../edit_prediction_types" }
 edit_prediction = { path = "../edit_prediction" }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 icons = { path = "../icons" }
 language = { path = "../language" }
 language_model = { path = "../language_model" }

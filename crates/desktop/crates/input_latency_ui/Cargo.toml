@@ -16,7 +16,7 @@ doctest = false
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 collections = { path = "../collections", version = "0.1.0" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["profiler"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["profiler"] }
 hdrhistogram = { version = "7", default-features = false }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
 sysinfo = { version = "0.39", default-features = false, features = ["system"] }

@@ -15,8 +15,8 @@ doctest = false
 anyhow = { version = "1.0.86" }
 bitflags = { version = "2.6.0" }
 collections = { path = "../collections", version = "0.1.0" }
-gpui_shared_string = { package = "gpui-pre-shared-string", version = "=0.3.14" }
-gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }
+gpui_shared_string = { package = "gpui-pre-shared-string", path = "../../../gpui-pre-shared-string" }
+gpui_util = { package = "gpui-pre-util", path = "../../../gpui-pre-util" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 lru = { version = "0.16" }
 parking_lot = { version = "0.12.1" }

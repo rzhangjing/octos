@@ -20,7 +20,7 @@ schemars = ["dep:schemars"]
 anyhow = { version = "1.0.86" }
 collections = { path = "../collections", version = "0.1.0" }
 futures = { version = "0.3.34" }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 language_model_core = { path = "../language_model_core" }
 rand = { version = "0.9", default-features = false, features = ["os_rng", "small_rng", "std", "std_rng", "thread_rng"] }
 schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"], optional = true }
@@ -31,5 +31,5 @@ strum = { version = "0.28", features = ["derive"] }
 thiserror = { version = "2.0.12" }
 
 [dev-dependencies]
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client", features = ["test-support"] }
 pretty_assertions = { version = "1.3.0", features = ["unstable"] }

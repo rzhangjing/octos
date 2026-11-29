@@ -17,7 +17,7 @@ editor = { path = "../editor" }
 
 futures = { version = "0.3.34" }
 fuzzy_nucleo = { path = "../fuzzy_nucleo" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 picker = { path = "../picker" }
 picker_preview = { path = "../picker_preview" }
@@ -29,7 +29,7 @@ workspace = { path = "../workspace" }
 
 [dev-dependencies]
 
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 menu = { path = "../menu" }
 project = { path = "../project", features = ["test-support"] }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }

@@ -116,9 +116,9 @@ git_hosting_providers = { path = "../desktop/crates/git_hosting_providers" }
 git_ui = { path = "../desktop/crates/git_ui" }
 git_ui_core = { path = "../desktop/crates/git_ui_core" }
 go_to_line = { path = "../desktop/crates/go_to_line" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["profiler", "stacker"] }
-gpui-kit = { version = "=0.11.0" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["screen-capture", "font-kit", "wayland", "x11"] }
+gpui = { package = "gpui-pre", path = "../gpui-pre", default-features = false, features = ["profiler", "stacker"] }
+gpui-kit = { path = "../gpui-kit" }
+gpui_platform = { package = "gpui-pre-platform", path = "../gpui-pre-platform", default-features = false, features = ["screen-capture", "font-kit", "wayland", "x11"] }
 gpui_tokio = { path = "../desktop/crates/gpui_tokio" }
 hang_telemetry = { path = "../desktop/crates/hang_telemetry" }
 image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
@@ -131,7 +131,7 @@ tempfile = { version = "3.20.0", optional = true }
 
 edit_prediction = { path = "../desktop/crates/edit_prediction" }
 edit_prediction_ui = { path = "../desktop/crates/edit_prediction_ui" }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client = { package = "gpui-pre-http-client", path = "../gpui-pre-http-client" }
 image_viewer = { path = "../desktop/crates/image_viewer" }
 input_latency_ui = { path = "../desktop/crates/input_latency_ui" }
 inspector_ui = { path = "../desktop/crates/inspector_ui" }
@@ -238,7 +238,7 @@ nix = { version = "0.30", features = ["user"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 etw_tracing = { path = "../desktop/crates/etw_tracing" }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_System_Pipes"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["profiler", "windows-manifest"] }
+gpui = { package = "gpui-pre", path = "../gpui-pre", default-features = false, features = ["profiler", "windows-manifest"] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 windows_resources = { path = "../desktop/crates/windows_resources" }
@@ -247,7 +247,7 @@ windows_resources = { path = "../desktop/crates/windows_resources" }
 sandbox_linux = { path = "../desktop/crates/sandbox_linux" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["profiler", "wayland", "x11"] }
+gpui = { package = "gpui-pre", path = "../gpui-pre", default-features = false, features = ["profiler", "wayland", "x11"] }
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "inhibit", "open_uri", "file_chooser", "settings", "notification"] }
 image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
 
@@ -263,7 +263,7 @@ activity_indicator = { path = "../desktop/crates/activity_indicator", features =
 editor = { path = "../desktop/crates/editor", features = ["test-support"] }
 env_logger = { version = "0.11" }
 fs = { path = "../desktop/crates/fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["profiler", "test-support"] }
+gpui = { package = "gpui-pre", path = "../gpui-pre", default-features = false, features = ["profiler", "test-support"] }
 image_viewer = { path = "../desktop/crates/image_viewer", features = ["test-support"] }
 itertools = { version = "0.14.0" }
 language = { path = "../desktop/crates/language", features = ["test-support"] }

@@ -24,8 +24,8 @@ assets = { path = "../assets" }
 criterion = { version = "0.8.2", features = ["html_reports"] }
 editor = { path = "../editor", features = ["test-support"] }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["bench-support"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["bench-support", "font-kit"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["bench-support"] }
+gpui_platform = { package = "gpui-pre-platform", path = "../../../gpui-pre-platform", default-features = false, features = ["bench-support", "font-kit"] }
 indoc = { version = "2" }
 itertools = { version = "0.14.0" }
 language = { path = "../language", features = ["test-support"] }

@@ -26,7 +26,7 @@ base64 = { version = "0.22" }
 collections = { path = "../collections", version = "0.1.0" }
 fs = { path = "../fs", optional = true }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 log = { version = "0.4", default-features = false, features = ["kv_unstable_std", "std"] }
 parking_lot = { version = "0.12.1" }
 paths = { path = "../paths" }
@@ -45,4 +45,4 @@ util = { path = "../util" }
 which = { version = "8" }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }

@@ -18,7 +18,7 @@ agent_settings = { path = "../agent_settings" }
 collections = { path = "../collections", version = "0.1.0" }
 fs = { path = "../fs" }
 fuzzy = { path = "../fuzzy" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language_model = { path = "../language_model" }
 ordered-float = { version = "5" }
 picker = { path = "../picker" }
@@ -27,4 +27,4 @@ ui = { path = "../ui" }
 zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }

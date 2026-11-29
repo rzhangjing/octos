@@ -15,5 +15,5 @@ doctest = false
 
 [dependencies]
 betlang = { version = "0.1.1" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }

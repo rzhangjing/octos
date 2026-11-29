@@ -17,7 +17,7 @@ test-support = []
 
 [dependencies]
 anyhow = { version = "1.0.86" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 merman = { version = "=0.9.3", default-features = false, features = ["diagram-class", "diagram-er", "diagram-flowchart", "diagram-gantt", "diagram-git-graph", "diagram-journey", "diagram-mindmap", "diagram-pie", "diagram-quadrant-chart", "diagram-sequence", "diagram-state", "diagram-timeline", "diagram-xychart", "layout-cytoscape", "svg"] }
 quick-xml = { version = "0.41" }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
@@ -26,7 +26,7 @@ ztracing = { path = "../ztracing" }
 
 [dev-dependencies]
 assets = { path = "../assets" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 mermaid_render = { path = ".", features = ["test-support"] }
 usvg = { version = "0.46.0", default-features = false }
 

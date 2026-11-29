@@ -17,6 +17,6 @@ doctest = false
 anyhow = { version = "1.0.86" }
 extension = { path = "../extension" }
 fs = { path = "../fs" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 theme = { path = "../theme" }
 theme_settings = { path = "../theme_settings" }

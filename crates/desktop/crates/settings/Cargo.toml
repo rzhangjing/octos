@@ -21,7 +21,7 @@ collections = { path = "../collections", version = "0.1.0" }
 ec4rs = { version = "1.2", features = ["allow-empty-values"] }
 fs = { path = "../fs" }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 inventory = { version = "0.3.19" }
 log = { version = "0.4", default-features = false, features = ["kv_unstable_std", "std"] }
 migrator = { path = "../migrator" }
@@ -39,7 +39,7 @@ util = { path = "../util" }
 
 [dev-dependencies]
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 zlog = { path = "../zlog" }
 
 indoc = { version = "2" }

@@ -16,5 +16,5 @@ test = false
 [dependencies]
 collections = { path = "../collections", version = "0.1.0" }
 derive_more = { version = "2.1", features = ["deref", "deref_mut", "from_str"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 workspace = { path = "../workspace" }

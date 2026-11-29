@@ -37,7 +37,7 @@ unicase = { version = "2.6" }
 url = { version = "2.2" }
 percent-encoding = { version = "2.3.2" }
 util_macros = { path = "../util_macros", optional = true }
-gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }
+gpui_util = { package = "gpui-pre-util", path = "../../../gpui-pre-util" }
 path = { path = "../path", features = ["serde"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

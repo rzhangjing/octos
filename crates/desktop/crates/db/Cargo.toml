@@ -17,7 +17,7 @@ test-support = []
 
 [dependencies]
 anyhow = { version = "1.0.86" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 indoc = { version = "2" }
 inventory = { version = "0.3.19" }
 log = { version = "0.4", default-features = false, features = ["std"] }
@@ -30,5 +30,5 @@ uuid = { version = "1.1", features = ["serde", "v5", "v7"] }
 zed_env_vars = { path = "../zed_env_vars" }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 tempfile = { version = "3.20.0" }

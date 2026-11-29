@@ -20,7 +20,7 @@ db = { path = "../db" }
 editor = { path = "../editor" }
 fs = { path = "../fs" }
 fuzzy = { path = "../fuzzy" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 itertools = { version = "0.14.0" }
 json_schema_store = { path = "../json_schema_store" }
 language = { path = "../language" }
@@ -47,6 +47,6 @@ zed_actions = { path = "../zed_actions" }
 [dev-dependencies]
 db = { path = "../db", features = ["test-support"] }
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 project = { path = "../project", features = ["test-support"] }
 workspace = { path = "../workspace", features = ["test-support"] }

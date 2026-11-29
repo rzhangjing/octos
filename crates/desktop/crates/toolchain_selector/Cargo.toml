@@ -11,7 +11,7 @@ convert_case = { version = "0.11.0" }
 editor = { path = "../editor" }
 futures = { version = "0.3.34" }
 fuzzy = { path = "../fuzzy" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 menu = { path = "../menu" }
 open_path_prompt = { path = "../open_path_prompt" }

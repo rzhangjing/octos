@@ -26,7 +26,7 @@ anyhow = { version = "1.0.86" }
 collections = { path = "../collections", version = "0.1.0" }
 futures = { version = "0.3.34" }
 futures-lite = { version = "2" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 itertools = { version = "0.14.0" }
 libc = { version = "0.2" }
 log = { version = "0.4", default-features = false, features = ["std"] }
@@ -51,7 +51,7 @@ percent-encoding = { version = "2.3.2" }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
 settings = { path = "../settings", features = ["test-support"] }
 util_macros = { path = "../util_macros" }

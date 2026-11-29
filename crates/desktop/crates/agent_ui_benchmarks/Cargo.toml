@@ -17,8 +17,8 @@ collections = { path = "../collections", version = "0.1.0" }
 criterion = { version = "0.8.2", features = ["html_reports"] }
 futures = { version = "0.3.34" }
 fuzzy_nucleo = { path = "../fuzzy_nucleo" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["bench-support"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["bench-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["bench-support"] }
+gpui_platform = { package = "gpui-pre-platform", path = "../../../gpui-pre-platform", default-features = false, features = ["bench-support"] }
 ordered-float = { version = "5" }
 
 [[bench]]

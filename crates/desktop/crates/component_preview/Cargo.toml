@@ -23,7 +23,7 @@ client = { path = "../client" }
 collections = { path = "../collections", version = "0.1.0" }
 component = { path = "../component" }
 db = { path = "../db" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 notifications = { path = "../notifications" }
@@ -37,7 +37,7 @@ assets = { path = "../assets" }
 editor = { path = "../editor" }
 env_logger = { version = "0.11" }
 fs = { path = "../fs" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["font-kit", "screen-capture", "wayland", "x11"] }
+gpui_platform = { package = "gpui-pre-platform", path = "../../../gpui-pre-platform", default-features = false, features = ["font-kit", "screen-capture", "wayland", "x11"] }
 node_runtime = { path = "../node_runtime" }
 release_channel = { path = "../release_channel" }
 reqwest_client = { path = "../reqwest_client" }

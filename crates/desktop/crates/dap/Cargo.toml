@@ -33,8 +33,8 @@ dap-types = { git = "https://github.com/zed-industries/dap-types", rev = "1b461b
 fs = { path = "../fs" }
 futures = { version = "0.3.34" }
 github_releases = { path = "../github_releases" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 node_runtime = { path = "../node_runtime" }
@@ -53,7 +53,7 @@ util = { path = "../util" }
 
 [dev-dependencies]
 async-pipe = { git = "https://github.com/zed-industries/async-pipe-rs", rev = "82d00a04211cf4e1236029aa03e6b6ce2a74c553" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 settings = { path = "../settings", features = ["test-support"] }
 task = { path = "../task", features = ["test-support"] }
 

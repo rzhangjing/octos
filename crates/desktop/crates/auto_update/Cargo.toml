@@ -17,8 +17,8 @@ anyhow = { version = "1.0.86" }
 client = { path = "../client" }
 db = { path = "../db" }
 futures-lite = { version = "2" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 paths = { path = "../paths" }
 release_channel = { path = "../release_channel" }
@@ -38,6 +38,6 @@ which = { version = "8" }
 ctor = { version = "1.0.12" }
 clock = { path = "../clock", package = "zed_clock", features = ["test-support"] }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 parking_lot = { version = "0.12.1" }
 zlog = { path = "../zlog" }

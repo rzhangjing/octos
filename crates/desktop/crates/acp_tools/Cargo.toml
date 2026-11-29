@@ -23,7 +23,7 @@ agent-client-protocol = { version = "=5.4.0", features = ["schemars", "unstable"
 agent_servers = { path = "../agent_servers" }
 agent_ui = { path = "../agent_ui" }
 collections = { path = "../collections", version = "0.1.0" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 markdown = { path = "../markdown" }
 project = { path = "../project" }

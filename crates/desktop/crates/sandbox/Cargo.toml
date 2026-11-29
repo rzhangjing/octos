@@ -45,7 +45,7 @@ seccompiler = { version = "0.5" }
 tempfile = { version = "3.20.0" }
 # For the `#[gpui::property_test]` in the writable-grant normalization tests.
 # `proptest` comes transitively via `gpui::proptest`.
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tempfile = { version = "3.20.0" }

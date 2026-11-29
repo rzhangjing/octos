@@ -17,7 +17,7 @@ default = []
 
 [dev-dependencies]
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 language = { path = "../language", features = ["test-support"] }
 project = { path = "../project", features = ["test-support"] }
 settings = { path = "../settings", features = ["test-support"] }
@@ -29,7 +29,7 @@ dap = { path = "../dap" }
 parking_lot = { version = "0.12.1" }
 extension = { path = "../extension" }
 feature_flags = { path = "../feature_flags" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 paths = { path = "../paths" }
 project = { path = "../project" }

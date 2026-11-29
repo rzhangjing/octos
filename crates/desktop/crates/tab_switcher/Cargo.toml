@@ -16,7 +16,7 @@ doctest = false
 collections = { path = "../collections", version = "0.1.0" }
 editor = { path = "../editor" }
 fuzzy_nucleo = { path = "../fuzzy_nucleo" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 menu = { path = "../menu" }
 picker = { path = "../picker" }
 project = { path = "../project" }
@@ -29,7 +29,7 @@ workspace = { path = "../workspace" }
 
 [dev-dependencies]
 ctor = { version = "1.0.12" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
 theme = { path = "../theme", features = ["test-support"] }
 theme_settings = { path = "../theme_settings" }

@@ -19,7 +19,7 @@ test-support = []
 anyhow = { version = "1.0.86" }
 collections = { path = "../collections", version = "0.1.0" }
 fs = { path = "../fs" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 lsp = { path = "../lsp" }
@@ -32,5 +32,5 @@ util = { path = "../util" }
 
 [dev-dependencies]
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 language = { path = "../language", features = ["test-support"] }

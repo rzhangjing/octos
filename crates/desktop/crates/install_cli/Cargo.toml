@@ -16,7 +16,7 @@ doctest = false
 [dependencies]
 anyhow = { version = "1.0.86" }
 client = { path = "../client" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 log = { version = "0.4", default-features = false, features = ["std"] }
 release_channel = { path = "../release_channel" }
 smol = { version = "2.0" }

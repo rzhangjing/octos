@@ -17,7 +17,7 @@ doctest = false
 anyhow = { version = "1.0.86" }
 credentials_provider = { path = "../credentials_provider" }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 paths = { path = "../paths" }
 release_channel = { path = "../release_channel" }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }

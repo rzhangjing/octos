@@ -18,7 +18,7 @@ default = []
 
 [dependencies]
 anyhow = { version = "1.0.86" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 human_bytes = { version = "0.4.1" }
 release_channel = { path = "../release_channel" }
 semver = { version = "1.0", features = ["serde"] }

@@ -23,8 +23,8 @@ base64 = { version = "0.22" }
 collections = { path = "../collections", version = "0.1.0" }
 futures = { version = "0.3.34" }
 futures-lite = { version = "2" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 net = { path = "../net" }
 oauth_callback_server = { path = "../oauth_callback_server" }
@@ -42,5 +42,5 @@ url = { version = "2.2", features = ["serde"] }
 util = { path = "../util" }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client", features = ["test-support"] }

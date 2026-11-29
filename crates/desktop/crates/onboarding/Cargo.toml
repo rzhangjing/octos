@@ -26,7 +26,7 @@ db = { path = "../db" }
 documented = { version = "0.10" }
 fs = { path = "../fs" }
 fuzzy = { path = "../fuzzy" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 menu = { path = "../menu" }
 notifications = { path = "../notifications" }
 picker = { path = "../picker" }

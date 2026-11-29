@@ -18,7 +18,7 @@ collections = { path = "../collections", version = "0.1.0" }
 editor = { path = "../editor" }
 file_icons = { path = "../file_icons" }
 fuzzy = { path = "../fuzzy" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 picker = { path = "../picker" }
@@ -33,7 +33,7 @@ workspace = { path = "../workspace" }
 
 [dev-dependencies]
 editor = { path = "../editor", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 indoc = { version = "2" }
 language = { path = "../language", features = ["test-support"] }
 lsp = { path = "../lsp", features = ["test-support"] }

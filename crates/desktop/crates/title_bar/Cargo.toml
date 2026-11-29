@@ -40,7 +40,7 @@ command_palette_hooks = { path = "../command_palette_hooks" }
 db = { path = "../db" }
 
 git_ui_core = { path = "../git_ui_core" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["screen-capture"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["screen-capture"] }
 icons = { path = "../icons" }
 path = { path = "../path" }
 project = { path = "../project" }
@@ -63,7 +63,7 @@ arrayvec = "0.7.6"
 
 [dev-dependencies]
 client = { path = "../client", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 project = { path = "../project", features = ["test-support"] }
 recent_projects = { path = "../recent_projects", features = ["test-support"] }
 remote = { path = "../remote", features = ["test-support"] }

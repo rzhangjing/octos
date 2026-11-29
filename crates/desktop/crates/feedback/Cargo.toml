@@ -15,7 +15,7 @@ doctest = false
 
 [dependencies]
 extension_host = { path = "../extension_host" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 system_specs = { path = "../system_specs" }
 urlencoding = { version = "2.1.2" }
 util = { path = "../util" }

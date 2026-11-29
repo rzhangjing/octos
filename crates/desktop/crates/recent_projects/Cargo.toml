@@ -27,7 +27,7 @@ extension_host = { path = "../extension_host" }
 fs = { path = "../fs" }
 futures = { version = "0.3.34" }
 fuzzy_nucleo = { path = "../fuzzy_nucleo" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 menu = { path = "../menu" }
@@ -58,8 +58,8 @@ windows-registry = { version = "0.6.0" }
 editor = { path = "../editor", features = ["test-support"] }
 extension = { path = "../extension" }
 fs = { path = "../fs" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 language = { path = "../language", features = ["test-support"] }
 open_path_prompt = { path = "../open_path_prompt", features = ["test-support"] }
 picker = { path = "../picker", features = ["test-support"] }

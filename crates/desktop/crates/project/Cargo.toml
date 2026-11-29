@@ -59,8 +59,8 @@ git = { path = "../git" }
 git_hosting_providers = { path = "../git_hosting_providers" }
 github_releases = { path = "../github_releases" }
 globset = { version = "0.4" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
 indexmap = { version = "2.7.0", features = ["serde"] }
 itertools = { version = "0.14.0" }
@@ -118,7 +118,7 @@ context_server = { path = "../context_server", features = ["test-support"] }
 buffer_diff = { path = "../buffer_diff", features = ["test-support"] }
 dap = { path = "../dap", features = ["test-support"] }
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 language = { path = "../language", features = ["test-support"] }
 lsp = { path = "../lsp", features = ["test-support"] }
 prettier = { path = "../prettier", features = ["test-support"] }

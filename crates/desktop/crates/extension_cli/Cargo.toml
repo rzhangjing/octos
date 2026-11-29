@@ -20,8 +20,8 @@ env_logger = { version = "0.11" }
 extension = { path = "../extension" }
 futures = { version = "0.3.34" }
 fs = { path = "../fs" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui_platform = { package = "gpui-pre-platform", path = "../../../gpui-pre-platform", default-features = false }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 reqwest_client = { path = "../reqwest_client" }

@@ -28,9 +28,9 @@ editor = { path = "../editor" }
 feature_flags = { path = "../feature_flags" }
 file_icons = { path = "../file_icons" }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 html_to_markdown = { path = "../html_to_markdown" }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
 jupyter-websocket-client = { version = "3.0.0" }
 jupyter-protocol = { version = "2.0.3" }
@@ -63,8 +63,8 @@ zed_actions = { path = "../zed_actions" }
 [dev-dependencies]
 async-trait = { version = "0.1" }
 editor = { path = "../editor", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client", features = ["test-support"] }
 indoc = { version = "2" }
 language = { path = "../language", features = ["test-support"] }
 languages = { path = "../languages", features = ["test-support"] }

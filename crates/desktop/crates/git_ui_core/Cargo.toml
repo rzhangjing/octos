@@ -24,7 +24,7 @@ fs = { path = "../fs" }
 futures = { version = "0.3.34" }
 fuzzy = { path = "../fuzzy" }
 git = { path = "../git" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 menu = { path = "../menu" }
@@ -51,7 +51,7 @@ ztracing = { path = "../ztracing" }
 editor = { path = "../editor", features = ["test-support"] }
 fs = { path = "../fs", features = ["test-support"] }
 git = { path = "../git", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 project = { path = "../project", features = ["test-support"] }
 remote_connection = { path = "../remote_connection", features = ["test-support"] }
 settings = { path = "../settings", features = ["test-support"] }

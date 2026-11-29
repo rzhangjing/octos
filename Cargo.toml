@@ -1,7 +1,36 @@
 [workspace]
 resolver = "2"
-# fundamental 保留自己的 workspace 根（与 zed 相同）；由 crates/ewfuse 以 path 依赖引入。
-exclude = ["crates/fundamental"]
+# fundamental keeps its own workspace root; gpui/gpui-kit crates are vendored under crates/ and excluded from this workspace.
+exclude = [
+    "crates/fundamental",
+    "crates/gpui-pre",
+    "crates/gpui-pre-platform",
+    "crates/gpui-pre-windows",
+    "crates/gpui-pre-macros",
+    "crates/gpui-pre-collections",
+    "crates/gpui-pre-shared-string",
+    "crates/gpui-pre-sum-tree",
+    "crates/gpui-pre-util",
+    "crates/gpui-pre-refineable",
+    "crates/gpui-pre-derive-refineable",
+    "crates/gpui-pre-http-client",
+    "crates/gpui-pre-scheduler",
+    "crates/gpui-pre-bench-metrics",
+    "crates/gpui-pre-ztracing",
+    "crates/gpui-pre-ztracing-macro",
+    "crates/gpui-pre-apple",
+    "crates/gpui-pre-ios",
+    "crates/gpui-pre-linux",
+    "crates/gpui-pre-macos",
+    "crates/gpui-pre-web",
+    "crates/gpui-pre-wgpu",
+    "crates/gpui-pre-reqwest",
+    "crates/gpui-kit",
+    "crates/gpui-base",
+    "crates/gpui-component",
+    "crates/gpui-component-macros",
+    "crates/gpui-kit-assets",
+]
 members = [
     "crates/octos-core",
     "crates/octos-diagnostics",

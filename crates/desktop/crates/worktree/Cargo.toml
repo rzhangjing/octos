@@ -41,7 +41,7 @@ futures = { version = "0.3.34" }
 futures-lite = { version = "2" }
 fuzzy = { path = "../fuzzy" }
 git = { path = "../git" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 ignore = { version = "0.4.22" }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
@@ -61,7 +61,7 @@ ztracing = { path = "../ztracing" }
 [dev-dependencies]
 clock = { path = "../clock", package = "zed_clock", features = ["test-support"] }
 collections = { path = "../collections", version = "0.1.0", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 paths = { path = "../paths", features = ["test-support"] }
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
 rpc = { path = "../rpc", features = ["test-support"] }

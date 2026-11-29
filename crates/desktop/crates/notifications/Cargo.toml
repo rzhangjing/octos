@@ -24,7 +24,7 @@ anyhow = { version = "1.0.86" }
 client = { path = "../client" }
 futures-lite = { version = "2" }
 component = { path = "../component" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 rpc = { path = "../rpc" }
 sum_tree = { path = "../sum_tree" }
 time = { version = "0.3", features = ["macros", "parsing", "serde", "serde-well-known", "formatting", "local-offset"] }

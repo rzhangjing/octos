@@ -12,7 +12,7 @@ test-support = []
 file_icons = { path = "../file_icons" }
 futures = { version = "0.3.34" }
 fuzzy = { path = "../fuzzy" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 menu = { path = "../menu" }
 picker = { path = "../picker" }
 project = { path = "../project" }
@@ -25,7 +25,7 @@ workspace = { path = "../workspace" }
 [dev-dependencies]
 clock = { path = "../clock", package = "zed_clock" }
 editor = { path = "../editor", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 rpc = { path = "../rpc", features = ["test-support"] }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
 theme = { path = "../theme", features = ["test-support"] }

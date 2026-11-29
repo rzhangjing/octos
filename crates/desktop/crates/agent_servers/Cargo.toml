@@ -41,9 +41,9 @@ env_logger = { version = "0.11", optional = true }
 feature_flags = { path = "../feature_flags" }
 fs = { path = "../fs" }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 gpui_tokio = { path = "../gpui_tokio", optional = true }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 indoc = { version = "2", optional = true }
 language_model = { path = "../language_model" }
 language_models = { path = "../language_models" }
@@ -72,7 +72,7 @@ fs = { path = "../fs" }
 
 indoc = { version = "2" }
 acp_thread = { path = "../acp_thread", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 gpui_tokio = { path = "../gpui_tokio" }
 project = { path = "../project", features = ["test-support"] }
 reqwest_client = { path = "../reqwest_client", features = ["test-support"] }

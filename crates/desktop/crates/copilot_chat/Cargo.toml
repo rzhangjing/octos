@@ -22,8 +22,8 @@ anyhow = { version = "1.0.86" }
 collections = { path = "../collections", version = "0.1.0" }
 credentials_provider = { path = "../credentials_provider" }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 language_model = { path = "../language_model" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 serde = { version = "1.0", features = ["rc"] }
@@ -32,6 +32,6 @@ util = { path = "../util" }
 
 [dev-dependencies]
 credentials_provider = { path = "../credentials_provider", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client", features = ["test-support"] }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }

@@ -28,9 +28,9 @@ extension = { path = "../extension" }
 fs = { path = "../fs" }
 futures = { version = "0.3.34" }
 github_releases = { path = "../github_releases" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 gpui_tokio = { path = "../gpui_tokio" }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 language = { path = "../language" }
 log = { version = "0.4", default-features = false, features = ["std"] }
 lsp = { path = "../lsp" }
@@ -61,7 +61,7 @@ ztracing = { path = "../ztracing" }
 criterion = { version = "0.8.2", features = ["html_reports"] }
 ctor = { version = "1.0.12" }
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 language = { path = "../language", features = ["test-support"] }
 language_extension = { path = "../language_extension" }
 parking_lot = { version = "0.12.1" }

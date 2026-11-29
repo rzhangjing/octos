@@ -30,7 +30,7 @@ command_palette_hooks = { path = "../command_palette_hooks" }
 copilot_chat = { path = "../copilot_chat" }
 fs = { path = "../fs" }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 edit_prediction_types = { path = "../edit_prediction_types" }
 icons = { path = "../icons" }
 language = { path = "../language" }
@@ -51,7 +51,7 @@ workspace = { path = "../workspace" }
 collections = { path = "../collections", version = "0.1.0", features = ["test-support"] }
 editor = { path = "../editor", features = ["test-support"] }
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 indoc = { version = "2" }
 language = { path = "../language", features = ["test-support"] }
 lsp = { path = "../lsp", features = ["test-support"] }

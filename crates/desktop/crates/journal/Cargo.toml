@@ -16,7 +16,7 @@ doctest = false
 anyhow = { version = "1.0.86" }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 editor = { path = "../editor" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 log = { version = "0.4", default-features = false, features = ["std"] }
 settings = { path = "../settings" }
 shellexpand = { version = "3.1" }

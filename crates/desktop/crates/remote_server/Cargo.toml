@@ -38,10 +38,10 @@ fs = { path = "../fs" }
 futures = { version = "0.3.34" }
 git = { path = "../git" }
 git_hosting_providers = { path = "../git_hosting_providers" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["profiler"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["profiler"] }
+gpui_platform = { package = "gpui-pre-platform", path = "../../../gpui-pre-platform", default-features = false }
 gpui_tokio = { path = "../gpui_tokio" }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
 json_schema_store = { path = "../json_schema_store" }
 language = { path = "../language" }
@@ -79,7 +79,7 @@ uuid = { version = "1.1", features = ["serde", "v4"] }
 libc = { version = "0.2" }
 
 [target.'cfg(windows)'.dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["windows-manifest"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["windows-manifest"] }
 
 [dev-dependencies]
 acp_thread = { path = "../acp_thread" }
@@ -91,8 +91,8 @@ client = { path = "../client", features = ["test-support"] }
 clock = { path = "../clock", package = "zed_clock", features = ["test-support"] }
 editor = { path = "../editor", features = ["test-support"] }
 fs = { path = "../fs", features = ["test-support"] }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client", features = ["test-support"] }
 language = { path = "../language", features = ["test-support"] }
 language_model = { path = "../language_model", features = ["test-support"] }
 languages = { path = "../languages", features = ["test-support"] }

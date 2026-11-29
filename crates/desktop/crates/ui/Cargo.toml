@@ -16,8 +16,8 @@ path = "src/ui.rs"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 component = { path = "../component" }
 documented = { version = "0.10" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-gpui_macros = { package = "gpui-pre-macros", version = "=0.3.14" }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
+gpui_macros = { package = "gpui-pre-macros", path = "../../../gpui-pre-macros" }
 icons = { path = "../icons" }
 itertools = { version = "0.14.0" }
 log = { version = "0.4", default-features = false, features = ["std"] }
@@ -29,10 +29,10 @@ strum = { version = "0.28", features = ["derive"] }
 theme = { path = "../theme" }
 ui_macros = { path = "../ui_macros" }
 web-time = { version = "1.1.0" }
-gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }
+gpui_util = { package = "gpui-pre-util", path = "../../../gpui-pre-util" }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 settings = { path = "../settings", features = ["test-support"] }
 theme_settings = { path = "../theme_settings" }
 

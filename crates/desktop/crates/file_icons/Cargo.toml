@@ -13,11 +13,11 @@ path = "src/file_icons.rs"
 doctest = false
 
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 settings_content = { path = "../settings_content" }
 theme = { path = "../theme" }
 util = { path = "../util" }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
 theme = { path = "../theme", features = ["test-support"] }

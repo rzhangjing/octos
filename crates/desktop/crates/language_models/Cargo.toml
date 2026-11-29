@@ -37,9 +37,9 @@ extension = { path = "../extension" }
 extension_host = { path = "../extension_host" }
 fs = { path = "../fs" }
 futures = { version = "0.3.34" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 gpui_tokio = { path = "../gpui_tokio" }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client" }
 language_model = { path = "../language_model" }
 llama_cpp = { path = "../llama_cpp", features = ["schemars"] }
 lmstudio = { path = "../lmstudio", features = ["schemars"] }
@@ -67,8 +67,8 @@ cloud_llm_client = { path = "../cloud_llm_client" }
 credentials_provider = { path = "../credentials_provider", features = ["test-support"] }
 db = { path = "../db", features = ["test-support"] }
 feature_flags = { path = "../feature_flags" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", path = "../../../gpui-pre-http-client", features = ["test-support"] }
 language_model = { path = "../language_model", features = ["test-support"] }
 parking_lot = { version = "0.12.1" }
 settings = { path = "../settings", features = ["test-support"] }

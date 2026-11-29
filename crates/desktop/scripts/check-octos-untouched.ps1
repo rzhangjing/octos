@@ -17,11 +17,15 @@ function Fail($message) {
 
 # 1) 根 manifest 不再 exclude 任何成员
 $rootManifest = Get-Content (Join-Path $repo "Cargo.toml") -Raw
-if ($rootManifest -match '(?m)^exclude\s*=') {
-    # 允许的唯一例外：fundamental 保留自己的 workspace 根（与 zed 相同的集成方式）
-    if ($rootManifest -notmatch '(?m)^exclude = \["crates/fundamental"\]') {
-        Fail "根 Cargo.toml 包含非预期的 exclude（合并后仅允许 crates/fundamental）"
+if ($rootManifest -match '(?m)^exclude\s*=\s*\[([^\]]*)\]') {
+    # 允许的例外：fundamental（独立 workspace 根）与 crates/gpui*（本地 vendor 的 gpui/gpui-kit）
+    $items = $Matches[1] -split ',' | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ }
+    $bad = $items | Where-Object { $_ -ne 'crates/fundamental' -and $_ -notmatch '^crates/gpui' }
+    if ($bad) {
+        Fail ("根 Cargo.toml 包含非预期的 exclude: " + ($bad -join ", "))
     }
+} elseif ($rootManifest -match '(?m)^exclude\s*=') {
+    Fail "根 Cargo.toml 的 exclude 不是数组"
 }
 
 # 2) 只有一个 workspace root（子目录不再有 [workspace]）

@@ -16,7 +16,7 @@ doctest = false
 [dependencies]
 file_icons = { path = "../file_icons" }
 fuzzy = { path = "../fuzzy" }
-gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui = { package = "gpui-pre", path = "../../../gpui-pre", default-features = false }
 language = { path = "../language" }
 open_path_prompt = { path = "../open_path_prompt" }
 paths = { path = "../paths" }
