@@ -14,4 +14,4 @@ test = false
 doctest = false
 
 [dependencies]
-gpui_shared_string.workspace = true
+gpui_shared_string = { package = "gpui-pre-shared-string", version = "=0.3.14" }

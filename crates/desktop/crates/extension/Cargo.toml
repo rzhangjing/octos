@@ -13,40 +13,40 @@ path = "src/extension.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-async-trait.workspace = true
-cloud_api_types.workspace = true
-collections.workspace = true
-dap.workspace = true
-fs.workspace = true
-futures.workspace = true
-gpui.workspace = true
-heck.workspace = true
-http_client.workspace = true
-language.workspace = true
-log.workspace = true
-lsp.workspace = true
-parking_lot.workspace = true
-path.workspace = true
-semver.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-task.workspace = true
-toml = { workspace = true, features = ["display"] }
-tracing.workspace = true
-url.workspace = true
-util.workspace = true
-wasm-encoder.workspace = true
-wasmparser.workspace = true
-which.workspace = true
-ztracing.workspace = true
+anyhow = { version = "1.0.86" }
+async-trait = { version = "0.1" }
+cloud_api_types = { path = "../cloud_api_types" }
+collections = { path = "../collections", version = "0.1.0" }
+dap = { path = "../dap" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+heck = { version = "0.5" }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+lsp = { path = "../lsp" }
+parking_lot = { version = "0.12.1" }
+path = { path = "../path" }
+semver = { version = "1.0", features = ["serde"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+task = { path = "../task" }
+toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde", "std"] }
+tracing = { version = "0.1.40" }
+url = { version = "2.2" }
+util = { path = "../util" }
+wasm-encoder = { version = "0.254" }
+wasmparser = { version = "0.254" }
+which = { version = "8" }
+ztracing = { path = "../ztracing" }
 
 [dev-dependencies]
-fs = { workspace = true, "features" = ["test-support"] }
-gpui = { workspace = true, "features" = ["test-support"] }
-indoc.workspace = true
-pretty_assertions.workspace = true
-tempfile.workspace = true
+fs = { path = "../fs", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+indoc = { version = "2" }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+tempfile = { version = "3.20.0" }
 
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

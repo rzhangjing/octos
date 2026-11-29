@@ -9,28 +9,28 @@ license = "GPL-3.0-or-later"
 test-support = []
 
 [dependencies]
-file_icons.workspace = true
-futures.workspace = true
-fuzzy.workspace = true
-gpui.workspace = true
-menu.workspace = true
-picker.workspace = true
-project.workspace = true
-serde.workspace = true
-settings.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
+file_icons = { path = "../file_icons" }
+futures = { version = "0.3.34" }
+fuzzy = { path = "../fuzzy" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+menu = { path = "../menu" }
+picker = { path = "../picker" }
+project = { path = "../project" }
+serde = { version = "1.0", features = ["rc"] }
+settings = { path = "../settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
 
 [dev-dependencies]
-clock.workspace = true
-editor = {workspace = true, features = ["test-support"]}
-gpui = {workspace = true, features = ["test-support"]}
-rpc = {workspace = true, features = ["test-support"]}
-serde_json.workspace = true
-theme = {workspace = true, features = ["test-support"]}
-theme_settings.workspace = true
-workspace = {workspace = true, features = ["test-support"]}
+clock = { path = "../clock", package = "zed_clock" }
+editor = { path = "../editor", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+rpc = { path = "../rpc", features = ["test-support"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+theme = { path = "../theme", features = ["test-support"] }
+theme_settings = { path = "../theme_settings" }
+workspace = { path = "../workspace", features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -16,24 +16,24 @@ doctest = false
 test-support = ["rand", "dep:util", "util/test-support"]
 
 [dependencies]
-anyhow.workspace = true
-clock.workspace = true
-collections.workspace = true
-gpui_util.workspace = true
-log.workspace = true
-parking_lot.workspace = true
-postage.workspace = true
-rand = { workspace = true, optional = true }
-regex.workspace = true
-rope.workspace = true
-smallvec.workspace = true
-sum_tree.workspace = true
-util = { workspace = true, optional = true }
+anyhow = { version = "1.0.86" }
+clock = { path = "../clock", package = "zed_clock" }
+collections = { path = "../collections", version = "0.1.0" }
+gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+parking_lot = { version = "0.12.1" }
+postage = { version = "0.5", default-features = false }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"], optional = true }
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+rope = { path = "../rope" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+sum_tree = { path = "../sum_tree" }
+util = { path = "../util", optional = true }
 
 [dev-dependencies]
-collections = { workspace = true, features = ["test-support"] }
-ctor.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-rand.workspace = true
-util = { workspace = true, features = ["test-support"] }
-zlog.workspace = true
+collections = { path = "../collections", version = "0.1.0", features = ["test-support"] }
+ctor = { version = "1.0.12" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+util = { path = "../util", features = ["test-support"] }
+zlog = { path = "../zlog" }

@@ -13,28 +13,28 @@ name = "ui"
 path = "src/ui.rs"
 
 [dependencies]
-chrono.workspace = true
-component.workspace = true
-documented.workspace = true
-gpui.workspace = true
-gpui_macros.workspace = true
-icons.workspace = true
-itertools.workspace = true
-log.workspace = true
-menu.workspace = true
-schemars.workspace = true
-serde.workspace = true
-smallvec.workspace = true
-strum.workspace = true
-theme.workspace = true
-ui_macros.workspace = true
-web-time.workspace = true
-gpui_util.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+component = { path = "../component" }
+documented = { version = "0.10" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_macros = { package = "gpui-pre-macros", version = "=0.3.14" }
+icons = { path = "../icons" }
+itertools = { version = "0.14.0" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+menu = { path = "../menu" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+strum = { version = "0.28", features = ["derive"] }
+theme = { path = "../theme" }
+ui_macros = { path = "../ui_macros" }
+web-time = { version = "1.1.0" }
+gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-settings = { workspace = true, features = ["test-support"] }
-theme_settings.workspace = true
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+theme_settings = { path = "../theme_settings" }
 
 [package.metadata.cargo-shear]
 ignored = ["log"]

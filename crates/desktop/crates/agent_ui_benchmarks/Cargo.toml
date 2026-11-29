@@ -13,13 +13,13 @@ workspace = true
 ignored = ["futures", "gpui_platform"]
 
 [dev-dependencies]
-collections.workspace = true
-criterion.workspace = true
-futures.workspace = true
-fuzzy_nucleo.workspace = true
-gpui = { workspace = true, features = ["bench-support"] }
-gpui_platform = { workspace = true, features = ["bench-support"] }
-ordered-float.workspace = true
+collections = { path = "../collections", version = "0.1.0" }
+criterion = { version = "0.8.2", features = ["html_reports"] }
+futures = { version = "0.3.34" }
+fuzzy_nucleo = { path = "../fuzzy_nucleo" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["bench-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["bench-support"] }
+ordered-float = { version = "5" }
 
 [[bench]]
 name = "model_search"

@@ -15,18 +15,18 @@ path = "src/settings_content.rs"
 default = []
 
 [dependencies]
-anyhow.workspace = true
-collections.workspace = true
-derive_more = { workspace = true, features = ["from"] }
-gpui.workspace = true
-language_model_core.workspace = true
-log.workspace = true
-schemars.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-serde_json_lenient.workspace = true
-serde_path_to_error.workspace = true
-settings_json.workspace = true
-settings_macros.workspace = true
-strum.workspace = true
-util.workspace = true
+anyhow = { version = "1.0.86" }
+collections = { path = "../collections", version = "0.1.0" }
+derive_more = { version = "2.1", features = ["deref", "deref_mut", "from", "from_str"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language_model_core = { path = "../language_model_core" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+serde_json_lenient = { version = "0.2", features = ["preserve_order", "raw_value"] }
+serde_path_to_error = { version = "0.1.17" }
+settings_json = { path = "../settings_json", default-features = false }
+settings_macros = { path = "../settings_macros" }
+strum = { version = "0.28", features = ["derive"] }
+util = { path = "../util" }

@@ -20,38 +20,38 @@ path = "src/terminal.rs"
 doctest = false
 
 [dependencies]
-async-channel.workspace = true
-alacritty_terminal.workspace = true
-anyhow.workspace = true
-collections.workspace = true
-futures.workspace = true
-futures-lite.workspace = true
-gpui.workspace = true
-itertools.workspace = true
-libc.workspace = true
-log.workspace = true
-regex.workspace = true
-release_channel.workspace = true
-schemars.workspace = true
-serde.workspace = true
-settings.workspace = true
-sysinfo.workspace = true
-task.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-thiserror.workspace = true
-url.workspace = true
-util.workspace = true
-urlencoding.workspace = true
-vte.workspace = true
-parking_lot.workspace = true
-percent-encoding.workspace = true
+async-channel = { version = "2.5", default-features = false }
+alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
+anyhow = { version = "1.0.86" }
+collections = { path = "../collections", version = "0.1.0" }
+futures = { version = "0.3.34" }
+futures-lite = { version = "2" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+itertools = { version = "0.14.0" }
+libc = { version = "0.2" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+release_channel = { path = "../release_channel" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+settings = { path = "../settings" }
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+task = { path = "../task" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+thiserror = { version = "2.0.12" }
+url = { version = "2.2" }
+util = { path = "../util" }
+urlencoding = { version = "2.1.2" }
+vte = { version = "0.15.0", features = ["ansi"] }
+parking_lot = { version = "0.12.1" }
+percent-encoding = { version = "2.3.2" }
 
 [target.'cfg(windows)'.dependencies]
-windows.workspace = true
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-rand.workspace = true
-settings = { workspace = true, features = ["test-support"] }
-util_macros.workspace = true
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+settings = { path = "../settings", features = ["test-support"] }
+util_macros = { path = "../util_macros" }

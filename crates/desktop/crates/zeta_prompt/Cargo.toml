@@ -13,10 +13,10 @@ path = "src/zeta_prompt.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-imara-diff.workspace = true
-serde = { workspace = true, features = ["derive"] }
-strum.workspace = true
+anyhow = { version = "1.0.86" }
+imara-diff = { version = "0.2", default-features = false }
+serde = { version = "1.0", features = ["derive", "rc"] }
+strum = { version = "0.28", features = ["derive"] }
 
 [dev-dependencies]
-indoc.workspace = true
+indoc = { version = "2" }

@@ -13,13 +13,13 @@ path = "src/http_proxy.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-base64.workspace = true
-futures.workspace = true
-httparse.workspace = true
-idna.workspace = true
-log = { workspace = true, features = ["serde"] }
-percent-encoding.workspace = true
-proxyvars.workspace = true
-thiserror.workspace = true
-url.workspace = true
+anyhow = { version = "1.0.86" }
+base64 = { version = "0.22" }
+futures = { version = "0.3.34" }
+httparse = { version = "1.10" }
+idna = { version = "1.0" }
+log = { version = "0.4", default-features = false, features = ["serde", "std"] }
+percent-encoding = { version = "2.3.2" }
+proxyvars = { version = "0.2" }
+thiserror = { version = "2.0.12" }
+url = { version = "2.2" }

@@ -17,6 +17,6 @@ doctest = false
 test-support = []
 
 [dependencies]
-indexmap.workspace = true
-rustc-hash.workspace = true
-gpui_util.workspace = true
+indexmap = { version = "2.7.0", features = ["serde"] }
+rustc-hash = { version = "2.1.0" }
+gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }

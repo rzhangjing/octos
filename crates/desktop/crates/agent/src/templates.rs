@@ -9,7 +9,7 @@ use std::sync::Arc;
 util::fs_embed! {
     struct Assets,
     crate_relative = "src/templates",
-    root_relative = "crates/agent/src/templates",
+    root_relative = "crates/desktop/crates/agent/src/templates",
     include = ["*.hbs"],
 }
 

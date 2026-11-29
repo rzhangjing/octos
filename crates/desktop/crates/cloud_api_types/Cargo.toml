@@ -13,15 +13,15 @@ path = "src/cloud_api_types.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-chrono.workspace = true
-ciborium.workspace = true
-cloud_llm_client.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-strum.workspace = true
-zeta_prompt.workspace = true
+anyhow = { version = "1.0.86" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+ciborium = { version = "0.2" }
+cloud_llm_client = { path = "../cloud_llm_client" }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+strum = { version = "0.28", features = ["derive"] }
+zeta_prompt = { path = "../zeta_prompt" }
 
 [dev-dependencies]
-pretty_assertions.workspace = true
-serde_json.workspace = true
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }

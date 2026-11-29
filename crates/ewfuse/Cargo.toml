@@ -1,5 +1,3 @@
-[workspace]
-
 [package]
 description = "The fast, collaborative code editor."
 edition = "2024"
@@ -91,7 +89,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 clap = { version = "4.4", features = ["derive", "wrap_help"] }
 cli = { path = "../desktop/crates/cli", default-features = false }
 client = { path = "../desktop/crates/client" }
-clock = { path = "../desktop/crates/clock", optional = true }
+clock = { path = "../desktop/crates/clock", package = "zed_clock", optional = true }
 codestral = { path = "../desktop/crates/codestral" }
 collections = { path = "../desktop/crates/collections", version = "0.1.0" }
 command_palette = { path = "../desktop/crates/command_palette" }
@@ -319,125 +317,4 @@ osx_url_schemes = ["ewfuse"]
 
 [package.metadata.cargo-shear]
 ignored = ["profiling", "tracing"]
-
-[patch.crates-io]
-cpal = { git = "https://github.com/RustAudio/cpal", rev = "e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7" }
-# Unify `tree_sitter_language::LanguageFn` between crates.io grammar crates and
-# the git tree-sitter above; two instances of the crate would make grammar
-# constants type-incompatible with `tree_sitter::Language`.
-tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "cf5d3a63f9fa069fc32b9a73dc28830e427d5ee0" }
-async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
-# Keep the waker identity fix until it is released: https://github.com/smol-rs/async-task/pull/108
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
-windows-capture = { git = "https://github.com/zed-industries/windows-capture.git", rev = "f0d6c1b6691db75461b732f6d5ff56eed002eeb9" }
-calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
-livekit = { git = "https://github.com/zed-industries/livekit-rust-sdks", rev = "fbda05eb278b4a7c5be8fc9b2a92e9b62e732236" }
-libwebrtc = { git = "https://github.com/zed-industries/livekit-rust-sdks", rev = "fbda05eb278b4a7c5be8fc9b2a92e9b62e732236" }
-notify = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
-notify-types = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
-webrtc-sys = { git = "https://github.com/zed-industries/livekit-rust-sdks", rev = "fbda05eb278b4a7c5be8fc9b2a92e9b62e732236" }
-# Avoid panicking when a failed EGL call reports EGL_SUCCESS.
-# https://github.com/timothee-haudebourg/khronos-egl/pull/37
-khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
-# Includes https://github.com/rust-minidump/minidump-writer/pull/249 to fix crashes on `cmd-q` (https://github.com/zed-industries/zed/issues/57664)
-crash-context = { git = "https://github.com/rust-minidump/minidump-writer", rev = "911b04e09b79b736cc15cbe712e83e2d3f348bb9" }
-
-# corgi runs build.rs/proc-macros in a sandbox with no write access outside the
-# action's own OUT_DIR. Upstream `scratch` bakes its build-time OUT_DIR in via
-# `env!` and hands every crate one shared directory, which the sandbox can't
-# grant and a content-addressed build can't share. This patch reads OUT_DIR at
-# runtime, so each build script gets a private, writable dir in its own entry —
-# where cxx-build writes its shared cxxbridge headers. Kept local rather than a
-# cxx git fork so Windows cargo builds are unaffected (a git checkout of cxx
-# needs symlink support that Windows CI lacks). webrtc-sys is self-contained, so
-# per-crate scratch dirs are sufficient. Upstream issue:
-# https://github.com/dtolnay/cxx/issues/1752
-
-
-[profile.dev]
-split-debuginfo = "unpacked"
-incremental = true
-codegen-units = 16
-debug = 0                    # ewfuse: 关闭调试信息，否则 exe 达 2.4 GB / target 116 GB
-strip = "symbols"             # ewfuse: 再去掉符号表（dev 档也可用 `--profile dbg` 换回完整调试信息）
-
-
-[profile.dev.package."*"]
-debug = false
-
-# mirror configuration for crates compiled for the build platform
-# (without this cargo will compile ~400 crates twice)
-[profile.dev.build-override]
-codegen-units = 16
-split-debuginfo = "unpacked"
-debug = "limited"
-
-# "debug" is a reserved profile name.
-[profile.dbg]
-inherits = "dev"
-debug = "full"
-
-[profile.dbg.build-override]
-debug = "full"
-
-[profile.dev.package]
-# proc-macros start
-gpui_macros = { opt-level = 3 }
-derive_refineable = { opt-level = 3 }
-feature_flags_macros = { opt-level = 3 }
-settings_macros = { opt-level = 3 }
-sqlez_macros = { opt-level = 3, codegen-units = 1 }
-ui_macros = { opt-level = 3 }
-util_macros = { opt-level = 3 }
-quote = { opt-level = 3 }
-syn = { opt-level = 3 }
-proc-macro2 = { opt-level = 3 }
-# proc-macros end
-
-tree-sitter = { opt-level = 3 }
-taffy = { opt-level = 3 }
-resvg = { opt-level = 3 }
-wasmtime = { opt-level = 3 }
-cranelift-codegen = { opt-level = 3 }
-wasmtime-environ = { opt-level = 3 }
-wasmtime-internal-cranelift = { opt-level = 3 }
-minidumper = { opt-level = 3 }
-serde_json = { opt-level = 3 }
-# Build single-source-file crates with cg=1 as it helps make `cargo build` of a whole workspace a bit faster
-activity_indicator = { codegen-units = 1 }
-assets = { codegen-units = 1 }
-breadcrumbs = { codegen-units = 1 }
-collections = { codegen-units = 1 }
-command_palette = { codegen-units = 1 }
-command_palette_hooks = { codegen-units = 1 }
-edit_prediction_ui = { codegen-units = 1 }
-feature_flags = { codegen-units = 1 }
-file_content = { codegen-units = 1 }
-file_icons = { codegen-units = 1 }
-image_viewer = { codegen-units = 1 }
-install_cli = { codegen-units = 1 }
-journal = { codegen-units = 1 }
-json_schema_store = { codegen-units = 1 }
-llama_cpp = { codegen-units = 1 }
-lmstudio = { codegen-units = 1 }
-menu = { codegen-units = 1 }
-notifications = { codegen-units = 1 }
-ollama = { codegen-units = 1 }
-outline = { codegen-units = 1 }
-paths = { codegen-units = 1 }
-prettier = { codegen-units = 1 }
-project_symbols = { codegen-units = 1 }
-project_bookmarks = { codegen-units = 1 }
-refineable = { codegen-units = 1 }
-release_channel = { codegen-units = 1 }
-reqwest_client = { codegen-units = 1 }
-session = { codegen-units = 1 }
-sidebar = { codegen-units = 1 }
-snippet = { codegen-units = 1 }
-snippets_ui = { codegen-units = 1 }
-telemetry_events = { codegen-units = 1 }
-theme_selector = { codegen-units = 1 }
-time_format = { codegen-units = 1 }
-ui_input = { codegen-units = 1 }
-zed_actions = { codegen-units = 1 }
 

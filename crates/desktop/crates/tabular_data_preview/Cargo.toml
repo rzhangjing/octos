@@ -9,26 +9,26 @@ path = "src/tabular_data_preview.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-fuzzy.workspace = true
-gpui.workspace = true
-editor.workspace = true
-picker.workspace = true
-ui.workspace = true
-workspace.workspace = true
-log.workspace = true
-indexmap.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-schemars.workspace = true
-text.workspace = true
-util.workspace = true
+anyhow = { version = "1.0.86" }
+fuzzy = { path = "../fuzzy" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+editor = { path = "../editor" }
+picker = { path = "../picker" }
+ui = { path = "../ui" }
+workspace = { path = "../workspace" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+indexmap = { version = "2.7.0", features = ["serde"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+text = { path = "../text" }
+util = { path = "../util" }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-project = { workspace = true, features = ["test-support"] }
-proptest.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+project = { path = "../project", features = ["test-support"] }
+proptest = { version = "1.12.0", features = ["attr-macro"] }
+workspace = { path = "../workspace", features = ["test-support"] }
 
 [features]
 dev-tools = []

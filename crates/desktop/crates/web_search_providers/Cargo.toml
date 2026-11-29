@@ -14,14 +14,14 @@ test = false
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-client.workspace = true
-cloud_api_client.workspace = true
-cloud_api_types.workspace = true
-cloud_llm_client.workspace = true
-futures.workspace = true
-gpui.workspace = true
-http_client.workspace = true
-language_model.workspace = true
-serde_json.workspace = true
-web_search.workspace = true
+anyhow = { version = "1.0.86" }
+client = { path = "../client" }
+cloud_api_client = { path = "../cloud_api_client" }
+cloud_api_types = { path = "../cloud_api_types" }
+cloud_llm_client = { path = "../cloud_llm_client" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+language_model = { path = "../language_model" }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+web_search = { path = "../web_search" }

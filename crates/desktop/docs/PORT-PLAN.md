@@ -365,3 +365,11 @@ members 223 → **219**；`cargo check/build -p ewfuse` 通过，exe 513.6 MB �
 保留：`https://zed.dev` 文档链、命令 ID、`Zed Keybind Context`、`BaseKeymap::Zed`、`zed-cli://`、telemetry 事件名。
 
 校验：`vendor-zed -Check` 缺失 10 / 被改 57 / 漂移 0（未登记 0）；octos 零改动。
+### 第 46 轮：单一 workspace 合并完成
+
+- 根 `cargo build` 一条命令编译 **265 个成员**（octos 41 + desktop 219 + tooling 4 + ewfuse 1），产物统一在根 `target`。
+- 做法：4308 条 `.workspace = true` 依赖展开（脚本 merge-workspace/expand_workspace_deps.py）→ 根清单合并（merge_workspace.py）→ 删除子 workspace 清单/锁/config → 依赖冲突修复。
+- 冲突处理：tree-sitter 统一到 zed 的 git rev；sqlez 升 libsqlite3-sys 0.38；octos-cli ACP 升级 5.4（3 文件）；yawc 固定 0.4.2；async-tungstenite 固定 0.33。
+- `fs_embed!` 的 5 处 `root_relative` 加 `crates/desktop/` 前缀（exe 上移到仓库根后 dev 模式路径变化）。
+- 实测：`cargo build` 11.3 分钟；`target/debug/ewfuse.exe` 607.7 MB 启动正常；`octos.exe --version` 正常；`octos_bridge` 11 passed、`octos-acp-ipc` 2 passed；vendor-zed 缺失 10 / 被改 273 / 漂移 0；新增不变量校验通过；打包脚本从根 target 出包成功。
+- 遗留：`cli.exe` 的 bundle 名称仍是 zed.exe（后续对齐 ewfuse）；release 包未构建。

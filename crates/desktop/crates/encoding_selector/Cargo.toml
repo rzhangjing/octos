@@ -14,13 +14,13 @@ doctest = false
 test = false
 
 [dependencies]
-editor.workspace = true
-encoding_rs.workspace = true
-fuzzy.workspace = true
-gpui.workspace = true
-language.workspace = true
-picker.workspace = true
-project.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
+editor = { path = "../editor" }
+encoding_rs = { version = "0.8" }
+fuzzy = { path = "../fuzzy" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+picker = { path = "../picker" }
+project = { path = "../project" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }

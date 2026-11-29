@@ -13,50 +13,50 @@ path = "src/extensions_ui.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-cloud_api_types.workspace = true
-command_palette_hooks.workspace = true
-component.workspace = true
-collections.workspace = true
-db.workspace = true
-editor.workspace = true
-extension.workspace = true
-extension_host.workspace = true
-extension_suggest.workspace = true
-fs.workspace = true
-fuzzy.workspace = true
-git.workspace = true
-gpui.workspace = true
-language.workspace = true
-log.workspace = true
-markdown.workspace = true
-picker.workspace = true
-project.workspace = true
-release_channel.workspace = true
-semver.workspace = true
-schemars.workspace = true
-serde.workspace = true
-settings.workspace = true
-strum.workspace = true
-telemetry.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-util.workspace = true
-vim_mode_setting.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
+anyhow = { version = "1.0.86" }
+cloud_api_types = { path = "../cloud_api_types" }
+command_palette_hooks = { path = "../command_palette_hooks" }
+component = { path = "../component" }
+collections = { path = "../collections", version = "0.1.0" }
+db = { path = "../db" }
+editor = { path = "../editor" }
+extension = { path = "../extension" }
+extension_host = { path = "../extension_host" }
+extension_suggest = { path = "../extension_suggest" }
+fs = { path = "../fs" }
+fuzzy = { path = "../fuzzy" }
+git = { path = "../git" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+markdown = { path = "../markdown" }
+picker = { path = "../picker" }
+project = { path = "../project" }
+release_channel = { path = "../release_channel" }
+semver = { version = "1.0", features = ["serde"] }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+settings = { path = "../settings" }
+strum = { version = "0.28", features = ["derive"] }
+telemetry = { path = "../telemetry" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+vim_mode_setting = { path = "../vim_mode_setting" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-db = { workspace = true, features = ["test-support"] }
-editor = { workspace = true, features = ["test-support"] }
-fs = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-http_client = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
-paths.workspace = true
-project = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
+db = { path = "../db", features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }
+fs = { path = "../fs", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+language = { path = "../language", features = ["test-support"] }
+paths = { path = "../paths" }
+project = { path = "../project", features = ["test-support"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+workspace = { path = "../workspace", features = ["test-support"] }
 
 [package.metadata.cargo-shear]
 ignored = ["component"]

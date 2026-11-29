@@ -16,30 +16,30 @@ doctest = false
 test-support = ["settings", "dep:pretty_assertions"]
 
 [dependencies]
-clock.workspace = true
-imara-diff.workspace = true
-gpui.workspace = true
-language.workspace = true
-log.workspace = true
-pretty_assertions = { workspace = true, optional = true }
-rope.workspace = true
-settings = { workspace = true, optional = true }
-sum_tree.workspace = true
-text.workspace = true
-tracing.workspace = true
-util.workspace = true
-ztracing.workspace = true
+clock = { path = "../clock", package = "zed_clock" }
+imara-diff = { version = "0.2", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+pretty_assertions = { version = "1.3.0", features = ["unstable"], optional = true }
+rope = { path = "../rope" }
+settings = { path = "../settings", optional = true }
+sum_tree = { path = "../sum_tree" }
+text = { path = "../text" }
+tracing = { version = "0.1.40" }
+util = { path = "../util" }
+ztracing = { path = "../ztracing" }
 
 [dev-dependencies]
-ctor.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-pretty_assertions.workspace = true
-rand.workspace = true
+ctor = { version = "1.0.12" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
 
-settings.workspace = true
-text = { workspace = true, features = ["test-support"] }
-unindent.workspace = true
-zlog.workspace = true
+settings = { path = "../settings" }
+text = { path = "../text", features = ["test-support"] }
+unindent = { version = "0.2.0" }
+zlog = { path = "../zlog" }
 
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

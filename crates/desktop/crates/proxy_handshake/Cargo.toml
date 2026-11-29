@@ -19,16 +19,16 @@ futures-io = ["dep:futures"]
 tokio = ["dep:tokio"]
 
 [dependencies]
-base64.workspace = true
-futures = { workspace = true, optional = true }
-httparse.workspace = true
-percent-encoding.workspace = true
-thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util"], optional = true }
-url.workspace = true
+base64 = { version = "0.22" }
+futures = { version = "0.3.34", optional = true }
+httparse = { version = "1.10" }
+percent-encoding = { version = "2.3.2" }
+thiserror = { version = "2.0.12" }
+tokio = { version = "1", optional = true, features = ["io-util"] }
+url = { version = "2.2" }
 
 [dev-dependencies]
-futures.workspace = true
-piper.workspace = true
-proptest.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt"] }
+futures = { version = "0.3.34" }
+piper = { version = "0.2" }
+proptest = { version = "1.12.0", features = ["attr-macro"] }
+tokio = { version = "1", features = ["io-util", "macros", "rt"] }

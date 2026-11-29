@@ -15,10 +15,10 @@ doctest = false
 test = false
 
 [dependencies]
-anyhow.workspace = true
+anyhow = { version = "1.0.86" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-futures.workspace = true
-log = { workspace = true, features = ["serde"] }
-tiny_http.workspace = true
-url.workspace = true
+futures = { version = "0.3.34" }
+log = { version = "0.4", default-features = false, features = ["serde", "std"] }
+tiny_http = { version = "0.12" }
+url = { version = "2.2" }

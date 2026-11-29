@@ -26,32 +26,32 @@ path = "src/wsl_sandbox_test_helper.rs"
 required-features = ["wsl-test"]
 
 [dependencies]
-anyhow.workspace = true
-futures.workspace = true
-http_proxy.workspace = true
-log.workspace = true
+anyhow = { version = "1.0.86" }
+futures = { version = "0.3.34" }
+http_proxy = { path = "../http_proxy" }
+log = { version = "0.4", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc.workspace = true
+libc = { version = "0.2" }
 # Safe wrappers for the SCM_RIGHTS fd-passing and `fstat` the bind validator
 # needs, so that code doesn't hand-roll `msghdr`/`CMSG_*`/`mem::zeroed` unsafe.
-nix = { workspace = true, features = ["fs", "socket", "uio"] }
+nix = { version = "0.30", features = ["fs", "socket", "uio"] }
 # Builds the in-sandbox seccomp-BPF filter that blocks the untrusted command from
 # creating `AF_UNIX` (and other non-IP) sockets, `io_uring`, `ptrace`, etc. — the
 # syscall-level half of preventing session-IPC-socket sandbox escapes.
-seccompiler.workspace = true
+seccompiler = { version = "0.5" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-tempfile.workspace = true
+tempfile = { version = "3.20.0" }
 # For the `#[gpui::property_test]` in the writable-grant normalization tests.
 # `proptest` comes transitively via `gpui::proptest`.
-gpui = { workspace = true, features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tempfile.workspace = true
+tempfile = { version = "3.20.0" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Structural WSL-installed check (registered distros under HKCU\...\Lxss)
 # without spawning `wsl.exe`.
-smol.workspace = true
-windows-registry.workspace = true
+smol = { version = "2.0" }
+windows-registry = { version = "0.6.0" }

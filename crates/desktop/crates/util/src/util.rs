@@ -1076,7 +1076,7 @@ mod tests {
     crate::fs_embed! {
         struct FsEmbedTestAssets,
         crate_relative = "src",
-        root_relative = "crates/util/src",
+        root_relative = "crates/desktop/crates/util/src",
         include = ["*.rs"],
         exclude = ["test/**/*"],
     }

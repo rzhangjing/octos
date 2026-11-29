@@ -13,11 +13,11 @@ path = "src/watch.rs"
 doctest = true
 
 [dependencies]
-arc-swap.workspace = true
-futures.workspace = true
-parking_lot.workspace = true
+arc-swap = { version = "1.9.0" }
+futures = { version = "0.3.34" }
+parking_lot = { version = "0.12.1" }
 
 [dev-dependencies]
-ctor.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-zlog.workspace = true
+ctor = { version = "1.0.12" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+zlog = { path = "../zlog" }

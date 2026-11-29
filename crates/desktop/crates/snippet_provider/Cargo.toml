@@ -15,22 +15,22 @@ doctest = false
 test-support = []
 
 [dependencies]
-anyhow.workspace = true
-collections.workspace = true
-extension.workspace = true
-fs.workspace = true
-futures.workspace = true
-gpui.workspace = true
-parking_lot.workspace = true
-paths.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-serde_json_lenient.workspace = true
-snippet.workspace = true
-util.workspace = true
-schemars.workspace = true
+anyhow = { version = "1.0.86" }
+collections = { path = "../collections", version = "0.1.0" }
+extension = { path = "../extension" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+parking_lot = { version = "0.12.1" }
+paths = { path = "../paths" }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+serde_json_lenient = { version = "0.2", features = ["preserve_order", "raw_value"] }
+snippet = { path = "../snippet" }
+util = { path = "../util" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
 
 [dev-dependencies]
-fs = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-indoc.workspace = true
+fs = { path = "../fs", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+indoc = { version = "2" }

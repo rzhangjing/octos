@@ -16,15 +16,15 @@ path = "src/reqwest_client.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-bytes.workspace = true
-futures.workspace = true
-http_client.workspace = true
-log.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
-regex.workspace = true
-reqwest.workspace = true
-gpui_util.workspace = true
+anyhow = { version = "1.0.86" }
+bytes = { version = "1.0" }
+futures = { version = "0.3.34" }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", default-features = false, features = ["http2", "macos-system-configuration", "rustls-tls-native-roots", "socks", "stream"], package = "zed-reqwest", version = "0.12.15-zed" }
+gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-http_client_tls.workspace = true
+http_client_tls = { path = "../http_client_tls" }

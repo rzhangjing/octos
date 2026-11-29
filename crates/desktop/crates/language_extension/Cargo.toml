@@ -13,21 +13,21 @@ path = "src/language_extension.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-async-trait.workspace = true
-collections.workspace = true
-extension.workspace = true
-futures.workspace = true
-gpui.workspace = true
-language.workspace = true
-log.workspace = true
-lsp.workspace = true
-project.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-tracing.workspace = true
-util.workspace = true
-ztracing.workspace = true
+anyhow = { version = "1.0.86" }
+async-trait = { version = "0.1" }
+collections = { path = "../collections", version = "0.1.0" }
+extension = { path = "../extension" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+lsp = { path = "../lsp" }
+project = { path = "../project" }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+tracing = { version = "0.1.40" }
+util = { path = "../util" }
+ztracing = { path = "../ztracing" }
 
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

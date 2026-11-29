@@ -13,30 +13,30 @@ path = "src/call_hierarchy.rs"
 doctest = false
 
 [dependencies]
-editor.workspace = true
-fuzzy.workspace = true
-gpui.workspace = true
-language.workspace = true
-log.workspace = true
-menu.workspace = true
-picker.workspace = true
-project.workspace = true
-proto.workspace = true
-settings.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
+editor = { path = "../editor" }
+fuzzy = { path = "../fuzzy" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+menu = { path = "../menu" }
+picker = { path = "../picker" }
+project = { path = "../project" }
+proto = { path = "../proto" }
+settings = { path = "../settings" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-futures.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
-lsp = { workspace = true, features = ["test-support"] }
-project = { workspace = true, features = ["test-support"] }
-workspace = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true
-theme = { workspace = true, features = ["test-support"] }
-tree-sitter-rust.workspace = true
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+language = { path = "../language", features = ["test-support"] }
+lsp = { path = "../lsp", features = ["test-support"] }
+project = { path = "../project", features = ["test-support"] }
+workspace = { path = "../workspace", features = ["test-support"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+theme = { path = "../theme", features = ["test-support"] }
+tree-sitter-rust = { version = "0.24.2" }

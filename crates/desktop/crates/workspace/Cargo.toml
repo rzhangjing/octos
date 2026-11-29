@@ -26,66 +26,66 @@ test-support = [
 ]
 
 [dependencies]
-any_vec.workspace = true
-agent_settings.workspace = true
-anyhow.workspace = true
-async-recursion.workspace = true
-client.workspace = true
-chrono.workspace = true
-clock.workspace = true
-collections.workspace = true
-component.workspace = true
-db.workspace = true
-dirs.workspace = true
-futures-lite.workspace = true
-fs.workspace = true
-futures.workspace = true
-git.workspace = true
-gpui.workspace = true
-http_client.workspace = true
-itertools.workspace = true
-language.workspace = true
-log.workspace = true
-menu.workspace = true
-markdown.workspace = true
-node_runtime.workspace = true
-parking_lot.workspace = true
-postage.workspace = true
-project.workspace = true
-release_channel.workspace = true
-remote.workspace = true
-schemars.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-session.workspace = true
-settings.workspace = true
-smallvec.workspace = true
-sqlez.workspace = true
-strum.workspace = true
-task.workspace = true
-telemetry.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-ui_input.workspace = true
-url.workspace = true
-util.workspace = true
-uuid.workspace = true
-zed_actions.workspace = true
+any_vec = { version = "0.14" }
+agent_settings = { path = "../agent_settings" }
+anyhow = { version = "1.0.86" }
+async-recursion = { version = "1.0.0" }
+client = { path = "../client" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+clock = { path = "../clock", package = "zed_clock" }
+collections = { path = "../collections", version = "0.1.0" }
+component = { path = "../component" }
+db = { path = "../db" }
+dirs = { version = "6.0" }
+futures-lite = { version = "2" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+git = { path = "../git" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+itertools = { version = "0.14.0" }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+menu = { path = "../menu" }
+markdown = { path = "../markdown" }
+node_runtime = { path = "../node_runtime" }
+parking_lot = { version = "0.12.1" }
+postage = { version = "0.5", default-features = false }
+project = { path = "../project" }
+release_channel = { path = "../release_channel" }
+remote = { path = "../remote" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+session = { path = "../session" }
+settings = { path = "../settings" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+sqlez = { path = "../sqlez" }
+strum = { version = "0.28", features = ["derive"] }
+task = { path = "../task" }
+telemetry = { path = "../telemetry" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+ui_input = { path = "../ui_input" }
+url = { version = "2.2" }
+util = { path = "../util" }
+uuid = { version = "1.1", features = ["serde"] }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-client = { workspace = true, features = ["test-support"] }
-db = { workspace = true, features = ["test-support"] }
-fs = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-lsp.workspace = true
-project = { workspace = true, features = ["test-support"] }
-remote = { workspace = true, features = ["test-support"] }
-session = { workspace = true, features = ["test-support"] }
-settings = { workspace = true, features = ["test-support"] }
-http_client = { workspace = true, features = ["test-support"] }
-pretty_assertions.workspace = true
-proptest.workspace = true
-proptest-derive.workspace = true
-tempfile.workspace = true
-zlog.workspace = true
+client = { path = "../client", features = ["test-support"] }
+db = { path = "../db", features = ["test-support"] }
+fs = { path = "../fs", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+lsp = { path = "../lsp" }
+project = { path = "../project", features = ["test-support"] }
+remote = { path = "../remote", features = ["test-support"] }
+session = { path = "../session", features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+proptest = { version = "1.12.0", features = ["attr-macro"] }
+proptest-derive = { version = "0.8.0" }
+tempfile = { version = "3.20.0" }
+zlog = { path = "../zlog" }

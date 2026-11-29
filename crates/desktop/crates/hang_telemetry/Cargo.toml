@@ -13,8 +13,8 @@ path = "src/hang_telemetry.rs"
 doctest = false
 
 [dependencies]
-gpui = { workspace = true, features = ["profiler"] }
-log.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-telemetry_events.workspace = true
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["profiler"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+telemetry_events = { path = "../telemetry_events" }

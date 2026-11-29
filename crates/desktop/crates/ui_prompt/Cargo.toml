@@ -17,11 +17,11 @@ doctest = false
 default = []
 
 [dependencies]
-gpui.workspace = true
-markdown.workspace = true
-menu.workspace = true
-settings.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-workspace.workspace = true
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+markdown = { path = "../markdown" }
+menu = { path = "../menu" }
+settings = { path = "../settings" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+workspace = { path = "../workspace" }

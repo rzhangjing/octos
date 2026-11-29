@@ -7,6 +7,6 @@ license = "Apache-2.0"
 description = "In-process ACP transport helpers for embedding octos in a host UI."
 
 [dependencies]
-agent-client-protocol = "1.2"
+agent-client-protocol = "=5.4.0"
 tokio = { workspace = true }
 tokio-util = { version = "0.7", features = ["compat"] }

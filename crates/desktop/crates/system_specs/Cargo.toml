@@ -17,13 +17,13 @@ doctest = false
 default = []
 
 [dependencies]
-anyhow.workspace = true
-gpui.workspace = true
-human_bytes.workspace = true
-release_channel.workspace = true
-semver.workspace = true
-serde.workspace = true
-sysinfo.workspace = true
+anyhow = { version = "1.0.86" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+human_bytes = { version = "0.4.1" }
+release_channel = { path = "../release_channel" }
+semver = { version = "1.0", features = ["serde"] }
+serde = { version = "1.0", features = ["rc"] }
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-pciid-parser.workspace = true
+pciid-parser = { version = "0.8.0" }

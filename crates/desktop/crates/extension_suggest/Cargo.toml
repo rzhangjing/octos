@@ -13,7 +13,7 @@ path = "src/extension_suggest.rs"
 doctest = false
 
 [dependencies]
-path.workspace = true
+path = { path = "../path" }
 
 [dev-dependencies]
-path = { workspace = true, features = ["test-support"] }
+path = { path = "../path", features = ["test-support"] }

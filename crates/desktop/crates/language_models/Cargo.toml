@@ -16,62 +16,62 @@ doctest = false
 test-support = []
 
 [dependencies]
-ai_onboarding.workspace = true
-anthropic = { workspace = true, features = ["schemars"] }
-anyhow.workspace = true
-aws-config.workspace = true
-aws-credential-types.workspace = true
-aws-sigv4.workspace = true
-base64.workspace = true
-client.workspace = true
-cloud_api_client.workspace = true
-cloud_api_types.workspace = true
-collections.workspace = true
-component.workspace = true
-convert_case.workspace = true
-copilot_chat.workspace = true
-copilot_ui.workspace = true
-credentials_provider.workspace = true
-deepseek = { workspace = true, features = ["schemars"] }
-extension.workspace = true
-extension_host.workspace = true
-fs.workspace = true
-futures.workspace = true
-gpui.workspace = true
-gpui_tokio.workspace = true
-http_client.workspace = true
-language_model.workspace = true
-llama_cpp = { workspace = true, features = ["schemars"] }
-lmstudio = { workspace = true, features = ["schemars"] }
-log.workspace = true
-menu.workspace = true
-ollama = { workspace = true, features = ["schemars"] }
-open_ai = { workspace = true, features = ["schemars"] }
-paths.workspace = true
-rand.workspace = true
-release_channel.workspace = true
-schemars.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-sha2.workspace = true
-strum.workspace = true
-ui.workspace = true
-ui_input.workspace = true
-util.workspace = true
+ai_onboarding = { path = "../ai_onboarding" }
+anthropic = { path = "../anthropic", features = ["schemars"] }
+anyhow = { version = "1.0.86" }
+aws-config = { version = "1.8.10", default-features = false, features = ["behavior-version-latest", "credentials-process", "rt-tokio", "sso"] }
+aws-credential-types = { version = "1.2.8", features = ["hardcoded-credentials"] }
+aws-sigv4 = { version = "1.4.0", features = ["http1"] }
+base64 = { version = "0.22" }
+client = { path = "../client" }
+cloud_api_client = { path = "../cloud_api_client" }
+cloud_api_types = { path = "../cloud_api_types" }
+collections = { path = "../collections", version = "0.1.0" }
+component = { path = "../component" }
+convert_case = { version = "0.11.0" }
+copilot_chat = { path = "../copilot_chat" }
+copilot_ui = { path = "../copilot_ui" }
+credentials_provider = { path = "../credentials_provider" }
+deepseek = { path = "../deepseek", features = ["schemars"] }
+extension = { path = "../extension" }
+extension_host = { path = "../extension_host" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_tokio = { path = "../gpui_tokio" }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+language_model = { path = "../language_model" }
+llama_cpp = { path = "../llama_cpp", features = ["schemars"] }
+lmstudio = { path = "../lmstudio", features = ["schemars"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+menu = { path = "../menu" }
+ollama = { path = "../ollama", features = ["schemars"] }
+open_ai = { path = "../open_ai", features = ["schemars"] }
+paths = { path = "../paths" }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+release_channel = { path = "../release_channel" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+sha2 = { version = "0.10" }
+strum = { version = "0.28", features = ["derive"] }
+ui = { path = "../ui" }
+ui_input = { path = "../ui_input" }
+util = { path = "../util" }
 
 [dev-dependencies]
-client = { workspace = true, features = ["test-support"] }
-clock = { workspace = true, features = ["test-support"] }
-cloud_llm_client.workspace = true
-credentials_provider = { workspace = true, features = ["test-support"] }
-db = { workspace = true, features = ["test-support"] }
-feature_flags.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-http_client = { workspace = true, features = ["test-support"] }
-language_model = { workspace = true, features = ["test-support"] }
-parking_lot.workspace = true
-settings = { workspace = true, features = ["test-support"] }
+client = { path = "../client", features = ["test-support"] }
+clock = { path = "../clock", package = "zed_clock", features = ["test-support"] }
+cloud_llm_client = { path = "../cloud_llm_client" }
+credentials_provider = { path = "../credentials_provider", features = ["test-support"] }
+db = { path = "../db", features = ["test-support"] }
+feature_flags = { path = "../feature_flags" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+language_model = { path = "../language_model", features = ["test-support"] }
+parking_lot = { version = "0.12.1" }
+settings = { path = "../settings", features = ["test-support"] }
 
 [package.metadata.cargo-shear]
 ignored = ["component"]

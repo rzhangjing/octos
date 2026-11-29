@@ -14,9 +14,9 @@ test = false
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-extension.workspace = true
-fs.workspace = true
-gpui.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
+anyhow = { version = "1.0.86" }
+extension = { path = "../extension" }
+fs = { path = "../fs" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }

@@ -15,9 +15,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$rootDir = "E:\Rust\octos"
 $ewfuseDir = "E:\Rust\octos\crates\ewfuse"
 $portDir = "E:\Rust\octos\crates\desktop"
-$targetDir = Join-Path $portDir "target"
+$targetDir = Join-Path $rootDir "target"
 $profile = if ($Release) { "release" } else { "debug" }
 $exe = Join-Path $targetDir "$profile\ewfuse.exe"
 
@@ -33,9 +34,9 @@ $env:GIT_CONFIG_GLOBAL = Join-Path $portDir ".cargo\gitconfig"
 
 if (-not $SkipBuild) {
     Write-Host "[package] 构建 ewfuse ($profile)…"
-    Push-Location $ewfuseDir
+    Push-Location $rootDir
     try {
-        $cargoArgs = @("build", "--bin", "ewfuse", "--offline")
+        $cargoArgs = @("build", "-p", "ewfuse", "--offline")
         if ($Release) { $cargoArgs += "--release" }
         & cargo @cargoArgs
         if ($LASTEXITCODE -ne 0) { throw "cargo build 失败（exit $LASTEXITCODE）" }

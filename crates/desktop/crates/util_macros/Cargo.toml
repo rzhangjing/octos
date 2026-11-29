@@ -15,6 +15,6 @@ proc-macro = true
 test = false
 
 [dependencies]
-quote.workspace = true
-syn = { workspace = true, features = ["full", "extra-traits", "clone-impls", "parsing", "printing"] }
-perf.workspace = true
+quote = { version = "1.0.9" }
+syn = { version = "2.0", default-features = false, features = ["clone-impls", "extra-traits", "full", "parsing", "printing", "proc-macro"] }
+perf = { path = "../../tooling/perf", default-features = false }

@@ -10,32 +10,32 @@ workspace = true
 
 [dependencies]
 annotate-snippets = "0.12.1"
-anyhow.workspace = true
-backtrace.workspace = true
-cargo_metadata.workspace = true
-cargo_toml.workspace = true
-clap.workspace = true
-compliance = { workspace = true, features = ["octo-client"] }
-crates_io_client.workspace = true
-reqwest_client.workspace = true
-gh-workflow.workspace = true
+anyhow = { version = "1.0.86" }
+backtrace = { version = "0.3" }
+cargo_metadata = { version = "0.23" }
+cargo_toml = { version = "0.21" }
+clap = { version = "4.4", features = ["derive", "wrap_help"] }
+compliance = { path = "../compliance", features = ["octo-client"] }
+crates_io_client = { path = "../crates_io_client" }
+reqwest_client = { path = "../../crates/reqwest_client" }
+gh-workflow = { git = "https://github.com/zed-industries/gh-workflow", rev = "37f3c0575d379c218a9c455ee67585184e40d43f" }
 guppy = "0.18"
-indoc.workspace = true
-indexmap.workspace = true
-itertools.workspace = true
-regex = { workspace = true, features = ["unicode-perl"] }
-serde.workspace = true
-serde_json.workspace = true
+indoc = { version = "2" }
+indexmap = { version = "2.7.0", features = ["serde"] }
+itertools = { version = "0.14.0" }
+regex = { version = "1.5", default-features = false, features = ["perf", "std", "unicode-perl"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
 serde_yaml = "0.9.34"
-strum.workspace = true
-thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
-toml.workspace = true
-toml_edit.workspace = true
-tracing-subscriber.workspace = true
-url.workspace = true
+strum = { version = "0.28", features = ["derive"] }
+thiserror = { version = "2.0.12" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+toml = { version = "0.9", default-features = false, features = ["std", "serde", "parse"] }
+toml_edit = { version = "0.22", default-features = false, features = ["parse"] }
+tracing-subscriber = { version = "0.3" }
+url = { version = "2.2" }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros"] }
-crates_io_client = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
+tokio = { version = "1", features = ["macros"] }
+crates_io_client = { path = "../crates_io_client", features = ["test-support"] }
+tempfile = { version = "3.20.0" }

@@ -33,104 +33,104 @@ test-support = [
 ]
 
 [dependencies]
-aho-corasick.workspace = true
-anyhow.workspace = true
-askpass.workspace = true
-async-channel.workspace = true
-async-lock.workspace = true
-async-trait.workspace = true
-base64.workspace = true
-buffer_diff.workspace = true
-client.workspace = true
-clock.workspace = true
-collections.workspace = true
-context_server.workspace = true
-credentials_provider.workspace = true
-dap.workspace = true
-encoding_rs.workspace = true
-extension.workspace = true
-fancy-regex.workspace = true
-file_content.workspace = true
-fs.workspace = true
-futures.workspace = true
-fuzzy.workspace = true
-fuzzy_nucleo.workspace = true
-git.workspace = true
-git_hosting_providers.workspace = true
-github_releases.workspace = true
-globset.workspace = true
-gpui.workspace = true
-http_client.workspace = true
-image.workspace = true
-indexmap.workspace = true
-itertools.workspace = true
-language.workspace = true
-log.workspace = true
-lsp.workspace = true
-markdown.workspace = true
-node_runtime.workspace = true
-parking_lot.workspace = true
-path.workspace = true
-paths.workspace = true
-percent-encoding.workspace = true
-postage.workspace = true
-prettier.workspace = true
-rand.workspace = true
-regex.workspace = true
-release_channel.workspace = true
-remote.workspace = true
-rpc.workspace = true
-schemars.workspace = true
-semver.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-time.workspace = true
-sha2.workspace = true
-shellexpand.workspace = true
-smallvec.workspace = true
-smol.workspace = true
-snippet.workspace = true
-snippet_provider.workspace = true
-sum_tree.workspace = true
-task.workspace = true
-tempfile.workspace = true
-terminal.workspace = true
-text.workspace = true
-toml.workspace = true
-tracing.workspace = true
-url.workspace = true
-usvg.workspace = true
-util.workspace = true
-watch.workspace = true
-wax.workspace = true
-which.workspace = true
-worktree.workspace = true
-zed_credentials_provider.workspace = true
-zeroize.workspace = true
-zlog.workspace = true
-ztracing.workspace = true
+aho-corasick = { version = "1.1" }
+anyhow = { version = "1.0.86" }
+askpass = { path = "../askpass" }
+async-channel = { version = "2.5", default-features = false }
+async-lock = { version = "3.4", default-features = false }
+async-trait = { version = "0.1" }
+base64 = { version = "0.22" }
+buffer_diff = { path = "../buffer_diff" }
+client = { path = "../client" }
+clock = { path = "../clock", package = "zed_clock" }
+collections = { path = "../collections", version = "0.1.0" }
+context_server = { path = "../context_server" }
+credentials_provider = { path = "../credentials_provider" }
+dap = { path = "../dap" }
+encoding_rs = { version = "0.8" }
+extension = { path = "../extension" }
+fancy-regex = { version = "0.19" }
+file_content = { path = "../file_content" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+fuzzy = { path = "../fuzzy" }
+fuzzy_nucleo = { path = "../fuzzy_nucleo" }
+git = { path = "../git" }
+git_hosting_providers = { path = "../git_hosting_providers" }
+github_releases = { path = "../github_releases" }
+globset = { version = "0.4" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
+indexmap = { version = "2.7.0", features = ["serde"] }
+itertools = { version = "0.14.0" }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+lsp = { path = "../lsp" }
+markdown = { path = "../markdown" }
+node_runtime = { path = "../node_runtime" }
+parking_lot = { version = "0.12.1" }
+path = { path = "../path" }
+paths = { path = "../paths" }
+percent-encoding = { version = "2.3.2" }
+postage = { version = "0.5", default-features = false }
+prettier = { path = "../prettier" }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+release_channel = { path = "../release_channel" }
+remote = { path = "../remote" }
+rpc = { path = "../rpc" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+semver = { version = "1.0", features = ["serde"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+time = { version = "0.3", features = ["macros", "parsing", "serde", "serde-well-known", "formatting", "local-offset"] }
+sha2 = { version = "0.10" }
+shellexpand = { version = "3.1" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+smol = { version = "2.0" }
+snippet = { path = "../snippet" }
+snippet_provider = { path = "../snippet_provider" }
+sum_tree = { path = "../sum_tree" }
+task = { path = "../task" }
+tempfile = { version = "3.20.0" }
+terminal = { path = "../terminal" }
+text = { path = "../text" }
+toml = { version = "0.9", default-features = false, features = ["std", "serde", "parse"] }
+tracing = { version = "0.1.40" }
+url = { version = "2.2" }
+usvg = { version = "0.46.0", default-features = false }
+util = { path = "../util" }
+watch = { path = "../watch" }
+wax = { version = "0.7", default-features = false }
+which = { version = "8" }
+worktree = { path = "../worktree" }
+zed_credentials_provider = { path = "../zed_credentials_provider" }
+zeroize = { version = "1.8" }
+zlog = { path = "../zlog" }
+ztracing = { path = "../ztracing" }
 
 [dev-dependencies]
-client = { workspace = true, features = ["test-support"] }
-collections = { workspace = true, features = ["test-support"] }
-context_server = { workspace = true, features = ["test-support"] }
-buffer_diff = { workspace = true, features = ["test-support"] }
-dap = { workspace = true, features = ["test-support"] }
-fs = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
-lsp = { workspace = true, features = ["test-support"] }
-prettier = { workspace = true, features = ["test-support"] }
-pretty_assertions.workspace = true
-project = {workspace = true, features = ["test-support"]}
-rpc = { workspace = true, features = ["test-support"] }
-settings = { workspace = true, features = ["test-support"] }
-snippet_provider = { workspace = true, features = ["test-support"] }
-unindent.workspace = true
-util = { workspace = true, features = ["test-support"] }
-worktree = { workspace = true, features = ["test-support"] }
-remote = { workspace = true, features = ["test-support"] }
+client = { path = "../client", features = ["test-support"] }
+collections = { path = "../collections", version = "0.1.0", features = ["test-support"] }
+context_server = { path = "../context_server", features = ["test-support"] }
+buffer_diff = { path = "../buffer_diff", features = ["test-support"] }
+dap = { path = "../dap", features = ["test-support"] }
+fs = { path = "../fs", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+language = { path = "../language", features = ["test-support"] }
+lsp = { path = "../lsp", features = ["test-support"] }
+prettier = { path = "../prettier", features = ["test-support"] }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+project = { path = ".", features = ["test-support"] }
+rpc = { path = "../rpc", features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+snippet_provider = { path = "../snippet_provider", features = ["test-support"] }
+unindent = { version = "0.2.0" }
+util = { path = "../util", features = ["test-support"] }
+worktree = { path = "../worktree", features = ["test-support"] }
+remote = { path = "../remote", features = ["test-support"] }
 
 [package.metadata.cargo-shear]
 ignored = ["tracing"]

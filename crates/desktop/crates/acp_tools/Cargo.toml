@@ -18,18 +18,18 @@ test = false
 test-support = ["workspace/test-support"]
 
 [dependencies]
-acp_thread.workspace = true
-agent-client-protocol.workspace = true
-agent_servers.workspace = true
-agent_ui.workspace = true
-collections.workspace = true
-gpui.workspace = true
-language.workspace= true
-markdown.workspace = true
-project.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
+acp_thread = { path = "../acp_thread" }
+agent-client-protocol = { version = "=5.4.0", features = ["schemars", "unstable", "unstable_protocol_v2"] }
+agent_servers = { path = "../agent_servers" }
+agent_ui = { path = "../agent_ui" }
+collections = { path = "../collections", version = "0.1.0" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+markdown = { path = "../markdown" }
+project = { path = "../project" }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }

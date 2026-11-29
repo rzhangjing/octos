@@ -12,17 +12,17 @@ workspace = true
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-collections.workspace = true
-futures.workspace = true
-indoc.workspace = true
-libsqlite3-sys.workspace = true
-log.workspace = true
-parking_lot.workspace = true
-path.workspace = true
-sqlformat.workspace = true
+anyhow = { version = "1.0.86" }
+collections = { path = "../collections", version = "0.1.0" }
+futures = { version = "0.3.34" }
+indoc = { version = "2" }
+libsqlite3-sys = { version = "0.38", features = ["bundled"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+parking_lot = { version = "0.12.1" }
+path = { path = "../path" }
+sqlformat = { version = "0.2" }
 thread_local = "1.1.4"
-uuid.workspace = true
+uuid = { version = "1.1", features = ["serde"] }
 
 [dev-dependencies]
-pollster.workspace = true
+pollster = { version = "0.4.0" }

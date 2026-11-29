@@ -14,8 +14,8 @@ test = false
 doctest = false
 
 [dependencies]
-client.workspace = true
-gpui.workspace = true
-icons.workspace = true
-language.workspace = true
-text.workspace = true
+client = { path = "../client" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+icons = { path = "../icons" }
+language = { path = "../language" }
+text = { path = "../text" }

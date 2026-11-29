@@ -16,40 +16,40 @@ doctest = false
 test-support = ["rand", "gpui/test-support"]
 
 [dependencies]
-anyhow.workspace = true
-askpass.workspace = true
-async-trait.workspace = true
-collections.workspace = true
-derive_more.workspace = true
-file_content.workspace = true
-gpui.workspace = true
-http_client.workspace = true
-itertools.workspace = true
-log.workspace = true
-parking_lot.workspace = true
-regex.workspace = true
-rand = { workspace = true, optional = true }
-rope.workspace = true
-schemars.workspace = true
-serde.workspace = true
-smallvec.workspace = true
-async-channel.workspace = true
-smol.workspace = true
-sum_tree.workspace = true
-text.workspace = true
-thiserror.workspace = true
-time.workspace = true
-url.workspace = true
-urlencoding.workspace = true
-util.workspace = true
-uuid.workspace = true
-futures.workspace = true
-ztracing.workspace = true
+anyhow = { version = "1.0.86" }
+askpass = { path = "../askpass" }
+async-trait = { version = "0.1" }
+collections = { path = "../collections", version = "0.1.0" }
+derive_more = { version = "2.1", features = ["deref", "deref_mut", "from_str"] }
+file_content = { path = "../file_content" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+itertools = { version = "0.14.0" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+parking_lot = { version = "0.12.1" }
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"], optional = true }
+rope = { path = "../rope" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+async-channel = { version = "2.5", default-features = false }
+smol = { version = "2.0" }
+sum_tree = { path = "../sum_tree" }
+text = { path = "../text" }
+thiserror = { version = "2.0.12" }
+time = { version = "0.3", features = ["macros", "parsing", "serde", "serde-well-known", "formatting", "local-offset"] }
+url = { version = "2.2" }
+urlencoding = { version = "2.1.2" }
+util = { path = "../util" }
+uuid = { version = "1.1", features = ["serde"] }
+futures = { version = "0.3.34" }
+ztracing = { path = "../ztracing" }
 
 [dev-dependencies]
-pretty_assertions.workspace = true
-serde_json.workspace = true
-text = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
-rand.workspace = true
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+text = { path = "../text", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+tempfile = { version = "3.20.0" }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }

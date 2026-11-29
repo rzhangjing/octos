@@ -13,40 +13,40 @@ path = "src/keymap_editor.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-collections.workspace = true
-command_palette.workspace = true
-db.workspace = true
-editor.workspace = true
-fs.workspace = true
-fuzzy.workspace = true
-gpui.workspace = true
-itertools.workspace = true
-json_schema_store.workspace = true
-language.workspace = true
-log.workspace = true
-menu.workspace = true
-notifications.workspace = true
-paths.workspace = true
-project.workspace = true
-search.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-telemetry.workspace = true
-tempfile.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-tree-sitter-json.workspace = true
-tree-sitter-rust.workspace = true
-ui_input.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
+anyhow = { version = "1.0.86" }
+collections = { path = "../collections", version = "0.1.0" }
+command_palette = { path = "../command_palette" }
+db = { path = "../db" }
+editor = { path = "../editor" }
+fs = { path = "../fs" }
+fuzzy = { path = "../fuzzy" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+itertools = { version = "0.14.0" }
+json_schema_store = { path = "../json_schema_store" }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+menu = { path = "../menu" }
+notifications = { path = "../notifications" }
+paths = { path = "../paths" }
+project = { path = "../project" }
+search = { path = "../search" }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+telemetry = { path = "../telemetry" }
+tempfile = { version = "3.20.0" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+tree-sitter-json = { version = "0.24" }
+tree-sitter-rust = { version = "0.24.2" }
+ui_input = { path = "../ui_input" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-db = {"workspace"= true, "features" = ["test-support"]}
-fs = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-project = { workspace = true, features = ["test-support"] }
-workspace = { workspace = true, features = ["test-support"] }
+db = { path = "../db", features = ["test-support"] }
+fs = { path = "../fs", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+project = { path = "../project", features = ["test-support"] }
+workspace = { path = "../workspace", features = ["test-support"] }

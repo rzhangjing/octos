@@ -14,50 +14,50 @@ path = "src/git_ui_core.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-askpass.workspace = true
-buffer_diff.workspace = true
-collections.workspace = true
-db.workspace = true
-editor.workspace = true
-fs.workspace = true
-futures.workspace = true
-fuzzy.workspace = true
-git.workspace = true
-gpui.workspace = true
-language.workspace = true
-log.workspace = true
-menu.workspace = true
-notifications.workspace = true
-picker.workspace = true
-project.workspace = true
-proto.workspace = true
-rand.workspace = true
-remote.workspace = true
-remote_connection.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-terminal.workspace = true
-ui.workspace = true
-util.workspace = true
-watch.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
-zeroize.workspace = true
-ztracing.workspace = true
+anyhow = { version = "1.0.86" }
+askpass = { path = "../askpass" }
+buffer_diff = { path = "../buffer_diff" }
+collections = { path = "../collections", version = "0.1.0" }
+db = { path = "../db" }
+editor = { path = "../editor" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+fuzzy = { path = "../fuzzy" }
+git = { path = "../git" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+menu = { path = "../menu" }
+notifications = { path = "../notifications" }
+picker = { path = "../picker" }
+project = { path = "../project" }
+proto = { path = "../proto" }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+remote = { path = "../remote" }
+remote_connection = { path = "../remote_connection" }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+terminal = { path = "../terminal" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+watch = { path = "../watch" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
+zeroize = { version = "1.8" }
+ztracing = { path = "../ztracing" }
 
 [dev-dependencies]
-editor = { workspace = true, features = ["test-support"] }
-fs = { workspace = true, features = ["test-support"] }
-git = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-project = { workspace = true, features = ["test-support"] }
-remote_connection = { workspace = true, features = ["test-support"] }
-settings = { workspace = true, features = ["test-support"] }
-task.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-unindent.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
-zlog.workspace = true
+editor = { path = "../editor", features = ["test-support"] }
+fs = { path = "../fs", features = ["test-support"] }
+git = { path = "../git", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+project = { path = "../project", features = ["test-support"] }
+remote_connection = { path = "../remote_connection", features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+task = { path = "../task" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+unindent = { version = "0.2.0" }
+workspace = { path = "../workspace", features = ["test-support"] }
+zlog = { path = "../zlog" }

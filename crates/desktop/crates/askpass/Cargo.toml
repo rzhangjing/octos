@@ -13,21 +13,21 @@ path = "src/askpass.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-futures.workspace = true
-gpui.workspace = true
-net.workspace = true
-smol.workspace = true
-log.workspace = true
-tempfile.workspace = true
-util.workspace = true
-zeroize.workspace = true
+anyhow = { version = "1.0.86" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+net = { path = "../net" }
+smol = { version = "2.0" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+tempfile = { version = "3.20.0" }
+util = { path = "../util" }
+zeroize = { version = "1.8" }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-which.workspace = true
+which = { version = "8" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { workspace = true, features = ["Win32_Security_Cryptography"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }

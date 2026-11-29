@@ -14,7 +14,7 @@ test = false
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-cloud_llm_client.workspace = true
-collections.workspace = true
-gpui.workspace = true
+anyhow = { version = "1.0.86" }
+cloud_llm_client = { path = "../cloud_llm_client" }
+collections = { path = "../collections", version = "0.1.0" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }

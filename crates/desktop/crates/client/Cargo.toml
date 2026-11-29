@@ -16,71 +16,71 @@ doctest = false
 test-support = ["clock/test-support", "collections/test-support", "gpui/test-support", "rpc/test-support"]
 
 [dependencies]
-anyhow.workspace = true
-async-channel.workspace = true
-async-tungstenite = { workspace = true, features = ["tokio", "tokio-rustls-manual-roots"] }
-chrono.workspace = true
-clock.workspace = true
-cloud_api_client.workspace = true
-cloud_api_types.workspace = true
-cloud_llm_client.workspace = true
-collections.workspace = true
-credentials_provider.workspace = true
-derive_more.workspace = true
-feature_flags.workspace = true
-fs.workspace = true
-futures.workspace = true
-gpui.workspace = true
-gpui_tokio.workspace = true
-http_client.workspace = true
-http_client_tls.workspace = true
-log.workspace = true
-parking_lot.workspace = true
-paths.workspace = true
-postage.workspace = true
-proxy_handshake = { workspace = true, features = ["tokio"] }
-rand.workspace = true
-regex.workspace = true
-release_channel.workspace = true
-rpc = { workspace = true, features = ["gpui"] }
-serde.workspace = true
-serde_json.workspace = true
-serde_urlencoded.workspace = true
-settings.workspace = true
-sha2.workspace = true
-smol.workspace = true
-telemetry.workspace = true
-telemetry_events.workspace = true
-text.workspace = true
-thiserror.workspace = true
-time.workspace = true
-tiny_http.workspace = true
-tokio.workspace = true
-url.workspace = true
-util.workspace = true
-worktree.workspace = true
-zed_credentials_provider.workspace = true
+anyhow = { version = "1.0.86" }
+async-channel = { version = "2.5", default-features = false }
+async-tungstenite = { version = "0.33", features = ["tokio", "tokio-rustls-manual-roots"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+clock = { path = "../clock", package = "zed_clock" }
+cloud_api_client = { path = "../cloud_api_client" }
+cloud_api_types = { path = "../cloud_api_types" }
+cloud_llm_client = { path = "../cloud_llm_client" }
+collections = { path = "../collections", version = "0.1.0" }
+credentials_provider = { path = "../credentials_provider" }
+derive_more = { version = "2.1", features = ["deref", "deref_mut", "from_str"] }
+feature_flags = { path = "../feature_flags" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_tokio = { path = "../gpui_tokio" }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_client_tls = { path = "../http_client_tls" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+parking_lot = { version = "0.12.1" }
+paths = { path = "../paths" }
+postage = { version = "0.5", default-features = false }
+proxy_handshake = { path = "../proxy_handshake", features = ["tokio"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+release_channel = { path = "../release_channel" }
+rpc = { path = "../rpc", features = ["gpui"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+serde_urlencoded = { version = "0.7" }
+settings = { path = "../settings" }
+sha2 = { version = "0.10" }
+smol = { version = "2.0" }
+telemetry = { path = "../telemetry" }
+telemetry_events = { path = "../telemetry_events" }
+text = { path = "../text" }
+thiserror = { version = "2.0.12" }
+time = { version = "0.3", features = ["macros", "parsing", "serde", "serde-well-known", "formatting", "local-offset"] }
+tiny_http = { version = "0.12" }
+tokio = { version = "1" }
+url = { version = "2.2" }
+util = { path = "../util" }
+worktree = { path = "../worktree" }
+zed_credentials_provider = { path = "../zed_credentials_provider" }
 
 [dev-dependencies]
-clock = { workspace = true, features = ["test-support"] }
-collections = { workspace = true, features = ["test-support"] }
-fs.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-http_client = { workspace = true, features = ["test-support"] }
-rpc = { workspace = true, features = ["test-support"] }
-settings = { workspace = true, features = ["test-support"] }
-util = { workspace = true, features = ["test-support"] }
+clock = { path = "../clock", package = "zed_clock", features = ["test-support"] }
+collections = { path = "../collections", version = "0.1.0", features = ["test-support"] }
+fs = { path = "../fs" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+rpc = { path = "../rpc", features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+util = { path = "../util", features = ["test-support"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-semver.workspace = true
-windows = { workspace = true, features = ["Wdk_System_SystemServices", "Win32_System_SystemInformation"] }
+semver = { version = "1.0", features = ["serde"] }
+windows = { version = "0.62", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation.workspace = true
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSAttributedString", "NSBundle", "NSCoder", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSNull", "NSObjCRuntime", "NSObject", "NSProcessInfo", "NSRange", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSValue", "objc2-core-foundation", "std"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tokio-native-tls = "0.3"
 
 [target.'cfg(not(any(target_os = "windows", target_os = "macos")))'.dependencies]
 rustls-pki-types = "1.12"
-tokio-rustls = { workspace = true, features = ["tls12", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

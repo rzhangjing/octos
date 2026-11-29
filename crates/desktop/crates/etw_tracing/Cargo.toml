@@ -14,13 +14,13 @@ test = false
 doctest = false
 
 [target.'cfg(target_os = "windows")'.dependencies]
-anyhow.workspace = true
-gpui.workspace = true
-net.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-util.workspace = true
-workspace.workspace = true
+anyhow = { version = "1.0.86" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+net = { path = "../net" }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
 
 wprcontrol = { git = "https://github.com/zed-industries/wprcontrol", rev = "cd811f7" }
 windows-core = "0.61"

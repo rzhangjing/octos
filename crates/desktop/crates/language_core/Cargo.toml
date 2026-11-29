@@ -12,20 +12,20 @@ path = "src/language_core.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-bitflags.workspace = true
-collections.workspace = true
-gpui_shared_string.workspace = true
-gpui_util.workspace = true
-log.workspace = true
-lru.workspace = true
-parking_lot.workspace = true
-path.workspace = true
-regex = { workspace = true, default-features = true }
-schemars = { workspace = true, features = ["derive"] }
-serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
-smallvec.workspace = true
-strum.workspace = true
-toml.workspace = true
-tree-sitter.workspace = true
+anyhow = { version = "1.0.86" }
+bitflags = { version = "2.6.0" }
+collections = { path = "../collections", version = "0.1.0" }
+gpui_shared_string = { package = "gpui-pre-shared-string", version = "=0.3.14" }
+gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+lru = { version = "0.16" }
+parking_lot = { version = "0.12.1" }
+path = { path = "../path" }
+regex = { version = "1.5", default-features = true, features = ["std", "perf"] }
+schemars = { version = "1.0", default-features = false, features = ["derive", "indexmap2", "std"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+strum = { version = "0.28", features = ["derive"] }
+toml = { version = "0.9", default-features = false, features = ["std", "serde", "parse"] }
+tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "cf5d3a63f9fa069fc32b9a73dc28830e427d5ee0" }

@@ -17,4 +17,4 @@ doctest = false
 default = []
 
 [dependencies]
-env_var.workspace = true
+env_var = { path = "../env_var" }

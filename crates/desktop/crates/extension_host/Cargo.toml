@@ -16,62 +16,62 @@ doctest = false
 test-support = []
 
 [dependencies]
-anyhow.workspace = true
-async-compression.workspace = true
-async-tar.workspace = true
-async-trait.workspace = true
-client.workspace = true
-cloud_api_types.workspace = true
-collections.workspace = true
-dap.workspace = true
-extension.workspace = true
-fs.workspace = true
-futures.workspace = true
-github_releases.workspace = true
-gpui.workspace = true
-gpui_tokio.workspace = true
-http_client.workspace = true
-language.workspace = true
-log.workspace = true
-lsp.workspace = true
-moka.workspace = true
-node_runtime.workspace = true
-paths.workspace = true
-project.workspace = true
-remote.workspace = true
-release_channel.workspace = true
-semver.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-serde_json_lenient.workspace = true
-settings.workspace = true
-task.workspace = true
-telemetry.workspace = true
-tempfile.workspace = true
-toml = { workspace = true, features = ["display"] }
-tracing.workspace = true
-url.workspace = true
-util.workspace = true
-wasmparser.workspace = true
-wasmtime-wasi.workspace = true
-wasmtime.workspace = true
-ztracing.workspace = true
+anyhow = { version = "1.0.86" }
+async-compression = { version = "0.4", features = ["bzip2", "gzip", "futures-io"] }
+async-tar = { git = "https://github.com/zed-industries/async-tar", rev = "bd3ad6f89df9a9da7a8535958756d6bf465936a0" }
+async-trait = { version = "0.1" }
+client = { path = "../client" }
+cloud_api_types = { path = "../cloud_api_types" }
+collections = { path = "../collections", version = "0.1.0" }
+dap = { path = "../dap" }
+extension = { path = "../extension" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+github_releases = { path = "../github_releases" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_tokio = { path = "../gpui_tokio" }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+lsp = { path = "../lsp" }
+moka = { version = "0.12.10", features = ["sync"] }
+node_runtime = { path = "../node_runtime" }
+paths = { path = "../paths" }
+project = { path = "../project" }
+remote = { path = "../remote" }
+release_channel = { path = "../release_channel" }
+semver = { version = "1.0", features = ["serde"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+serde_json_lenient = { version = "0.2", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+task = { path = "../task" }
+telemetry = { path = "../telemetry" }
+tempfile = { version = "3.20.0" }
+toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde", "std"] }
+tracing = { version = "0.1.40" }
+url = { version = "2.2" }
+util = { path = "../util" }
+wasmparser = { version = "0.254" }
+wasmtime-wasi = { version = "48.0.7", default-features = false, features = ["p2"] }
+wasmtime = { version = "48.0.7", default-features = false, features = ["anyhow", "async", "demangle", "runtime", "cranelift", "component-model", "incremental-cache", "parallel-compilation"] }
+ztracing = { path = "../ztracing" }
 
 [dev-dependencies]
-criterion.workspace = true
-ctor.workspace = true
-fs = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
-language_extension.workspace = true
-parking_lot.workspace = true
-project = { workspace = true, features = ["test-support"] }
-remote = { workspace = true, features = ["test-support"] }
-reqwest_client.workspace = true
-theme = { workspace = true, features = ["test-support"] }
-theme_settings.workspace = true
-theme_extension.workspace = true
-zlog.workspace = true
+criterion = { version = "0.8.2", features = ["html_reports"] }
+ctor = { version = "1.0.12" }
+fs = { path = "../fs", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+language = { path = "../language", features = ["test-support"] }
+language_extension = { path = "../language_extension" }
+parking_lot = { version = "0.12.1" }
+project = { path = "../project", features = ["test-support"] }
+remote = { path = "../remote", features = ["test-support"] }
+reqwest_client = { path = "../reqwest_client" }
+theme = { path = "../theme", features = ["test-support"] }
+theme_settings = { path = "../theme_settings" }
+theme_extension = { path = "../theme_extension" }
+zlog = { path = "../zlog" }
 
 [[bench]]
 name = "extension_compilation_benchmark"

@@ -20,18 +20,18 @@ test-support = [
 ]
 
 [dependencies]
-anyhow.workspace = true
-client.workspace = true
-futures-lite.workspace = true
-component.workspace = true
-gpui.workspace = true
-rpc.workspace = true
-sum_tree.workspace = true
-time.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
+anyhow = { version = "1.0.86" }
+client = { path = "../client" }
+futures-lite = { version = "2" }
+component = { path = "../component" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+rpc = { path = "../rpc" }
+sum_tree = { path = "../sum_tree" }
+time = { version = "0.3", features = ["macros", "parsing", "serde", "serde-well-known", "formatting", "local-offset"] }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
 
 [package.metadata.cargo-shear]
 ignored = ["component"]

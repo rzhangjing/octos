@@ -13,31 +13,31 @@ path = "src/auto_update.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-client.workspace = true
-db.workspace = true
-futures-lite.workspace = true
-gpui.workspace = true
-http_client.workspace = true
-log.workspace = true
-paths.workspace = true
-release_channel.workspace = true
-semver.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-smol.workspace = true
-tempfile.workspace = true
-util.workspace = true
-workspace.workspace = true
+anyhow = { version = "1.0.86" }
+client = { path = "../client" }
+db = { path = "../db" }
+futures-lite = { version = "2" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+paths = { path = "../paths" }
+release_channel = { path = "../release_channel" }
+semver = { version = "1.0", features = ["serde"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+smol = { version = "2.0" }
+tempfile = { version = "3.20.0" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-which.workspace = true
+which = { version = "8" }
 
 [dev-dependencies]
-ctor.workspace = true
-clock= { workspace = true, "features" = ["test-support"] }
-futures.workspace = true
-gpui = { workspace = true, "features" = ["test-support"] }
-parking_lot.workspace = true
-zlog.workspace = true
+ctor = { version = "1.0.12" }
+clock = { path = "../clock", package = "zed_clock", features = ["test-support"] }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+parking_lot = { version = "0.12.1" }
+zlog = { path = "../zlog" }

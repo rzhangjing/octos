@@ -16,36 +16,36 @@ path = "src/command_palette.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-client.workspace = true
-command_palette_hooks.workspace = true
-db.workspace = true
-fuzzy_nucleo.workspace = true
-gpui.workspace = true
-menu.workspace = true
-log.workspace = true
-picker.workspace = true
-postage.workspace = true
-serde.workspace = true
-settings.workspace = true
-theme.workspace = true
-time.workspace = true
-ui.workspace = true
-util.workspace = true
-telemetry.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
+anyhow = { version = "1.0.86" }
+client = { path = "../client" }
+command_palette_hooks = { path = "../command_palette_hooks" }
+db = { path = "../db" }
+fuzzy_nucleo = { path = "../fuzzy_nucleo" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+menu = { path = "../menu" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+picker = { path = "../picker" }
+postage = { version = "0.5", default-features = false }
+serde = { version = "1.0", features = ["rc"] }
+settings = { path = "../settings" }
+theme = { path = "../theme" }
+time = { version = "0.3", features = ["macros", "parsing", "serde", "serde-well-known", "formatting", "local-offset"] }
+ui = { path = "../ui" }
+util = { path = "../util" }
+telemetry = { path = "../telemetry" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
 
-db = { workspace = true, features = ["test-support"] }
-editor = { workspace = true, features = ["test-support"] }
+db = { path = "../db", features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }
 
-go_to_line.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
-menu.workspace = true
-project = { workspace = true, features = ["test-support"] }
+go_to_line = { path = "../go_to_line" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+language = { path = "../language", features = ["test-support"] }
+menu = { path = "../menu" }
+project = { path = "../project", features = ["test-support"] }
 
-workspace = { workspace = true, features = ["test-support"] }
-theme_settings.workspace = true
+workspace = { path = "../workspace", features = ["test-support"] }
+theme_settings = { path = "../theme_settings" }

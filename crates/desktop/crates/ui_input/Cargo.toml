@@ -14,9 +14,9 @@ test = false
 doctest = false
 
 [dependencies]
-component.workspace = true
-gpui.workspace = true
-ui.workspace = true
+component = { path = "../component" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+ui = { path = "../ui" }
 
 [features]
 default = []

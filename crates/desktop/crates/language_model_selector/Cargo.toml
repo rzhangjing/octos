@@ -14,17 +14,17 @@ path = "src/language_model_selector.rs"
 doctest = false
 
 [dependencies]
-agent_settings.workspace = true
-collections.workspace = true
-fs.workspace = true
-fuzzy.workspace = true
-gpui.workspace = true
-language_model.workspace = true
-ordered-float.workspace = true
-picker.workspace = true
-settings.workspace = true
-ui.workspace = true
-zed_actions.workspace = true
+agent_settings = { path = "../agent_settings" }
+collections = { path = "../collections", version = "0.1.0" }
+fs = { path = "../fs" }
+fuzzy = { path = "../fuzzy" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language_model = { path = "../language_model" }
+ordered-float = { version = "5" }
+picker = { path = "../picker" }
+settings = { path = "../settings" }
+ui = { path = "../ui" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }

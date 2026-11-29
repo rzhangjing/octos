@@ -16,68 +16,68 @@ doctest = false
 default = []
 
 [dependencies]
-acp_thread.workspace = true
-action_log.workspace = true
-async-channel.workspace = true
-agent.workspace = true
-agent-client-protocol.workspace = true
-agent_settings.workspace = true
-agent_ui = { workspace = true, features = ["audio"] }
-anyhow.workspace = true
-chrono.workspace = true
-editor.workspace = true
-feature_flags.workspace = true
-fs.workspace = true
-git.workspace = true
-gpui.workspace = true
-itertools.workspace = true
-language_model.workspace = true
-log.workspace = true
-menu.workspace = true
-notifications.workspace = true
-platform_title_bar.workspace = true
-project.workspace = true
-recent_projects.workspace = true
-remote.workspace = true
-remote_connection.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-telemetry.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-unicode-segmentation.workspace = true
-util.workspace = true
-workspace.workspace = true
-git_ui_core.workspace = true
-zed_actions.workspace = true
+acp_thread = { path = "../acp_thread" }
+action_log = { path = "../action_log" }
+async-channel = { version = "2.5", default-features = false }
+agent = { path = "../agent" }
+agent-client-protocol = { version = "=5.4.0", features = ["schemars", "unstable", "unstable_protocol_v2"] }
+agent_settings = { path = "../agent_settings" }
+agent_ui = { path = "../agent_ui", features = ["audio"] }
+anyhow = { version = "1.0.86" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+editor = { path = "../editor" }
+feature_flags = { path = "../feature_flags" }
+fs = { path = "../fs" }
+git = { path = "../git" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+itertools = { version = "0.14.0" }
+language_model = { path = "../language_model" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+menu = { path = "../menu" }
+notifications = { path = "../notifications" }
+platform_title_bar = { path = "../platform_title_bar" }
+project = { path = "../project" }
+recent_projects = { path = "../recent_projects" }
+remote = { path = "../remote" }
+remote_connection = { path = "../remote_connection" }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+telemetry = { path = "../telemetry" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+unicode-segmentation = { version = "1.10" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
+git_ui_core = { path = "../git_ui_core" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-acp_thread = { workspace = true, features = ["test-support"] }
-agent = { workspace = true, features = ["test-support"] }
-agent_ui = { workspace = true, features = ["test-support"] }
-editor.workspace = true
-extension.workspace = true
-language = { workspace = true, features = ["test-support"] }
-language_model = { workspace = true, features = ["test-support"] }
-release_channel.workspace = true
-semver.workspace = true
-pretty_assertions.workspace = true
-prompt_store.workspace = true
-recent_projects = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true
-fs = { workspace = true, features = ["test-support"] }
-git.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-client = { workspace = true, features = ["test-support"] }
-clock = { workspace = true, features = ["test-support"] }
-db = { workspace = true, features = ["test-support"] }
-http_client = { workspace = true, features = ["test-support"] }
-node_runtime = { workspace = true, features = ["test-support"] }
-project = { workspace = true, features = ["test-support"] }
-remote = { workspace = true, features = ["test-support"] }
-remote_connection = { workspace = true, features = ["test-support"] }
-remote_server = { workspace = true, features = ["test-support"] }
-settings = { workspace = true, features = ["test-support"] }
-workspace = { workspace = true, features = ["test-support"] }
+acp_thread = { path = "../acp_thread", features = ["test-support"] }
+agent = { path = "../agent", features = ["test-support"] }
+agent_ui = { path = "../agent_ui", features = ["test-support"] }
+editor = { path = "../editor" }
+extension = { path = "../extension" }
+language = { path = "../language", features = ["test-support"] }
+language_model = { path = "../language_model", features = ["test-support"] }
+release_channel = { path = "../release_channel" }
+semver = { version = "1.0", features = ["serde"] }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+prompt_store = { path = "../prompt_store" }
+recent_projects = { path = "../recent_projects", features = ["test-support"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+fs = { path = "../fs", features = ["test-support"] }
+git = { path = "../git" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+client = { path = "../client", features = ["test-support"] }
+clock = { path = "../clock", package = "zed_clock", features = ["test-support"] }
+db = { path = "../db", features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+node_runtime = { path = "../node_runtime", features = ["test-support"] }
+project = { path = "../project", features = ["test-support"] }
+remote = { path = "../remote", features = ["test-support"] }
+remote_connection = { path = "../remote_connection", features = ["test-support"] }
+remote_server = { path = "../remote_server", features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+workspace = { path = "../workspace", features = ["test-support"] }

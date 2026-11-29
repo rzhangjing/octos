@@ -22,40 +22,40 @@ test-support = [
 ]
 
 [dependencies]
-anyhow.workspace = true
-async-compression.workspace = true
-async-pipe = { workspace = true, optional = true }
-async-tar.workspace = true
-async-trait.workspace = true
-client.workspace = true
-collections.workspace = true
-dap-types.workspace = true
-fs.workspace = true
-futures.workspace = true
-github_releases.workspace = true
-gpui.workspace = true
-http_client.workspace = true
-language.workspace = true
-log.workspace = true
-node_runtime.workspace = true
-parking_lot.workspace = true
-paths.workspace = true
-proto.workspace = true
-schemars.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-smallvec.workspace = true
-smol.workspace = true
-task.workspace = true
-telemetry.workspace = true
-util.workspace = true
+anyhow = { version = "1.0.86" }
+async-compression = { version = "0.4", features = ["bzip2", "gzip", "futures-io"] }
+async-pipe = { git = "https://github.com/zed-industries/async-pipe-rs", rev = "82d00a04211cf4e1236029aa03e6b6ce2a74c553", optional = true }
+async-tar = { git = "https://github.com/zed-industries/async-tar", rev = "bd3ad6f89df9a9da7a8535958756d6bf465936a0" }
+async-trait = { version = "0.1" }
+client = { path = "../client" }
+collections = { path = "../collections", version = "0.1.0" }
+dap-types = { git = "https://github.com/zed-industries/dap-types", rev = "1b461b310481d01e02b2603c16d7144b926339f8" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+github_releases = { path = "../github_releases" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+node_runtime = { path = "../node_runtime" }
+parking_lot = { version = "0.12.1" }
+paths = { path = "../paths" }
+proto = { path = "../proto" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+smol = { version = "2.0" }
+task = { path = "../task" }
+telemetry = { path = "../telemetry" }
+util = { path = "../util" }
 
 [dev-dependencies]
-async-pipe.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
-settings = { workspace = true, features = ["test-support"] }
-task = { workspace = true, features = ["test-support"] }
+async-pipe = { git = "https://github.com/zed-industries/async-pipe-rs", rev = "82d00a04211cf4e1236029aa03e6b6ce2a74c553" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+task = { path = "../task", features = ["test-support"] }
 
-util = { workspace = true, features = ["test-support"] }
-zlog.workspace = true
+util = { path = "../util", features = ["test-support"] }
+zlog = { path = "../zlog" }

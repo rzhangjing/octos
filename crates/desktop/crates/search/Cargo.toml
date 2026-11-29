@@ -21,45 +21,45 @@ path = "src/search.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-any_vec.workspace = true
-bitflags.workspace = true
-collections.workspace = true
-db.workspace = true
-editor.workspace = true
-file_icons.workspace = true
-fs.workspace = true
-futures.workspace = true
-gpui.workspace = true
-language.workspace = true
-log.workspace = true
-menu.workspace = true
-multi_buffer.workspace = true
-picker.workspace = true
-picker_preview.workspace = true
-project.workspace = true
-regex.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-smol.workspace = true
-text.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
-itertools.workspace = true
-ztracing.workspace = true
-tracing.workspace = true
+anyhow = { version = "1.0.86" }
+any_vec = { version = "0.14" }
+bitflags = { version = "2.6.0" }
+collections = { path = "../collections", version = "0.1.0" }
+db = { path = "../db" }
+editor = { path = "../editor" }
+file_icons = { path = "../file_icons" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+menu = { path = "../menu" }
+multi_buffer = { path = "../multi_buffer" }
+picker = { path = "../picker" }
+picker_preview = { path = "../picker_preview" }
+project = { path = "../project" }
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+smol = { version = "2.0" }
+text = { path = "../text" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
+itertools = { version = "0.14.0" }
+ztracing = { path = "../ztracing" }
+tracing = { version = "0.1.40" }
 
 [dev-dependencies]
-editor = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
-lsp.workspace = true
-pretty_assertions.workspace = true
-proto.workspace = true
-unindent.workspace = true
-util_macros.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+language = { path = "../language", features = ["test-support"] }
+lsp = { path = "../lsp" }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+proto = { path = "../proto" }
+unindent = { version = "0.2.0" }
+util_macros = { path = "../util_macros" }
+workspace = { path = "../workspace", features = ["test-support"] }

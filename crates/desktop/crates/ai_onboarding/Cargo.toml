@@ -17,15 +17,15 @@ doctest = false
 default = []
 
 [dependencies]
-client.workspace = true
-cloud_api_types.workspace = true
-component.workspace = true
-gpui.workspace = true
-language_model.workspace = true
-smallvec.workspace = true
-telemetry.workspace = true
-ui.workspace = true
-zed_actions.workspace = true
+client = { path = "../client" }
+cloud_api_types = { path = "../cloud_api_types" }
+component = { path = "../component" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language_model = { path = "../language_model" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+telemetry = { path = "../telemetry" }
+ui = { path = "../ui" }
+zed_actions = { path = "../zed_actions" }
 
 [package.metadata.cargo-shear]
 ignored = ["component"]

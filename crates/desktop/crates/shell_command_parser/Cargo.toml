@@ -13,4 +13,4 @@ path = "src/shell_command_parser.rs"
 doctest = false
 
 [dependencies]
-brush-parser.workspace = true
+brush-parser = { version = "0.3" }

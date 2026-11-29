@@ -9,18 +9,18 @@ name = "editor-benchmarks"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
-editor.workspace = true
-gpui.workspace = true
-gpui_platform.workspace = true
-language.workspace = true
-multi_buffer.workspace = true
-project.workspace = true
-release_channel.workspace = true
-semver.workspace = true
-settings.workspace = true
-theme.workspace = true
-workspace.workspace = true
+anyhow = { version = "1.0.86" }
+editor = { path = "../editor" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+multi_buffer = { path = "../multi_buffer" }
+project = { path = "../project" }
+release_channel = { path = "../release_channel" }
+semver = { version = "1.0", features = ["serde"] }
+settings = { path = "../settings" }
+theme = { path = "../theme" }
+workspace = { path = "../workspace" }
 
 [lints]
 workspace = true

@@ -16,62 +16,62 @@ doctest = false
 neovim = ["nvim-rs", "async-compat", "async-trait", "tokio"]
 
 [dependencies]
-anyhow.workspace = true
-async-compat = { workspace = true, "optional" = true }
-async-trait = { workspace = true, "optional" = true }
-collections.workspace = true
-command_palette.workspace = true
-command_palette_hooks.workspace = true
-db.workspace = true
-editor.workspace = true
-futures.workspace = true
-fuzzy.workspace = true
-gpui.workspace = true
-itertools.workspace = true
-language.workspace = true
-log.workspace = true
-multi_buffer.workspace = true
+anyhow = { version = "1.0.86" }
+async-compat = { version = "0.2.1", optional = true }
+async-trait = { version = "0.1", optional = true }
+collections = { path = "../collections", version = "0.1.0" }
+command_palette = { path = "../command_palette" }
+command_palette_hooks = { path = "../command_palette_hooks" }
+db = { path = "../db" }
+editor = { path = "../editor" }
+futures = { version = "0.3.34" }
+fuzzy = { path = "../fuzzy" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+itertools = { version = "0.14.0" }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+multi_buffer = { path = "../multi_buffer" }
 nvim-rs = { git = "https://github.com/KillTheMule/nvim-rs", rev = "764dd270c642f77f10f3e19d05cc178a6cbe69f3", features = ["use_tokio"], optional = true }
-picker.workspace = true
-project.workspace = true
-regex.workspace = true
-schemars.workspace = true
-search.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-task.workspace = true
-text.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-menu.workspace = true
+picker = { path = "../picker" }
+project = { path = "../project" }
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+search = { path = "../search" }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+task = { path = "../task" }
+text = { path = "../text" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+menu = { path = "../menu" }
 tokio = { version = "1.15", features = ["full"], optional = true }
-ui.workspace = true
-util.workspace = true
-vim_mode_setting.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
+ui = { path = "../ui" }
+util = { path = "../util" }
+vim_mode_setting = { path = "../vim_mode_setting" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-command_palette = { workspace = true, features = ["test-support"] }
-editor = { workspace = true, features = ["test-support"] }
-env_logger.workspace = true
-git_ui = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-indoc.workspace = true
-language = { workspace = true, features = ["test-support"] }
-project = { workspace = true, features = ["test-support"] }
-lsp = { workspace = true, features = ["test-support"] }
-markdown_preview.workspace = true
-parking_lot.workspace = true
-project_panel.workspace = true
-outline_panel.workspace = true
-release_channel.workspace = true
-semver.workspace = true
-settings_ui.workspace = true
-settings.workspace = true
-perf = { workspace = true, features = ["cli"] }
-util = { workspace = true, features = ["test-support"] }
-util_macros.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
-search = { workspace = true, features = ["test-support"] }
+command_palette = { path = "../command_palette", features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }
+env_logger = { version = "0.11" }
+git_ui = { path = "../git_ui", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+indoc = { version = "2" }
+language = { path = "../language", features = ["test-support"] }
+project = { path = "../project", features = ["test-support"] }
+lsp = { path = "../lsp", features = ["test-support"] }
+markdown_preview = { path = "../markdown_preview" }
+parking_lot = { version = "0.12.1" }
+project_panel = { path = "../project_panel" }
+outline_panel = { path = "../outline_panel" }
+release_channel = { path = "../release_channel" }
+semver = { version = "1.0", features = ["serde"] }
+settings_ui = { path = "../settings_ui" }
+settings = { path = "../settings" }
+perf = { path = "../../tooling/perf", default-features = false, features = ["cli"] }
+util = { path = "../util", features = ["test-support"] }
+util_macros = { path = "../util_macros" }
+workspace = { path = "../workspace", features = ["test-support"] }
+search = { path = "../search", features = ["test-support"] }

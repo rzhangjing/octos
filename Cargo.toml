@@ -1,6 +1,5 @@
 [workspace]
 resolver = "2"
-exclude = ["crates/ewfuse"]
 members = [
     "crates/octos-core",
     "crates/octos-diagnostics",
@@ -43,8 +42,234 @@ members = [
     "crates/octos-uniffi",
     "crates/octos-wasm",
     "crates/octos-pyo3",
+    "crates/desktop/crates/acp_thread",
+    "crates/desktop/crates/acp_tools",
+    "crates/desktop/crates/action_log",
+    "crates/desktop/crates/activity_indicator",
+    "crates/desktop/crates/agent",
+    "crates/desktop/crates/agent_servers",
+    "crates/desktop/crates/agent_settings",
+    "crates/desktop/crates/agent_skills",
+    "crates/desktop/crates/agent_ui",
+    "crates/desktop/crates/agent_ui_benchmarks",
+    "crates/desktop/crates/ai_onboarding",
+    "crates/desktop/crates/anthropic",
+    "crates/desktop/crates/askpass",
+    "crates/desktop/crates/assets",
+    "crates/desktop/crates/audio",
+    "crates/desktop/crates/auto_update",
+    "crates/desktop/crates/auto_update_helper",
+    "crates/desktop/crates/auto_update_ui",
+    "crates/desktop/crates/bench_metrics",
+    "crates/desktop/crates/benchmarks",
+    "crates/desktop/crates/breadcrumbs",
+    "crates/desktop/crates/buffer_diff",
+    "crates/desktop/crates/call_hierarchy",
+    "crates/desktop/crates/cli",
+    "crates/desktop/crates/client",
+    "crates/desktop/crates/clock",
+    "crates/desktop/crates/cloud_api_client",
+    "crates/desktop/crates/cloud_api_types",
+    "crates/desktop/crates/cloud_llm_client",
+    "crates/desktop/crates/codestral",
+    "crates/desktop/crates/collections",
+    "crates/desktop/crates/command_palette",
+    "crates/desktop/crates/command_palette_hooks",
+    "crates/desktop/crates/component",
+    "crates/desktop/crates/component_preview",
+    "crates/desktop/crates/context_server",
+    "crates/desktop/crates/copilot",
+    "crates/desktop/crates/copilot_chat",
+    "crates/desktop/crates/copilot_ui",
+    "crates/desktop/crates/crashes",
+    "crates/desktop/crates/credentials_provider",
+    "crates/desktop/crates/dap",
+    "crates/desktop/crates/db",
+    "crates/desktop/crates/deepseek",
+    "crates/desktop/crates/dev_container",
+    "crates/desktop/crates/diagnostics",
+    "crates/desktop/crates/docs_preprocessor",
+    "crates/desktop/crates/edit_prediction",
+    "crates/desktop/crates/edit_prediction_context",
+    "crates/desktop/crates/edit_prediction_metrics",
+    "crates/desktop/crates/edit_prediction_types",
+    "crates/desktop/crates/edit_prediction_ui",
+    "crates/desktop/crates/editor",
+    "crates/desktop/crates/editor_benchmarks",
+    "crates/desktop/crates/encoding_selector",
+    "crates/desktop/crates/env_var",
+    "crates/desktop/crates/etw_tracing",
+    "crates/desktop/crates/eval_utils",
+    "crates/desktop/crates/ewfuse_hmi",
+    "crates/desktop/crates/explorer_command_injector",
+    "crates/desktop/crates/extension",
+    "crates/desktop/crates/extension_api",
+    "crates/desktop/crates/extension_cli",
+    "crates/desktop/crates/extension_host",
+    "crates/desktop/crates/extension_suggest",
+    "crates/desktop/crates/extensions_ui",
+    "crates/desktop/crates/feature_flags",
+    "crates/desktop/crates/feature_flags_macros",
+    "crates/desktop/crates/feedback",
+    "crates/desktop/crates/file_content",
+    "crates/desktop/crates/file_finder",
+    "crates/desktop/crates/file_icons",
+    "crates/desktop/crates/fs",
+    "crates/desktop/crates/fs_benchmarks",
+    "crates/desktop/crates/fuzzy",
+    "crates/desktop/crates/fuzzy_nucleo",
+    "crates/desktop/crates/git",
+    "crates/desktop/crates/git_hosting_providers",
+    "crates/desktop/crates/git_ui",
+    "crates/desktop/crates/git_ui_core",
+    "crates/desktop/crates/github_releases",
+    "crates/desktop/crates/go_to_line",
+    "crates/desktop/crates/gpui_tokio",
+    "crates/desktop/crates/grammars",
+    "crates/desktop/crates/hang_telemetry",
+    "crates/desktop/crates/html_to_markdown",
+    "crates/desktop/crates/http_client_tls",
+    "crates/desktop/crates/http_proxy",
+    "crates/desktop/crates/icons",
+    "crates/desktop/crates/image_viewer",
+    "crates/desktop/crates/input_latency_ui",
+    "crates/desktop/crates/inspector_ui",
+    "crates/desktop/crates/install_cli",
+    "crates/desktop/crates/journal",
+    "crates/desktop/crates/json_schema_store",
+    "crates/desktop/crates/keymap_editor",
+    "crates/desktop/crates/language",
+    "crates/desktop/crates/language_core",
+    "crates/desktop/crates/language_detection",
+    "crates/desktop/crates/language_extension",
+    "crates/desktop/crates/language_model",
+    "crates/desktop/crates/language_model_core",
+    "crates/desktop/crates/language_model_selector",
+    "crates/desktop/crates/language_models",
+    "crates/desktop/crates/language_onboarding",
+    "crates/desktop/crates/language_selector",
+    "crates/desktop/crates/language_tools",
+    "crates/desktop/crates/languages",
+    "crates/desktop/crates/line_ending_selector",
+    "crates/desktop/crates/llama_cpp",
+    "crates/desktop/crates/lmstudio",
+    "crates/desktop/crates/lsp",
+    "crates/desktop/crates/lsp_command_selector",
+    "crates/desktop/crates/lsp_locations",
+    "crates/desktop/crates/markdown",
+    "crates/desktop/crates/markdown_preview",
+    "crates/desktop/crates/menu",
+    "crates/desktop/crates/mermaid_render",
+    "crates/desktop/crates/migrator",
+    "crates/desktop/crates/miniprofiler_ui",
+    "crates/desktop/crates/multi_buffer",
+    "crates/desktop/crates/net",
+    "crates/desktop/crates/node_runtime",
+    "crates/desktop/crates/notifications",
+    "crates/desktop/crates/oauth_callback_server",
+    "crates/desktop/crates/octos_bridge",
+    "crates/desktop/crates/ollama",
+    "crates/desktop/crates/onboarding",
+    "crates/desktop/crates/open_ai",
+    "crates/desktop/crates/open_path_prompt",
+    "crates/desktop/crates/outline",
+    "crates/desktop/crates/outline_panel",
+    "crates/desktop/crates/path",
+    "crates/desktop/crates/paths",
+    "crates/desktop/crates/picker",
+    "crates/desktop/crates/picker_preview",
+    "crates/desktop/crates/platform_title_bar",
+    "crates/desktop/crates/prettier",
+    "crates/desktop/crates/project",
+    "crates/desktop/crates/project_benchmarks",
+    "crates/desktop/crates/project_bookmarks",
+    "crates/desktop/crates/project_panel",
+    "crates/desktop/crates/project_symbols",
+    "crates/desktop/crates/prompt_store",
+    "crates/desktop/crates/proto",
+    "crates/desktop/crates/proxy_handshake",
+    "crates/desktop/crates/recent_projects",
+    "crates/desktop/crates/release_channel",
+    "crates/desktop/crates/remote",
+    "crates/desktop/crates/remote_connection",
+    "crates/desktop/crates/remote_server",
+    "crates/desktop/crates/repl",
+    "crates/desktop/crates/reqwest_client",
+    "crates/desktop/crates/rope",
+    "crates/desktop/crates/rpc",
+    "crates/desktop/crates/sandbox",
+    "crates/desktop/crates/sandbox_linux",
+    "crates/desktop/crates/schema_generator",
+    "crates/desktop/crates/search",
+    "crates/desktop/crates/session",
+    "crates/desktop/crates/settings",
+    "crates/desktop/crates/settings_content",
+    "crates/desktop/crates/settings_json",
+    "crates/desktop/crates/settings_macros",
+    "crates/desktop/crates/settings_profile_selector",
+    "crates/desktop/crates/settings_ui",
+    "crates/desktop/crates/shell_command_parser",
+    "crates/desktop/crates/sidebar",
+    "crates/desktop/crates/snippet",
+    "crates/desktop/crates/snippet_provider",
+    "crates/desktop/crates/snippets_ui",
+    "crates/desktop/crates/sqlez",
+    "crates/desktop/crates/sqlez_macros",
+    "crates/desktop/crates/streaming_diff",
+    "crates/desktop/crates/sum_tree",
+    "crates/desktop/crates/svg_preview",
+    "crates/desktop/crates/syntax_theme",
+    "crates/desktop/crates/system_specs",
+    "crates/desktop/crates/tab_switcher",
+    "crates/desktop/crates/tabular_data_preview",
+    "crates/desktop/crates/task",
+    "crates/desktop/crates/tasks_ui",
+    "crates/desktop/crates/telemetry",
+    "crates/desktop/crates/telemetry_events",
+    "crates/desktop/crates/terminal",
+    "crates/desktop/crates/terminal_view",
+    "crates/desktop/crates/text",
+    "crates/desktop/crates/theme",
+    "crates/desktop/crates/theme_extension",
+    "crates/desktop/crates/theme_importer",
+    "crates/desktop/crates/theme_selector",
+    "crates/desktop/crates/theme_settings",
+    "crates/desktop/crates/time_format",
+    "crates/desktop/crates/title_bar",
+    "crates/desktop/crates/toolchain_selector",
+    "crates/desktop/crates/ui",
+    "crates/desktop/crates/ui_input",
+    "crates/desktop/crates/ui_macros",
+    "crates/desktop/crates/ui_prompt",
+    "crates/desktop/crates/util",
+    "crates/desktop/crates/util_macros",
+    "crates/desktop/crates/vim",
+    "crates/desktop/crates/vim_mode_setting",
+    "crates/desktop/crates/watch",
+    "crates/desktop/crates/web_search",
+    "crates/desktop/crates/web_search_providers",
+    "crates/desktop/crates/which_key",
+    "crates/desktop/crates/windows_resources",
+    "crates/desktop/crates/workspace",
+    "crates/desktop/crates/worktree",
+    "crates/desktop/crates/worktree_benchmarks",
+    "crates/desktop/crates/zed_actions",
+    "crates/desktop/crates/zed_credentials_provider",
+    "crates/desktop/crates/zed_env_vars",
+    "crates/desktop/crates/zeta_prompt",
+    "crates/desktop/crates/zlog",
+    "crates/desktop/crates/zlog_settings",
+    "crates/desktop/crates/ztracing",
+    "crates/desktop/crates/ztracing_macro",
+    "crates/desktop/tooling/compliance",
+    "crates/desktop/tooling/crates_io_client",
+    "crates/desktop/tooling/perf",
+    "crates/desktop/tooling/xtask",
+    "crates/ewfuse",
 ]
 [workspace.package]
+# desktop/zed 的 crate 继承 publish/edition
+publish = false
 version = "2.1.0-rc.1"
 edition = "2024"
 rust-version = "1.85.0"
@@ -52,7 +277,24 @@ authors = ["octos team"]
 license = "Apache-2.0"
 repository = "https://github.com/octos-org/octos"
 [workspace.lints.rust]
-unsafe_code = "deny"
+unexpected_cfgs = { level = "allow" }
+# 合并 zed 后不再全局 deny(unsafe_code)：zed 大量 crate 使用 unsafe。
+# octos 侧如需保留该约束，请在各 octos crate 单独加 [lints.rust] unsafe_code = "deny"。
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+declare_interior_mutable_const = "deny"
+redundant_clone = "deny"
+disallowed_methods = "deny"
+style = { level = "allow", priority = -1 }
+type_complexity = "allow"
+let_underscore_future = "allow"
+single_range_in_vec_init = "allow"
+too_many_arguments = "allow"
+large_enum_variant = "allow"
+nonminimal_bool = "allow"
+
 [workspace.dependencies]
 # #2234/45c — echo-free interactive secret input (safe termios wrapper; the workspace denies unsafe_code, blocking a hand-rolled termios arm)
 rpassword = "7"
@@ -135,7 +377,8 @@ hnsw_rs = "0.3"
 # `default-features = false` (#2764 review).
 gix = { version = "0.83", default-features = false, features = ["sha1", "max-performance-safe", "revision", "blob-diff"] }
 # AST parsing (feature-gated)
-tree-sitter = "0.24"
+# 与 zed 统一到同一 git rev（避免 links = "tree-sitter" 冲突）
+tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "cf5d3a63f9fa069fc32b9a73dc28830e427d5ee0" }
 tree-sitter-rust = "0.23"
 tree-sitter-python = "0.23"
 tree-sitter-javascript = "0.23"
@@ -236,10 +479,101 @@ publish = false
 # get no debug info, and incremental caches are disabled (they grow unbounded).
 [patch.crates-io]
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "c5a1cbfb5f9049f9270955caffb5bee5997aebf7", version = "=0.8.2" }
+cpal = { git = "https://github.com/RustAudio/cpal", rev = "e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7" }
+tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "cf5d3a63f9fa069fc32b9a73dc28830e427d5ee0" }
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+windows-capture = { git = "https://github.com/zed-industries/windows-capture.git", rev = "f0d6c1b6691db75461b732f6d5ff56eed002eeb9" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+livekit = { git = "https://github.com/zed-industries/livekit-rust-sdks", rev = "fbda05eb278b4a7c5be8fc9b2a92e9b62e732236" }
+libwebrtc = { git = "https://github.com/zed-industries/livekit-rust-sdks", rev = "fbda05eb278b4a7c5be8fc9b2a92e9b62e732236" }
+notify = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
+notify-types = { git = "https://github.com/zed-industries/notify", rev = "d842f16b2716bd60f09caf3ae3a894237ab38f54" }
+webrtc-sys = { git = "https://github.com/zed-industries/livekit-rust-sdks", rev = "fbda05eb278b4a7c5be8fc9b2a92e9b62e732236" }
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+crash-context = { git = "https://github.com/rust-minidump/minidump-writer", rev = "911b04e09b79b736cc15cbe712e83e2d3f348bb9" }
 
+# -- Build profiles -----------------------------------------------------------
+# dev：关闭调试信息 + strip，控制体积（zed 默认会把 exe 撑到约 2.4 GB、target 116 GB）。
+# 需要完整调试信息时改用 `--profile dbg`。
 [profile.dev]
-debug = "line-tables-only"
-incremental = false
+split-debuginfo = "unpacked"
+incremental = true
+codegen-units = 16
+debug = 0
+strip = "symbols"
 
 [profile.dev.package."*"]
 debug = false
+
+[profile.dev.build-override]
+codegen-units = 16
+split-debuginfo = "unpacked"
+debug = "limited"
+
+[profile.dbg]
+inherits = "dev"
+debug = "full"
+
+[profile.dbg.build-override]
+debug = "full"
+
+[profile.dev.package]
+gpui_macros = { opt-level = 3 }
+derive_refineable = { opt-level = 3 }
+feature_flags_macros = { opt-level = 3 }
+settings_macros = { opt-level = 3 }
+sqlez_macros = { opt-level = 3, codegen-units = 1 }
+ui_macros = { opt-level = 3 }
+util_macros = { opt-level = 3 }
+quote = { opt-level = 3 }
+syn = { opt-level = 3 }
+proc-macro2 = { opt-level = 3 }
+tree-sitter = { opt-level = 3 }
+taffy = { opt-level = 3 }
+resvg = { opt-level = 3 }
+wasmtime = { opt-level = 3 }
+cranelift-codegen = { opt-level = 3 }
+wasmtime-environ = { opt-level = 3 }
+wasmtime-internal-cranelift = { opt-level = 3 }
+minidumper = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+activity_indicator = { codegen-units = 1 }
+assets = { codegen-units = 1 }
+breadcrumbs = { codegen-units = 1 }
+collections = { codegen-units = 1 }
+command_palette = { codegen-units = 1 }
+command_palette_hooks = { codegen-units = 1 }
+edit_prediction_ui = { codegen-units = 1 }
+feature_flags = { codegen-units = 1 }
+file_content = { codegen-units = 1 }
+file_icons = { codegen-units = 1 }
+image_viewer = { codegen-units = 1 }
+install_cli = { codegen-units = 1 }
+journal = { codegen-units = 1 }
+json_schema_store = { codegen-units = 1 }
+llama_cpp = { codegen-units = 1 }
+lmstudio = { codegen-units = 1 }
+menu = { codegen-units = 1 }
+notifications = { codegen-units = 1 }
+ollama = { codegen-units = 1 }
+outline = { codegen-units = 1 }
+paths = { codegen-units = 1 }
+prettier = { codegen-units = 1 }
+project_symbols = { codegen-units = 1 }
+project_bookmarks = { codegen-units = 1 }
+refineable = { codegen-units = 1 }
+release_channel = { codegen-units = 1 }
+reqwest_client = { codegen-units = 1 }
+session = { codegen-units = 1 }
+sidebar = { codegen-units = 1 }
+snippet = { codegen-units = 1 }
+snippets_ui = { codegen-units = 1 }
+telemetry_events = { codegen-units = 1 }
+theme_selector = { codegen-units = 1 }
+time_format = { codegen-units = 1 }
+ui_input = { codegen-units = 1 }
+zed_actions = { codegen-units = 1 }
+
+[workspace.metadata.dylint]
+libraries = [{ path = "crates/desktop/tooling/lints" }]

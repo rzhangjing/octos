@@ -16,7 +16,7 @@ path = "src/paths.rs"
 doctest = false
 
 [dependencies]
-const_format.workspace = true
-dirs.workspace = true
-ignore.workspace = true
-util.workspace = true
+const_format = { version = "0.2" }
+dirs = { version = "6.0" }
+ignore = { version = "0.4.22" }
+util = { path = "../util" }

@@ -13,15 +13,15 @@ path = "src/feature_flags.rs"
 doctest = false
 
 [dependencies]
-collections.workspace = true
-feature_flags_macros.workspace = true
-fs.workspace = true
-gpui.workspace = true
-inventory.workspace = true
-schemars.workspace = true
-serde_json.workspace = true
-settings.workspace = true
+collections = { path = "../collections", version = "0.1.0" }
+feature_flags_macros = { path = "../feature_flags_macros" }
+fs = { path = "../fs" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+inventory = { version = "0.3.19" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-settings = { workspace = true, features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
