@@ -17,11 +17,11 @@ path = "src/cloud_llm_client.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
-strum.workspace = true
-uuid.workspace = true
-zeta_prompt = { workspace = true, optional = true }
+anyhow = { version = "1.0.86" }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+strum = { version = "0.28", features = ["derive"] }
+uuid = { version = "1.1", features = ["serde"] }
+zeta_prompt = { path = "../zeta_prompt", optional = true }
 
 

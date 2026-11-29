@@ -13,29 +13,29 @@ path = "src/outline.rs"
 doctest = false
 
 [dependencies]
-editor.workspace = true
-fuzzy_nucleo.workspace = true
-gpui.workspace = true
-language.workspace = true
-picker.workspace = true
-picker_preview.workspace = true
-settings.workspace = true
-theme.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
+editor = { path = "../editor" }
+fuzzy_nucleo = { path = "../fuzzy_nucleo" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+picker = { path = "../picker" }
+picker_preview = { path = "../picker_preview" }
+settings = { path = "../settings" }
+theme = { path = "../theme" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-editor = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-indoc.workspace = true
-language = { workspace = true, features = ["test-support"] }
-lsp.workspace = true
-menu.workspace = true
-project = { workspace = true, features = ["test-support"] }
-rope.workspace = true
-serde_json.workspace = true
-settings = { workspace = true, features = ["test-support"] }
-workspace = { workspace = true, features = ["test-support"] }
-futures.workspace = true
+editor = { path = "../editor", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+indoc = { version = "2" }
+language = { path = "../language", features = ["test-support"] }
+lsp = { path = "../lsp" }
+menu = { path = "../menu" }
+project = { path = "../project", features = ["test-support"] }
+rope = { path = "../rope" }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings", features = ["test-support"] }
+workspace = { path = "../workspace", features = ["test-support"] }
+futures = { version = "0.3.34" }

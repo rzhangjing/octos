@@ -13,41 +13,41 @@ path = "src/diagnostics.rs"
 doctest = false
 
 [dependencies]
-agent_settings.workspace = true
-anyhow.workspace = true
-collections.workspace = true
-ctor.workspace = true
-editor.workspace = true
-futures-lite.workspace = true
-gpui.workspace = true
-indoc.workspace = true
-itertools.workspace = true
-language.workspace = true
-log.workspace = true
-lsp.workspace = true
-markdown.workspace = true
-project.workspace = true
-rand.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-text.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
+agent_settings = { path = "../agent_settings" }
+anyhow = { version = "1.0.86" }
+collections = { path = "../collections", version = "0.1.0" }
+ctor = { version = "1.0.12" }
+editor = { path = "../editor" }
+futures-lite = { version = "2" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+indoc = { version = "2" }
+itertools = { version = "0.14.0" }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+lsp = { path = "../lsp" }
+markdown = { path = "../markdown" }
+project = { path = "../project" }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+text = { path = "../text" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
 
-editor = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
-lsp = { workspace = true, features = ["test-support"] }
-markdown = { workspace = true, features = ["test-support"] }
-pretty_assertions.workspace = true
-serde_json.workspace = true
-theme = { workspace = true, features = ["test-support"] }
-unindent.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
-zlog.workspace = true
+editor = { path = "../editor", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+language = { path = "../language", features = ["test-support"] }
+lsp = { path = "../lsp", features = ["test-support"] }
+markdown = { path = "../markdown", features = ["test-support"] }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+theme = { path = "../theme", features = ["test-support"] }
+unindent = { version = "0.2.0" }
+workspace = { path = "../workspace", features = ["test-support"] }
+zlog = { path = "../zlog" }

@@ -14,7 +14,7 @@ doctest = false
 test = false
 
 [dependencies]
-collections.workspace = true
-derive_more.workspace = true
-gpui.workspace = true
-workspace.workspace = true
+collections = { path = "../collections", version = "0.1.0" }
+derive_more = { version = "2.1", features = ["deref", "deref_mut", "from_str"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+workspace = { path = "../workspace" }

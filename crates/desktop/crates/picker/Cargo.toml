@@ -16,25 +16,25 @@ doctest = false
 test-support = []
 
 [dependencies]
-anyhow.workspace = true
-db.workspace = true
-language.workspace = true
-gpui.workspace = true
-menu.workspace = true
-project.workspace = true
-schemars.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-ui_input.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
-util.workspace = true
+anyhow = { version = "1.0.86" }
+db = { path = "../db" }
+language = { path = "../language" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+menu = { path = "../menu" }
+project = { path = "../project" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+ui_input = { path = "../ui_input" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
+util = { path = "../util" }
 
 [dev-dependencies]
-editor = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-settings.workspace = true
+editor = { path = "../editor", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+settings = { path = "../settings" }

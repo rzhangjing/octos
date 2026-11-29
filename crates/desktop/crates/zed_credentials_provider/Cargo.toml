@@ -14,10 +14,10 @@ test = false
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-credentials_provider.workspace = true
-futures.workspace = true
-gpui.workspace = true
-paths.workspace = true
-release_channel.workspace = true
-serde_json.workspace = true
+anyhow = { version = "1.0.86" }
+credentials_provider = { path = "../credentials_provider" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+paths = { path = "../paths" }
+release_channel = { path = "../release_channel" }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }

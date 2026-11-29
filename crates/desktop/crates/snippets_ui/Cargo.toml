@@ -14,14 +14,14 @@ test = false
 doctest = false
 
 [dependencies]
-file_icons.workspace = true
-fuzzy.workspace = true
-gpui.workspace = true
-language.workspace = true
-open_path_prompt.workspace = true
-paths.workspace = true
-picker.workspace = true
-settings.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
+file_icons = { path = "../file_icons" }
+fuzzy = { path = "../fuzzy" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+open_path_prompt = { path = "../open_path_prompt" }
+paths = { path = "../paths" }
+picker = { path = "../picker" }
+settings = { path = "../settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }

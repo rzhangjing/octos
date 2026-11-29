@@ -14,11 +14,11 @@ test = false
 doctest = false
 
 [dependencies]
-extension_host.workspace = true
-gpui.workspace = true
-system_specs.workspace = true
-urlencoding.workspace = true
-util.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
-client.workspace = true
+extension_host = { path = "../extension_host" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+system_specs = { path = "../system_specs" }
+urlencoding = { version = "2.1.2" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
+client = { path = "../client" }

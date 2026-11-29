@@ -13,34 +13,34 @@ path = "src/tasks_ui.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-collections.workspace = true
-editor.workspace = true
-file_icons.workspace = true
-fuzzy.workspace = true
-itertools.workspace = true
-gpui.workspace = true
-menu.workspace = true
-picker.workspace = true
-project.workspace = true
-task.workspace = true
-tree-sitter.workspace = true
-tree-sitter-json.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
-language.workspace = true
-zed_actions.workspace = true
+anyhow = { version = "1.0.86" }
+collections = { path = "../collections", version = "0.1.0" }
+editor = { path = "../editor" }
+file_icons = { path = "../file_icons" }
+fuzzy = { path = "../fuzzy" }
+itertools = { version = "0.14.0" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+menu = { path = "../menu" }
+picker = { path = "../picker" }
+project = { path = "../project" }
+task = { path = "../task" }
+tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "cf5d3a63f9fa069fc32b9a73dc28830e427d5ee0" }
+tree-sitter-json = { version = "0.24" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
+language = { path = "../language" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-editor = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
-languages = { workspace = true, features = ["test-support"] }
-node_runtime.workspace = true
-project = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true
-settings = { workspace = true, features = ["test-support"] }
-tree-sitter-rust.workspace = true
-tree-sitter-typescript.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+language = { path = "../language", features = ["test-support"] }
+languages = { path = "../languages", features = ["test-support"] }
+node_runtime = { path = "../node_runtime" }
+project = { path = "../project", features = ["test-support"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings", features = ["test-support"] }
+tree-sitter-rust = { version = "0.24.2" }
+tree-sitter-typescript = { git = "https://github.com/zed-industries/tree-sitter-typescript", rev = "e2c53597d6a5d9cf7bbe8dccde576fe1e46c5899" }
+workspace = { path = "../workspace", features = ["test-support"] }

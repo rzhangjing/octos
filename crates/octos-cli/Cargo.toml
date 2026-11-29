@@ -93,7 +93,7 @@ toml = { workspace = true }
 # types (initialize/session-new/prompt/cancel + session/update notifications),
 # and the connection runtime; `acp.rs` implements the agent side on top of the
 # existing octos agent loop. Pinned to the published 1.2.0 line.
-agent-client-protocol = "1.2.0"
+agent-client-protocol = { version = "=5.4.0", features = ["schemars", "unstable", "unstable_protocol_v2", "stdio"] }
 keyring = { workspace = true }
 flate2 = { workspace = true }
 qrcode = { workspace = true }

@@ -14,10 +14,10 @@ doctest = false
 test = false
 
 [dependencies]
-editor.workspace = true
-gpui.workspace = true
-language.workspace = true
-picker.workspace = true
-project.workspace = true
-ui.workspace = true
-workspace.workspace = true
+editor = { path = "../editor" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+picker = { path = "../picker" }
+project = { path = "../project" }
+ui = { path = "../ui" }
+workspace = { path = "../workspace" }

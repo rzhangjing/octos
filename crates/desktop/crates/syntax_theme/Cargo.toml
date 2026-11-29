@@ -18,9 +18,9 @@ path = "src/syntax_theme.rs"
 doctest = false
 
 [dependencies]
-gpui.workspace = true
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+serde = { version = "1.0", features = ["rc"], optional = true }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"], optional = true }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }

@@ -17,84 +17,84 @@ doctest = false
 test-support = ["multi_buffer/test-support", "remote_connection/test-support"]
 
 [dependencies]
-agent_settings.workspace = true
-anyhow.workspace = true
-askpass.workspace = true
-async-channel.workspace = true
-buffer_diff.workspace = true
-client.workspace = true
-collections.workspace = true
-component.workspace = true
-db.workspace = true
-editor.workspace = true
-file_icons.workspace = true
-futures-lite.workspace = true
-futures.workspace = true
-fuzzy.workspace = true
-fuzzy_nucleo.workspace = true
-git.workspace = true
-gpui.workspace = true
-itertools.workspace = true
-language.workspace = true
-language_model.workspace = true
-language_model_selector.workspace = true
-log.workspace = true
-markdown.workspace = true
-menu.workspace = true
-multi_buffer.workspace = true
-notifications.workspace = true
-picker.workspace = true
-project.workspace = true
-prompt_store.workspace = true
-rand.workspace = true
-release_channel.workspace = true
-remote_connection.workspace = true
-schemars.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-smallvec.workspace = true
-strum.workspace = true
-sysinfo.workspace = true
-task.workspace = true
-telemetry.workspace = true
-terminal.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-time.workspace = true
-time_format.workspace = true
-tracing.workspace = true
-ui.workspace = true
-ui_input.workspace = true
-unicode-width.workspace = true
-url.workspace = true
-util.workspace = true
-watch.workspace = true
-workspace.workspace = true
-git_ui_core.workspace = true
-zed_actions.workspace = true
-ztracing.workspace = true
+agent_settings = { path = "../agent_settings" }
+anyhow = { version = "1.0.86" }
+askpass = { path = "../askpass" }
+async-channel = { version = "2.5", default-features = false }
+buffer_diff = { path = "../buffer_diff" }
+client = { path = "../client" }
+collections = { path = "../collections", version = "0.1.0" }
+component = { path = "../component" }
+db = { path = "../db" }
+editor = { path = "../editor" }
+file_icons = { path = "../file_icons" }
+futures-lite = { version = "2" }
+futures = { version = "0.3.34" }
+fuzzy = { path = "../fuzzy" }
+fuzzy_nucleo = { path = "../fuzzy_nucleo" }
+git = { path = "../git" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+itertools = { version = "0.14.0" }
+language = { path = "../language" }
+language_model = { path = "../language_model" }
+language_model_selector = { path = "../language_model_selector" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+markdown = { path = "../markdown" }
+menu = { path = "../menu" }
+multi_buffer = { path = "../multi_buffer" }
+notifications = { path = "../notifications" }
+picker = { path = "../picker" }
+project = { path = "../project" }
+prompt_store = { path = "../prompt_store" }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+release_channel = { path = "../release_channel" }
+remote_connection = { path = "../remote_connection" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+strum = { version = "0.28", features = ["derive"] }
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+task = { path = "../task" }
+telemetry = { path = "../telemetry" }
+terminal = { path = "../terminal" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+time = { version = "0.3", features = ["macros", "parsing", "serde", "serde-well-known", "formatting", "local-offset"] }
+time_format = { path = "../time_format" }
+tracing = { version = "0.1.40" }
+ui = { path = "../ui" }
+ui_input = { path = "../ui_input" }
+unicode-width = { version = "0.2" }
+url = { version = "2.2" }
+util = { path = "../util" }
+watch = { path = "../watch" }
+workspace = { path = "../workspace" }
+git_ui_core = { path = "../git_ui_core" }
+zed_actions = { path = "../zed_actions" }
+ztracing = { path = "../ztracing" }
 
 [dev-dependencies]
-ctor.workspace = true
-db = { workspace = true, features = ["test-support"] }
-editor = { workspace = true, features = ["test-support"] }
-fs = { workspace = true, features = ["test-support"] }
-git = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-indoc.workspace = true
-language = { workspace = true, features = ["test-support"] }
-pretty_assertions.workspace = true
-project = { workspace = true, features = ["test-support"] }
-rand.workspace = true
-remote_connection = { workspace = true, features = ["test-support"] }
-search.workspace = true
-settings = { workspace = true, features = ["test-support"] }
-task.workspace = true
-tree-sitter-md.workspace = true
-unindent.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
-zlog.workspace = true
+ctor = { version = "1.0.12" }
+db = { path = "../db", features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }
+fs = { path = "../fs", features = ["test-support"] }
+git = { path = "../git", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+indoc = { version = "2" }
+language = { path = "../language", features = ["test-support"] }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+project = { path = "../project", features = ["test-support"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+remote_connection = { path = "../remote_connection", features = ["test-support"] }
+search = { path = "../search" }
+settings = { path = "../settings", features = ["test-support"] }
+task = { path = "../task" }
+tree-sitter-md = { git = "https://github.com/zed-industries/tree-sitter-markdown", rev = "b596e737286780d7bfa9fcddceaeeb754574b352" }
+unindent = { version = "0.2.0" }
+workspace = { path = "../workspace", features = ["test-support"] }
+zlog = { path = "../zlog" }
 
 [package.metadata.cargo-shear]
 ignored = ["component", "remote_connection", "tracing"]

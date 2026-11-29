@@ -136,7 +136,7 @@ impl fmt::Display for WorktreeId {
 util::fs_embed! {
     pub struct SettingsAssets,
     crate_relative = "../../assets",
-    root_relative = "assets",
+    root_relative = "crates/desktop/assets",
     include = ["settings/*", "keymaps/*"],
     exclude = ["*.DS_Store"],
 }

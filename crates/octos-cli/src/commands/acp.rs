@@ -54,19 +54,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clap::Args;
 use eyre::{Result, WrapErr};
 
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     AgentCapabilities, ContentBlock, InitializeRequest, InitializeResponse, PromptCapabilities,
     SessionId,
 };
 #[cfg(feature = "api")]
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::schema::{
     CancelNotification, ContentChunk, LoadSessionRequest, LoadSessionResponse, NewSessionRequest,
     NewSessionResponse, PromptRequest, PromptResponse, SessionNotification, SessionUpdate,
     StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
 #[cfg(feature = "api")]
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{
-    Agent as AcpAgentRole, Client, ConnectionTo, Error as AcpError, Stdio, on_receive_notification,
+    Agent as AcpAgentRole, Client, Error as AcpError, Stdio, on_receive_notification,
     on_receive_request,
 };
 
@@ -554,7 +555,7 @@ impl AcpCommand {
 /// NOT whatever the client requested. This handler implements v1 only, so we
 /// echo the client's version only when it is a version we support (V1);
 /// otherwise (a newer/unknown version) we reply with the latest version we do
-/// support (`ProtocolVersion::LATEST`, currently V1) rather than falsely
+/// support (`ProtocolVersion::V1`, currently V1) rather than falsely
 /// advertising support for the requested one.
 fn build_initialize_response(req: &InitializeRequest) -> InitializeResponse {
     use agent_client_protocol::schema::ProtocolVersion;
@@ -575,7 +576,7 @@ fn build_initialize_response(req: &InitializeRequest) -> InitializeResponse {
     let negotiated = if req.protocol_version == ProtocolVersion::V1 {
         req.protocol_version
     } else {
-        ProtocolVersion::LATEST
+        ProtocolVersion::V1
     };
     InitializeResponse::new(negotiated).agent_capabilities(caps)
 }
@@ -602,7 +603,7 @@ fn extract_prompt_text(blocks: &[ContentBlock]) -> String {
         match block {
             ContentBlock::Text(t) => parts.push(t.text.clone()),
             ContentBlock::Resource(r) => {
-                if let agent_client_protocol::schema::v1::EmbeddedResourceResource::TextResourceContents(tr) =
+                if let agent_client_protocol::v1::schema::EmbeddedResourceResource::TextResourceContents(tr) =
                     &r.resource
                 {
                     parts.push(tr.text.clone());
@@ -631,8 +632,8 @@ fn extract_prompt_text(blocks: &[ContentBlock]) -> String {
 
 /// Best-effort mapping from an octos tool name to an ACP [`ToolKind`] so clients
 /// can render an appropriate icon. Unknown tools fall back to `Other`.
-fn tool_kind_for(name: &str) -> agent_client_protocol::schema::v1::ToolKind {
-    use agent_client_protocol::schema::v1::ToolKind;
+fn tool_kind_for(name: &str) -> agent_client_protocol::v1::schema::ToolKind {
+    use agent_client_protocol::v1::schema::ToolKind;
     match name {
         "read_file" | "list_dir" => ToolKind::Read,
         "write_file" | "edit_file" => ToolKind::Edit,

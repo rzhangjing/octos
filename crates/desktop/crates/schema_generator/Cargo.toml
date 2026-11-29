@@ -13,11 +13,11 @@ name = "schema-generator"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
-clap.workspace = true
-env_logger.workspace = true
-schemars.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
+anyhow = { version = "1.0.86" }
+clap = { version = "4.4", features = ["derive", "wrap_help"] }
+env_logger = { version = "0.11" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }

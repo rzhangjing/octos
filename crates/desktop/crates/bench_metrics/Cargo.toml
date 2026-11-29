@@ -16,11 +16,11 @@ doctest = false
 test-support = []
 
 [dependencies]
-anyhow.workspace = true
-criterion.workspace = true
+anyhow = { version = "1.0.86" }
+criterion = { version = "0.8.2", features = ["html_reports"] }
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
+libc = { version = "0.2" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-perf-event.workspace = true
+perf-event = { package = "perf-event2", version = "0.7.4" }

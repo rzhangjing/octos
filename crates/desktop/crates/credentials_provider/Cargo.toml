@@ -17,7 +17,7 @@ doctest = false
 test-support = ["dep:futures", "dep:parking_lot"]
 
 [dependencies]
-anyhow.workspace = true
-futures = { workspace = true, optional = true }
-gpui.workspace = true
-parking_lot = { workspace = true, optional = true }
+anyhow = { version = "1.0.86" }
+futures = { version = "0.3.34", optional = true }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+parking_lot = { version = "0.12.1", optional = true }

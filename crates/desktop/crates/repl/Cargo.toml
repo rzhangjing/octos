@@ -16,65 +16,65 @@ path = "src/repl.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-async-dispatcher.workspace = true
-async-task.workspace = true
-async-tungstenite = { workspace = true, features = ["tokio", "tokio-rustls-manual-roots", "tokio-runtime"] }
-base64.workspace = true
-client.workspace = true
-collections.workspace = true
-command_palette_hooks.workspace = true
-editor.workspace = true
-feature_flags.workspace = true
-file_icons.workspace = true
-futures.workspace = true
-gpui.workspace = true
-html_to_markdown.workspace = true
-http_client.workspace = true
-image.workspace = true
-jupyter-websocket-client.workspace = true
-jupyter-protocol.workspace = true
-language.workspace = true
-log.workspace = true
-markdown.workspace = true
-menu.workspace = true
-multi_buffer.workspace = true
-nbformat.workspace = true
-project.workspace = true
-remote.workspace = true
-jupyter-zmq-client.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-shlex.workspace = true
-smol.workspace = true
-telemetry.workspace = true
-terminal.workspace = true
-terminal_view.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-util.workspace = true
-uuid.workspace = true
-workspace.workspace = true
-picker.workspace = true
-zed_actions.workspace = true
+anyhow = { version = "1.0.86" }
+async-dispatcher = { version = "0.1" }
+async-task = { version = "4.7" }
+async-tungstenite = { version = "0.33", features = ["tokio", "tokio-runtime", "tokio-rustls-manual-roots"] }
+base64 = { version = "0.22" }
+client = { path = "../client" }
+collections = { path = "../collections", version = "0.1.0" }
+command_palette_hooks = { path = "../command_palette_hooks" }
+editor = { path = "../editor" }
+feature_flags = { path = "../feature_flags" }
+file_icons = { path = "../file_icons" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+html_to_markdown = { path = "../html_to_markdown" }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
+jupyter-websocket-client = { version = "3.0.0" }
+jupyter-protocol = { version = "2.0.3" }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+markdown = { path = "../markdown" }
+menu = { path = "../menu" }
+multi_buffer = { path = "../multi_buffer" }
+nbformat = { version = "3.0.0" }
+project = { path = "../project" }
+remote = { path = "../remote" }
+jupyter-zmq-client = { version = "3.0.0", default-features = false, features = ["async-dispatcher-runtime", "aws-lc-rs"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+shlex = { version = "2.0" }
+smol = { version = "2.0" }
+telemetry = { path = "../telemetry" }
+terminal = { path = "../terminal" }
+terminal_view = { path = "../terminal_view" }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+uuid = { version = "1.1", features = ["serde"] }
+workspace = { path = "../workspace" }
+picker = { path = "../picker" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-async-trait.workspace = true
-editor = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-http_client = { workspace = true, features = ["test-support"] }
-indoc.workspace = true
-language = { workspace = true, features = ["test-support"] }
-languages = { workspace = true, features = ["test-support"] }
-project = { workspace = true, features = ["test-support"] }
-settings = { workspace = true, features = ["test-support"] }
-task.workspace = true
-terminal_view = { workspace = true, features = ["test-support"] }
-theme = { workspace = true, features = ["test-support"] }
-tree-sitter-md.workspace = true
-tree-sitter-typescript.workspace = true
-tree-sitter-python.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
-util = { workspace = true, features = ["test-support"] }
+async-trait = { version = "0.1" }
+editor = { path = "../editor", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+indoc = { version = "2" }
+language = { path = "../language", features = ["test-support"] }
+languages = { path = "../languages", features = ["test-support"] }
+project = { path = "../project", features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+task = { path = "../task" }
+terminal_view = { path = "../terminal_view", features = ["test-support"] }
+theme = { path = "../theme", features = ["test-support"] }
+tree-sitter-md = { git = "https://github.com/zed-industries/tree-sitter-markdown", rev = "b596e737286780d7bfa9fcddceaeeb754574b352" }
+tree-sitter-typescript = { git = "https://github.com/zed-industries/tree-sitter-typescript", rev = "e2c53597d6a5d9cf7bbe8dccde576fe1e46c5899" }
+tree-sitter-python = { version = "0.25" }
+workspace = { path = "../workspace", features = ["test-support"] }
+util = { path = "../util", features = ["test-support"] }

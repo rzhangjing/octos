@@ -17,7 +17,7 @@ doctest = false
 default = []
 
 [dependencies]
-gpui.workspace = true
-collections.workspace = true
-settings.workspace = true
-zlog.workspace = true
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+collections = { path = "../collections", version = "0.1.0" }
+settings = { path = "../settings" }
+zlog = { path = "../zlog" }

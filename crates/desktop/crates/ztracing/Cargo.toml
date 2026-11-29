@@ -24,19 +24,19 @@ web = [
 ]
 
 [dependencies]
-zlog = { workspace = true, optional = true }
-tracing.workspace = true
+zlog = { path = "../zlog", optional = true }
+tracing = { version = "0.1.40" }
 
-tracing-subscriber = { workspace = true, optional = true }
+tracing-subscriber = { version = "0.3", optional = true }
 
-ztracing_macro.workspace = true
+ztracing_macro = { path = "../ztracing_macro" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tracing-tracy = { version = "0.11", optional = true, features = ["ondemand"] }
 tracy-client = { version = "0.18", optional = true, features = ["ondemand"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-async-channel = { workspace = true, features = ["std"], optional = true }
-js-sys = { workspace = true, optional = true }
-wasm-bindgen = { workspace = true, optional = true }
-web-sys = { workspace = true, features = ["console", "Performance"], optional = true }
+async-channel = { version = "2.5", default-features = false, optional = true, features = ["std"] }
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2.120", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["Performance", "console"] }

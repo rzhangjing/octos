@@ -83,7 +83,7 @@ async fn open(
 }
 
 fn internal(error: impl std::fmt::Display) -> AcpError {
-    agent_client_protocol::util::internal_error(error.to_string())
+    AcpError::new(agent_client_protocol::ErrorCode::INTERNAL_ERROR, error.to_string())
 }
 
 struct BusyTurn(Arc<ProtocolSession>);
@@ -285,7 +285,7 @@ impl OupFrontend for Frontend {
         match event {
             UiNotification::EnvelopeV2(event) => self.payload(event.envelope.payload)?,
             UiNotification::ApprovalRequested(event) => {
-                use agent_client_protocol::schema::v1::{
+                use agent_client_protocol::v1::schema::{
                     PermissionOption, PermissionOptionKind, RequestPermissionOutcome,
                     RequestPermissionRequest,
                 };
@@ -359,6 +359,8 @@ async fn serve_with_sessions(
     // this connection's OUP sessions, without imposing a turn deadline.
     let (wire, drive_transport) =
         agent_client_protocol::ConnectTo::<AcpAgentRole>::into_channel_and_future(transport);
+    // ACP 5.4: 自定义传输拥有自己的 I/O，driver 为 Option。
+    let drive_transport = drive_transport.expect("transport owns its I/O");
     let (agent_transport, bridge) = agent_client_protocol::Channel::duplex();
     let input_stop = stop.clone();
     let incoming = async move {
@@ -381,7 +383,7 @@ async fn serve_with_sessions(
         Ok::<_, AcpError>(())
     };
     let agent = AcpAgentRole
-        .builder()
+        .v1()
         .name("octos-acp-oup")
         .on_receive_request(
             async move |req: InitializeRequest, responder, _cx: ConnectionTo<Client>| {
@@ -390,10 +392,10 @@ async fn serve_with_sessions(
             on_receive_request!(),
         )
         .on_receive_request(
-            async move |_req: agent_client_protocol::schema::v1::AuthenticateRequest,
+            async move |_req: agent_client_protocol::v1::schema::AuthenticateRequest,
                         responder,
                         _cx: ConnectionTo<Client>| {
-                responder.respond(agent_client_protocol::schema::v1::AuthenticateResponse::new())
+                responder.respond(agent_client_protocol::v1::schema::AuthenticateResponse::new())
             },
             on_receive_request!(),
         )
@@ -440,7 +442,7 @@ async fn serve_with_sessions(
         )
         .on_receive_request(
             async move |req: PromptRequest,
-                        responder: agent_client_protocol::Responder<PromptResponse>,
+                        responder: agent_client_protocol::Responder<PromptResponse, agent_client_protocol::V1>,
                         cx: ConnectionTo<Client>| {
                 let session = prompt_sessions
                     .lock()

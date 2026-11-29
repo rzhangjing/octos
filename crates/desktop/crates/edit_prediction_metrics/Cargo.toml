@@ -20,12 +20,12 @@ path = "src/main.rs"
 tree-sitter = ["dep:tree-sitter"]
 
 [dependencies]
-imara-diff.workspace = true
-serde.workspace = true
+imara-diff = { version = "0.2", default-features = false }
+serde = { version = "1.0", features = ["rc"] }
 serde_json = "1.0"
-similar.workspace = true
-tree-sitter = { workspace = true, optional = true }
-zeta_prompt.workspace = true
+similar = { version = "2.7" }
+tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "cf5d3a63f9fa069fc32b9a73dc28830e427d5ee0", optional = true }
+zeta_prompt = { path = "../zeta_prompt" }
 
 [dev-dependencies]
-indoc.workspace = true
+indoc = { version = "2" }

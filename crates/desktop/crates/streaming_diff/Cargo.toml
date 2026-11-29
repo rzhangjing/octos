@@ -13,13 +13,13 @@ path = "src/streaming_diff.rs"
 doctest = false
 
 [dependencies]
-ordered-float.workspace = true
-rope.workspace = true
+ordered-float = { version = "5" }
+rope = { path = "../rope" }
 
 [dev-dependencies]
-criterion.workspace = true
-rand.workspace = true
-util = { workspace = true, features = ["test-support"] }
+criterion = { version = "0.8.2", features = ["html_reports"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+util = { path = "../util", features = ["test-support"] }
 
 [[bench]]
 name = "streaming_diff"

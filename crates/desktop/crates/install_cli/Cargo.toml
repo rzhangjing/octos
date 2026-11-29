@@ -14,13 +14,13 @@ test = false
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-client.workspace = true
-gpui.workspace = true
-log.workspace = true
-release_channel.workspace = true
-smol.workspace = true
-util.workspace = true
+anyhow = { version = "1.0.86" }
+client = { path = "../client" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+log = { version = "0.4", default-features = false, features = ["std"] }
+release_channel = { path = "../release_channel" }
+smol = { version = "2.0" }
+util = { path = "../util" }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-workspace.workspace = true
+workspace = { path = "../workspace" }

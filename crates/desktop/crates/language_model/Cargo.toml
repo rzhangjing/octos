@@ -16,22 +16,22 @@ doctest = false
 test-support = []
 
 [dependencies]
-anyhow.workspace = true
-async-channel.workspace = true
-base64.workspace = true
-collections.workspace = true
-credentials_provider.workspace = true
-env_var.workspace = true
-futures.workspace = true
-gpui.workspace = true
-gpui_util.workspace = true
-icons.workspace = true
-image.workspace = true
-language_model_core.workspace = true
-log.workspace = true
-parking_lot.workspace = true
-thiserror.workspace = true
+anyhow = { version = "1.0.86" }
+async-channel = { version = "2.5", default-features = false }
+base64 = { version = "0.22" }
+collections = { path = "../collections", version = "0.1.0" }
+credentials_provider = { path = "../credentials_provider" }
+env_var = { path = "../env_var" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }
+icons = { path = "../icons" }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
+language_model_core = { path = "../language_model_core" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+parking_lot = { version = "0.12.1" }
+thiserror = { version = "2.0.12" }
 
 [dev-dependencies]
-credentials_provider = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
+credentials_provider = { path = "../credentials_provider", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }

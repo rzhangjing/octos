@@ -9,8 +9,8 @@ license = "GPL-3.0-or-later"
 workspace = true
 
 [dependencies]
-gpui.workspace = true
-ui.workspace = true
-sysinfo.workspace = true
-platform_title_bar.workspace = true
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+ui = { path = "../ui" }
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+platform_title_bar = { path = "../platform_title_bar" }
 octos_bridge = { path = "../octos_bridge" }

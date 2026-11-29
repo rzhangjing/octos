@@ -14,7 +14,7 @@ doctest = false
 test = false
 
 [dependencies]
-log = { workspace = true, features = ["serde"] }
-rustls.workspace = true
-rustls-platform-verifier.workspace = true
-webpki-roots.workspace = true
+log = { version = "0.4", default-features = false, features = ["serde", "std"] }
+rustls = { version = "0.23.26" }
+rustls-platform-verifier = { version = "0.7" }
+webpki-roots = { version = "1.0.10" }

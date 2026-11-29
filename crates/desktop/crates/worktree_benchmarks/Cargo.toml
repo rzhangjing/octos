@@ -9,10 +9,10 @@ name = "worktree-benchmarks"
 path = "src/main.rs"
 
 [dependencies]
-fs.workspace = true
-gpui_platform.workspace = true
-settings.workspace = true
-worktree.workspace = true
+fs = { path = "../fs" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+settings = { path = "../settings" }
+worktree = { path = "../worktree" }
 
 [lints]
 workspace = true

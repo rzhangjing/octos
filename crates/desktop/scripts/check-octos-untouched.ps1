@@ -1,47 +1,66 @@
-﻿# check-octos-untouched.ps1 - assert the ewfuse port did not touch octos' own code
+﻿# 合并 workspace 之后的仓库不变量检查
 #
-# "add, don't modify": everything outside crates/desktop/ must stay untouched.
-# crates/desktop/ itself is the port workspace (it may be tracked or untracked,
-# modified or new) and is excluded on purpose.
+# 背景：原先的 "check-octos-untouched" 用于确认「octos 源码零改动、只有 crates/desktop 不同」。
+# 合并为单一 workspace 后这个前提不再成立（octos-cli 的 ACP 已升级到 5.4、根清单已合并）。
+# 本脚本改为校验合并后的结构不变量；上游漂移校验仍由 vendor-zed.ps1 负责。
 #
-# exit 0 = compliant; 1 = violations (printed)
+# 用法：powershell -ExecutionPolicy Bypass -File crates/desktop/scripts/check-octos-untouched.ps1
 
-$ErrorActionPreference = 'Stop'
-$git = 'C:\Program Files\Git\cmd\git.exe'
-if (-not (Test-Path $git)) { $git = 'git' }
+$ErrorActionPreference = "Stop"
+$repo = "E:/Rust/octos"
+$script:fail = 0
 
-$repo = (& $git -C $PSScriptRoot rev-parse --show-toplevel)
-Write-Host "repo = $repo"
-
-$status = & $git -C $repo status --porcelain
-if ($LASTEXITCODE -ne 0) { Write-Host 'git status failed'; exit 1 }
-
-$violations = @()
-foreach ($line in $status) {
-    if ([string]::IsNullOrWhiteSpace($line)) { continue }
-    # anything inside crates/desktop/ is the port workspace -> ignore
-    if ($line -match '^(..|\?\?)\s+crates/desktop(/|$)') { continue }
-    # 集成改造的白名单：入口 crate 新增目录 + octos 根 Cargo.toml 的 exclude 一行
-    if ($line -match '^\?\?\s+crates/ewfuse(/|$)') { continue }
-    if ($line -match '^ M\s+Cargo.toml$') { continue }
-    # 集成改造：octos 新增的 ACP 库 crate + 随之变化的 Cargo.lock
-    if ($line -match '^\?\?\s+crates/octos-acp-ipc(/|$)') { continue }
-    if ($line -match '^ M\s+Cargo\.lock$') { continue }
-    $violations += $line
+function Fail($message) {
+    Write-Host "FAIL: $message" -ForegroundColor Red
+    $script:fail = 1
 }
 
-if ($violations.Count -gt 0) {
-    Write-Host "VIOLATION: changes outside crates/desktop: $($violations.Count)" -ForegroundColor Red
-    $violations | Select-Object -First 40 | ForEach-Object { Write-Host "  $_" }
+# 1) 根 manifest 不再 exclude 任何成员
+$rootManifest = Get-Content (Join-Path $repo "Cargo.toml") -Raw
+if ($rootManifest -match '(?m)^exclude\s*=') {
+    Fail "根 Cargo.toml 仍包含 exclude（合并后不应存在）"
+}
+
+# 2) 只有一个 workspace root（子目录不再有 [workspace]）
+$nested = Get-ChildItem (Join-Path $repo "crates") -Recurse -Filter Cargo.toml -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -notmatch '\\target\\' -and $_.FullName -notmatch '\\tooling\\lints\\' } |
+    Select-String -Pattern '^\[workspace\]' -List
+if ($nested) {
+    Fail ("仍存在嵌套 workspace: " + (($nested | ForEach-Object { $_.Path }) -join ", "))
+}
+
+# 3) 没有遗留的子 workspace 锁文件
+foreach ($lock in @("crates/desktop/Cargo.lock", "crates/ewfuse/Cargo.lock")) {
+    if (Test-Path (Join-Path $repo $lock)) {
+        Fail "存在遗留锁文件 $lock（应只保留根 Cargo.lock）"
+    }
+}
+
+# 4) 成员数校验
+Push-Location $repo
+try {
+    $json = & cargo metadata --no-deps --format-version 1 --offline 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Fail "cargo metadata 失败"
+    } else {
+        $meta = $json | ConvertFrom-Json
+        $members = $meta.workspace_members.Count
+        if ($members -ne 265) {
+            Fail "workspace 成员数 = $members（期望 265：octos 41 + desktop 219 + tooling 4 + ewfuse 1）"
+        } else {
+            Write-Host "OK: 单一 workspace，265 个成员"
+        }
+    }
+} finally {
+    Pop-Location
+}
+
+# 5) 不再有 ewfuse 的 target 覆盖
+if (Test-Path (Join-Path $repo "crates/ewfuse/.cargo/config.toml")) {
+    Fail "存在遗留 target 覆盖 crates/ewfuse/.cargo/config.toml"
+}
+
+if ($script:fail -ne 0) {
     exit 1
 }
-
-$diff = & $git -C $repo diff --stat -- . ':(exclude)crates/desktop' ':(exclude)crates/ewfuse' ':(exclude)crates/octos-acp-ipc' ':(exclude)Cargo.toml' ':(exclude)Cargo.lock'
-if ($diff) {
-    Write-Host 'VIOLATION: tracked files outside crates/desktop were modified' -ForegroundColor Red
-    $diff | Select-Object -First 40 | ForEach-Object { Write-Host "  $_" }
-    exit 1
-}
-
-Write-Host 'OK: octos untouched (only crates/desktop/ differs)'
-exit 0
+Write-Host "OK: merged workspace invariants hold"

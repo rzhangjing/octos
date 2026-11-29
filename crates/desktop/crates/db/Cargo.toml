@@ -16,19 +16,19 @@ doctest = false
 test-support = []
 
 [dependencies]
-anyhow.workspace = true
-gpui.workspace = true
-indoc.workspace = true
-inventory.workspace = true
-log.workspace = true
-paths.workspace = true
-release_channel.workspace = true
-sqlez.workspace = true
-sqlez_macros.workspace = true
-util.workspace = true
-uuid = { workspace = true, features = ["v5", "v7"] }
-zed_env_vars.workspace = true
+anyhow = { version = "1.0.86" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+indoc = { version = "2" }
+inventory = { version = "0.3.19" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+paths = { path = "../paths" }
+release_channel = { path = "../release_channel" }
+sqlez = { path = "../sqlez" }
+sqlez_macros = { path = "../sqlez_macros" }
+util = { path = "../util" }
+uuid = { version = "1.1", features = ["serde", "v5", "v7"] }
+zed_env_vars = { path = "../zed_env_vars" }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+tempfile = { version = "3.20.0" }

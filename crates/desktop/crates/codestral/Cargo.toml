@@ -14,18 +14,18 @@ test = false
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-edit_prediction_types.workspace = true
-edit_prediction.workspace = true
-futures.workspace = true
-gpui.workspace = true
-http_client.workspace = true
-icons.workspace = true
-language.workspace = true
-language_model.workspace = true
-log.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-text.workspace = true
-zed_credentials_provider.workspace = true
-zeta_prompt.workspace = true
+anyhow = { version = "1.0.86" }
+edit_prediction_types = { path = "../edit_prediction_types" }
+edit_prediction = { path = "../edit_prediction" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+icons = { path = "../icons" }
+language = { path = "../language" }
+language_model = { path = "../language_model" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+text = { path = "../text" }
+zed_credentials_provider = { path = "../zed_credentials_provider" }
+zeta_prompt = { path = "../zeta_prompt" }

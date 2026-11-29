@@ -12,14 +12,14 @@ workspace = true
 path = "src/octos_bridge.rs"
 
 [dependencies]
-agent-client-protocol.workspace = true
+agent-client-protocol = { version = "=5.4.0", features = ["schemars", "unstable", "unstable_protocol_v2"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "io-util", "macros"] }
 tokio-util = { version = "0.7", features = ["compat"] }
-log.workspace = true
-anyhow.workspace = true
+log = { version = "0.4", default-features = false, features = ["std"] }
+anyhow = { version = "1.0.86" }
 eyre = "0.6"
-async-trait.workspace = true
-serde_json.workspace = true
+async-trait = { version = "0.1" }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
 octos-core = { path = "../../../octos-core" }
 octos-agent = { path = "../../../octos-agent", default-features = false }
 octos-llm = { path = "../../../octos-llm", default-features = false }

@@ -1,30 +1,28 @@
-//! 进程内 ACP 传输助手（S2 验证 + P2 桥接基础）。
+//! 进程内 ACP 传输助手（S2 验证用；合并 workspace 后统一到 ACP 5.4）。
 //!
-//! 目标：让 octos 的 ACP 服务端脱离 `Stdio`，跑在宿主进程的内存通道/字节流上，
-//! 从而把 octos 以库形式嵌进 ewfuse，而不需要子进程。
+//! * `serve_echo`：最小 ACP agent（initialize / session-new / prompt → 回 "pong"），接受任意
+//!   `ConnectTo<Agent>` 传输；
+//! * `serve_echo_bytes`：字节流版本（跨进程/跨 crate 版本时唯一共享的是字节流）；
+//! * `roundtrip_echo`：客户端侧往返（测试与宿主可复用）。
 //!
-//! 当前内容：
-//! * `serve_echo`：最小 ACP agent（initialize / session-new / prompt → 回 "pong"），
-//!   接受任意 `ConnectTo<Agent>` 传输；P2 之后这里会换成真正的 octos `AgentFactory`。
-//! * `serve_echo_bytes`：字节流版本（跨 crate 版本时用，例如 zed 侧 5.x 客户端 ↔ 本 crate 1.2 服务端）。
-//! * `roundtrip_echo`：客户端侧往返封装（测试与宿主都可复用）。
+//! 说明：本 crate 最初用于验证 octos 侧 ACP 1.2 传输；合并 workspace 后 zed 侧为 ACP 5.4，
+//! 二者 schema 精确 pin 冲突，因此这里统一升级到 5.4（仅作为传输层验证，不参与产品路径）。
 
-use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
     AgentCapabilities, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
     NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionId,
     SessionNotification, SessionUpdate, StopReason, TextContent,
 };
-use agent_client_protocol::{
-    Agent, Client, ConnectionTo, Error, on_receive_notification, on_receive_request,
-};
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::{Agent, Client, Error};
 
 /// 启动最小 echo agent（服务端），消费给定传输端点，直到对端关闭。
 pub async fn serve_echo(
     transport: impl agent_client_protocol::ConnectTo<Agent> + 'static,
 ) -> Result<(), Error> {
     Agent
-        .builder()
+        .v1()
         .name("octos-echo")
         .on_receive_request(
             async move |request: InitializeRequest, responder, _cx| {
@@ -33,13 +31,13 @@ pub async fn serve_echo(
                         .agent_capabilities(AgentCapabilities::new()),
                 )
             },
-            on_receive_request!(),
+            agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |_request: NewSessionRequest, responder, _cx| {
                 responder.respond(NewSessionResponse::new(SessionId::new("echo-session")))
             },
-            on_receive_request!(),
+            agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
             async move |request: PromptRequest, responder, cx: ConnectionTo<Client>| {
@@ -47,18 +45,16 @@ pub async fn serve_echo(
                     ContentBlock::Text(TextContent::new("pong")),
                 ));
                 cx.send_notification(SessionNotification::new(request.session_id.clone(), update))?;
-                responder.respond(PromptResponse::new(StopReason::EndTurn))
+                responder.respond(PromptResponse::new(StopReason::EndTurn))?;
+                Ok(())
             },
-            on_receive_request!(),
+            agent_client_protocol::on_receive_request!(),
         )
         .connect_to(transport)
         .await
 }
 
-/// 以字节流（任意 tokio AsyncRead/AsyncWrite 对）启动 echo agent。
-///
-/// 用途：跨 crate 版本的 ACP 互通——宿主用自己的 `agent_client_protocol`（例如 zed 的 5.x）
-/// 连本 crate 的 1.2 服务端，唯一共享的是字节流。
+/// 以字节流（tokio AsyncRead/AsyncWrite 对）启动 echo agent。
 pub async fn serve_echo_bytes<W, R>(outgoing: W, incoming: R) -> Result<(), Error>
 where
     W: tokio::io::AsyncWrite + Send + 'static,
@@ -80,7 +76,7 @@ pub async fn roundtrip_echo(
     let sink = received.clone();
 
     Client
-        .builder()
+        .v1()
         .name("octos-ipc-test-client")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
@@ -91,7 +87,7 @@ pub async fn roundtrip_echo(
                 }
                 Ok(())
             },
-            on_receive_notification!(),
+            agent_client_protocol::on_receive_notification!(),
         )
         .connect_with(transport, |connection: ConnectionTo<Agent>| async move {
             let _initialize = connection
@@ -122,11 +118,10 @@ mod tests {
     use super::*;
     use agent_client_protocol::Channel;
 
-    /// S2 核心断言：两端都在本进程内，经 `Channel::duplex()` 完成一次完整往返。
+    /// 两端都在本进程内，经 `Channel::duplex()` 完成一次完整往返。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_roundtrip_over_in_process_channel() {
         let (client_end, agent_end) = Channel::duplex();
-
         let server = tokio::spawn(async move { serve_echo(agent_end).await });
         let text = tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -136,19 +131,18 @@ mod tests {
         .expect("roundtrip should finish within 10s")
         .expect("client roundtrip should succeed");
         assert_eq!(text, "pong", "agent message chunk should arrive");
-
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
     }
 
-    /// P2 前置：字节流传输（跨 crate 版本时唯一共享的东西）也能跑通。
+    /// 字节流传输（跨 crate 版本时唯一共享的东西）也能跑通。
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_roundtrip_over_byte_streams() {
+        use tokio_util::compat::{TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt as _};
         let (host_side, agent_side) = tokio::io::duplex(64 * 1024);
         let (agent_read, agent_write) = tokio::io::split(agent_side);
         let (host_read, host_write) = tokio::io::split(host_side);
 
         let server = tokio::spawn(async move { serve_echo_bytes(agent_write, agent_read).await });
-        use tokio_util::compat::{TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt as _};
         let text = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             roundtrip_echo(agent_client_protocol::ByteStreams::new(
@@ -160,7 +154,6 @@ mod tests {
         .expect("roundtrip should finish within 10s")
         .expect("client roundtrip should succeed");
         assert_eq!(text, "pong", "agent message chunk should arrive over bytes");
-
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
     }
 }

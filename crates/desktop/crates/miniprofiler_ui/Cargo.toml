@@ -14,13 +14,13 @@ test = false
 doctest = false
 
 [dependencies]
-command_palette_hooks.workspace = true
-gpui.workspace = true
-rpc.workspace = true
-settings.workspace = true
-theme_settings.workspace = true
-zed_actions.workspace = true
-workspace.workspace = true
-util.workspace = true
-serde_json.workspace = true
-smol.workspace = true
+command_palette_hooks = { path = "../command_palette_hooks" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+rpc = { path = "../rpc" }
+settings = { path = "../settings" }
+theme_settings = { path = "../theme_settings" }
+zed_actions = { path = "../zed_actions" }
+workspace = { path = "../workspace" }
+util = { path = "../util" }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+smol = { version = "2.0" }

@@ -16,10 +16,10 @@ doctest = false
 default = []
 
 [dependencies]
-collections.workspace = true
-chrono = { workspace = true, default-features = true }
-log = { workspace = true, features = ["kv_unstable_std"] }
-anyhow.workspace = true
+collections = { path = "../collections", version = "0.1.0" }
+chrono = { version = "0.4", default-features = true, features = ["std", "serde"] }
+log = { version = "0.4", default-features = false, features = ["kv_unstable_std", "std"] }
+anyhow = { version = "1.0.86" }
 
 [dev-dependencies]
-tempfile.workspace = true
+tempfile = { version = "3.20.0" }

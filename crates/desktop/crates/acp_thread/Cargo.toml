@@ -16,55 +16,55 @@ doctest = false
 test-support = ["gpui/test-support", "project/test-support", "dep:parking_lot"]
 
 [dependencies]
-action_log.workspace = true
-agent_settings.workspace = true
-agent-client-protocol.workspace = true
-async-channel.workspace = true
-base64.workspace = true
-anyhow.workspace = true
-buffer_diff.workspace = true
-chrono.workspace = true
-collections.workspace = true
-diffy.workspace = true
-feature_flags.workspace = true
-multi_buffer.workspace = true
-file_icons.workspace = true
-futures.workspace = true
-gpui.workspace = true
-http_proxy.workspace = true
-itertools.workspace = true
-language.workspace = true
-language_model.workspace = true
-libc.workspace = true
-log.workspace = true
-markdown.workspace = true
-mime.workspace = true
-parking_lot = { workspace = true, optional = true }
-image.workspace = true
-project.workspace = true
-sandbox.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-task.workspace = true
-telemetry.workspace = true
-terminal.workspace = true
-text.workspace = true
-ui.workspace = true
-url.workspace = true
-util.workspace = true
-uuid.workspace = true
-watch.workspace = true
-urlencoding.workspace = true
+action_log = { path = "../action_log" }
+agent_settings = { path = "../agent_settings" }
+agent-client-protocol = { version = "=5.4.0", features = ["schemars", "unstable", "unstable_protocol_v2"] }
+async-channel = { version = "2.5", default-features = false }
+base64 = { version = "0.22" }
+anyhow = { version = "1.0.86" }
+buffer_diff = { path = "../buffer_diff" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+collections = { path = "../collections", version = "0.1.0" }
+diffy = { version = "0.4.2" }
+feature_flags = { path = "../feature_flags" }
+multi_buffer = { path = "../multi_buffer" }
+file_icons = { path = "../file_icons" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+http_proxy = { path = "../http_proxy" }
+itertools = { version = "0.14.0" }
+language = { path = "../language" }
+language_model = { path = "../language_model" }
+libc = { version = "0.2" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+markdown = { path = "../markdown" }
+mime = { version = "0.3.17" }
+parking_lot = { version = "0.12.1", optional = true }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
+project = { path = "../project" }
+sandbox = { path = "../sandbox" }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+task = { path = "../task" }
+telemetry = { path = "../telemetry" }
+terminal = { path = "../terminal" }
+text = { path = "../text" }
+ui = { path = "../ui" }
+url = { version = "2.2" }
+util = { path = "../util" }
+uuid = { version = "1.1", features = ["serde"] }
+watch = { path = "../watch" }
+urlencoding = { version = "2.1.2" }
 
 [dev-dependencies]
-env_logger.workspace = true
-gpui = { workspace = true, "features" = ["test-support"] }
-indoc.workspace = true
-markdown = { workspace = true, features = ["test-support"] }
-parking_lot.workspace = true
-project = { workspace = true, "features" = ["test-support"] }
-rand.workspace = true
-tempfile.workspace = true
-util.workspace = true
-settings.workspace = true
+env_logger = { version = "0.11" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+indoc = { version = "2" }
+markdown = { path = "../markdown", features = ["test-support"] }
+parking_lot = { version = "0.12.1" }
+project = { path = "../project", features = ["test-support"] }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+tempfile = { version = "3.20.0" }
+util = { path = "../util" }
+settings = { path = "../settings" }

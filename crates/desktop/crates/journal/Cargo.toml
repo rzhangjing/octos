@@ -13,14 +13,14 @@ path = "src/journal.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-chrono.workspace = true
-editor.workspace = true
-gpui.workspace = true
-log.workspace = true
-settings.workspace = true
-shellexpand.workspace = true
-workspace.workspace = true
+anyhow = { version = "1.0.86" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+editor = { path = "../editor" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+log = { version = "0.4", default-features = false, features = ["std"] }
+settings = { path = "../settings" }
+shellexpand = { version = "3.1" }
+workspace = { path = "../workspace" }
 
 [dev-dependencies]
-editor = { workspace = true, features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }

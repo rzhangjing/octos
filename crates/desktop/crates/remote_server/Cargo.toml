@@ -23,94 +23,94 @@ debug-embed = ["dep:rust-embed", "util/debug-embed"]
 test-support = ["fs/test-support"]
 
 [dependencies]
-agent_skills.workspace = true
-anyhow.workspace = true
-async-channel.workspace = true
-askpass.workspace = true
-clap.workspace = true
-client.workspace = true
-collections.workspace = true
-crashes.workspace = true
-env_logger.workspace = true
-extension.workspace = true
-extension_host.workspace = true
-fs.workspace = true
-futures.workspace = true
-git.workspace = true
-git_hosting_providers.workspace = true
-gpui = { workspace = true, features = ["profiler"] }
-gpui_platform.workspace = true
-gpui_tokio.workspace = true
-http_client.workspace = true
-image.workspace = true
-json_schema_store.workspace = true
-language.workspace = true
-language_extension.workspace = true
-languages.workspace = true
-log.workspace = true
-lsp.workspace = true
-net.workspace = true
-node_runtime.workspace = true
-paths.workspace = true
-project.workspace = true
-proto.workspace = true
-release_channel.workspace = true
-remote.workspace = true
-reqwest_client.workspace = true
-rpc.workspace = true
-rust-embed = { workspace = true, optional = true, features = ["debug-embed"] }
-semver.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-shellexpand.workspace = true
-smol.workspace = true
-sysinfo.workspace = true
-task.workspace = true
-telemetry.workspace = true
-terminal.workspace = true
-util.workspace = true
-watch.workspace = true
-worktree.workspace = true
-thiserror.workspace = true
-rayon.workspace = true
-uuid = { workspace = true, features = ["v4"] }
+agent_skills = { path = "../agent_skills" }
+anyhow = { version = "1.0.86" }
+async-channel = { version = "2.5", default-features = false }
+askpass = { path = "../askpass" }
+clap = { version = "4.4", features = ["derive", "wrap_help"] }
+client = { path = "../client" }
+collections = { path = "../collections", version = "0.1.0" }
+crashes = { path = "../crashes" }
+env_logger = { version = "0.11" }
+extension = { path = "../extension" }
+extension_host = { path = "../extension_host" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+git = { path = "../git" }
+git_hosting_providers = { path = "../git_hosting_providers" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["profiler"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+gpui_tokio = { path = "../gpui_tokio" }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
+json_schema_store = { path = "../json_schema_store" }
+language = { path = "../language" }
+language_extension = { path = "../language_extension" }
+languages = { path = "../languages" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+lsp = { path = "../lsp" }
+net = { path = "../net" }
+node_runtime = { path = "../node_runtime" }
+paths = { path = "../paths" }
+project = { path = "../project" }
+proto = { path = "../proto" }
+release_channel = { path = "../release_channel" }
+remote = { path = "../remote" }
+reqwest_client = { path = "../reqwest_client" }
+rpc = { path = "../rpc" }
+rust-embed = { version = "8.11", features = ["compression", "debug-embed", "include-exclude"], optional = true }
+semver = { version = "1.0", features = ["serde"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+shellexpand = { version = "3.1" }
+smol = { version = "2.0" }
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+task = { path = "../task" }
+telemetry = { path = "../telemetry" }
+terminal = { path = "../terminal" }
+util = { path = "../util" }
+watch = { path = "../watch" }
+worktree = { path = "../worktree" }
+thiserror = { version = "2.0.12" }
+rayon = { version = "1.8" }
+uuid = { version = "1.1", features = ["serde", "v4"] }
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
+libc = { version = "0.2" }
 
 [target.'cfg(windows)'.dependencies]
-gpui = { workspace = true, features = ["windows-manifest"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["windows-manifest"] }
 
 [dev-dependencies]
-acp_thread.workspace = true
-action_log.workspace = true
-agent = { workspace = true, features = ["test-support"] }
-agent-client-protocol.workspace = true
-agent_servers.workspace = true
-client = { workspace = true, features = ["test-support"] }
-clock = { workspace = true, features = ["test-support"] }
-editor = { workspace = true, features = ["test-support"] }
-fs = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-http_client = { workspace = true, features = ["test-support"] }
-language = { workspace = true, features = ["test-support"] }
-language_model = { workspace = true, features = ["test-support"] }
-languages = { workspace = true, features = ["test-support"] }
-lsp = { workspace = true, features = ["test-support"] }
-node_runtime = { workspace = true, features = ["test-support"] }
-pretty_assertions.workspace = true
-project = { workspace = true, features = ["test-support"] }
-remote = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true
-tempfile.workspace = true
-theme = { workspace = true, features = ["test-support"] }
-theme_settings.workspace = true
-unindent.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
-zlog.workspace = true
+acp_thread = { path = "../acp_thread" }
+action_log = { path = "../action_log" }
+agent = { path = "../agent", features = ["test-support"] }
+agent-client-protocol = { version = "=5.4.0", features = ["schemars", "unstable", "unstable_protocol_v2"] }
+agent_servers = { path = "../agent_servers" }
+client = { path = "../client", features = ["test-support"] }
+clock = { path = "../clock", package = "zed_clock", features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }
+fs = { path = "../fs", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14", features = ["test-support"] }
+language = { path = "../language", features = ["test-support"] }
+language_model = { path = "../language_model", features = ["test-support"] }
+languages = { path = "../languages", features = ["test-support"] }
+lsp = { path = "../lsp", features = ["test-support"] }
+node_runtime = { path = "../node_runtime", features = ["test-support"] }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+project = { path = "../project", features = ["test-support"] }
+remote = { path = "../remote", features = ["test-support"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+tempfile = { version = "3.20.0" }
+theme = { path = "../theme", features = ["test-support"] }
+theme_settings = { path = "../theme_settings" }
+unindent = { version = "0.2.0" }
+workspace = { path = "../workspace", features = ["test-support"] }
+zlog = { path = "../zlog" }
 
 [build-dependencies]
-toml_edit.workspace = true
+toml_edit = { version = "0.22", default-features = false, features = ["parse"] }
 
 [package.metadata.cargo-shear]
 ignored = ["rust-embed"]

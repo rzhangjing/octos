@@ -13,10 +13,10 @@ test = false
 doctest = false
 
 [dependencies]
-gpui.workspace = true
-schemars.workspace = true
-serde.workspace = true
-util.workspace = true
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+util = { path = "../util" }
 
 [package.metadata.cargo-shear]
 ignored = ["util"]

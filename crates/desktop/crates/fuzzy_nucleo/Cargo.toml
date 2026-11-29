@@ -13,19 +13,19 @@ path = "src/fuzzy_nucleo.rs"
 doctest = false
 
 [dependencies]
-fuzzy.workspace = true
-nucleo.workspace = true
-parking_lot = { workspace = true, features = ["arc_lock", "send_guard"] }
-gpui.workspace = true
-gpui_util.workspace = true
-path.workspace = true
+fuzzy = { path = "../fuzzy" }
+nucleo = { package = "nucleo-matcher", version = "0.3" }
+parking_lot = { version = "0.12.1", features = ["arc_lock", "send_guard"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_util = { package = "gpui-pre-util", version = "=0.3.14" }
+path = { path = "../path" }
 
 [package.metadata.cargo-shear]
 ignored = ["parking_lot"]
 
 [dev-dependencies]
-criterion.workspace = true
-gpui = { workspace = true, features = ["test-support"] }
+criterion = { version = "0.8.2", features = ["html_reports"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
 
 [[bench]]
 name = "match_benchmark"

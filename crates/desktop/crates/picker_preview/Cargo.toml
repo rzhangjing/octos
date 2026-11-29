@@ -14,20 +14,20 @@ doctest = false
 
 [dependencies]
 
-editor.workspace = true
-gpui.workspace = true
-language.workspace = true
-multi_buffer.workspace = true
-picker.workspace = true
-project.workspace = true
-rope.workspace = true
-settings.workspace = true
-ui.workspace = true
-util.workspace = true
+editor = { path = "../editor" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+multi_buffer = { path = "../multi_buffer" }
+picker = { path = "../picker" }
+project = { path = "../project" }
+rope = { path = "../rope" }
+settings = { path = "../settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
-project = { workspace = true, features = ["test-support"] }
-theme = { workspace = true, features = ["test-support"] }
-theme_settings = { workspace = true, features = ["test-support"] }
-workspace = { workspace = true, features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+project = { path = "../project", features = ["test-support"] }
+theme = { path = "../theme", features = ["test-support"] }
+theme_settings = { path = "../theme_settings", features = ["test-support"] }
+workspace = { path = "../workspace", features = ["test-support"] }

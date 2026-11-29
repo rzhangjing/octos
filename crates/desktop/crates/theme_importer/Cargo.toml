@@ -13,18 +13,18 @@ name = "theme-importer"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
-clap.workspace = true
-collections.workspace = true
-gpui.workspace = true
-indexmap.workspace = true
-log.workspace = true
-palette.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-serde_json_lenient.workspace = true
-simplelog = { workspace = true, features = ["termcolor"] }
-strum.workspace = true
-theme.workspace = true
-theme_settings.workspace = true
+anyhow = { version = "1.0.86" }
+clap = { version = "4.4", features = ["derive", "wrap_help"] }
+collections = { path = "../collections", version = "0.1.0" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+indexmap = { version = "2.7.0", features = ["serde"] }
+log = { version = "0.4", default-features = false, features = ["std"] }
+palette = { version = "0.7.5", default-features = false, features = ["std"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+serde_json_lenient = { version = "0.2", features = ["preserve_order", "raw_value"] }
+simplelog = { version = "0.12", default-features = false, features = ["termcolor"] }
+strum = { version = "0.28", features = ["derive"] }
+theme = { path = "../theme" }
+theme_settings = { path = "../theme_settings" }
 vscode_theme = "0.2.0"

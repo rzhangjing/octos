@@ -13,7 +13,7 @@ path = "src/file_content.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-chardetng.workspace = true
-encoding_rs.workspace = true
-futures-lite.workspace = true
+anyhow = { version = "1.0.86" }
+chardetng = { version = "0.1" }
+encoding_rs = { version = "0.8" }
+futures-lite = { version = "2" }

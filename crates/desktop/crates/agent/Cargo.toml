@@ -18,105 +18,105 @@ e2e = []
 workspace = true
 
 [dependencies]
-acp_thread.workspace = true
-action_log.workspace = true
-async-channel.workspace = true
-agent-client-protocol.workspace = true
-agent_servers.workspace = true
-agent_settings.workspace = true
-agent_skills.workspace = true
-anyhow.workspace = true
-chrono.workspace = true
-client.workspace = true
-cloud_api_types.workspace = true
-cloud_llm_client.workspace = true
-collections.workspace = true
-const_format.workspace = true
-context_server.workspace = true
-db.workspace = true
-feature_flags.workspace = true
-fs.workspace = true
-futures.workspace = true
-git.workspace = true
-gpui.workspace = true
-handlebars = { workspace = true, features = ["rust-embed"] }
-heck.workspace = true
-html_to_markdown.workspace = true
-http_client.workspace = true
-http_proxy.workspace = true
-indoc.workspace = true
-itertools.workspace = true
-language.workspace = true
-language_model.workspace = true
-log.workspace = true
-parking_lot.workspace = true
-paths.workspace = true
-project.workspace = true
-prompt_store.workspace = true
-quick-xml.workspace = true
-rand.workspace = true
-regex.workspace = true
-sandbox.workspace = true
-schemars.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-settings.workspace = true
-shell_command_parser.workspace = true
-smallvec.workspace = true
-sqlez.workspace = true
-streaming_diff.workspace = true
-strsim.workspace = true
-task.workspace = true
-telemetry.workspace = true
-tempfile.workspace = true
-text.workspace = true
-thiserror.workspace = true
-ui.workspace = true
-url.workspace = true
-util.workspace = true
-uuid.workspace = true
-watch.workspace = true
-web_search.workspace = true
-zed_env_vars.workspace = true
-zstd.workspace = true
+acp_thread = { path = "../acp_thread" }
+action_log = { path = "../action_log" }
+async-channel = { version = "2.5", default-features = false }
+agent-client-protocol = { version = "=5.4.0", features = ["schemars", "unstable", "unstable_protocol_v2"] }
+agent_servers = { path = "../agent_servers" }
+agent_settings = { path = "../agent_settings" }
+agent_skills = { path = "../agent_skills" }
+anyhow = { version = "1.0.86" }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+client = { path = "../client" }
+cloud_api_types = { path = "../cloud_api_types" }
+cloud_llm_client = { path = "../cloud_llm_client" }
+collections = { path = "../collections", version = "0.1.0" }
+const_format = { version = "0.2" }
+context_server = { path = "../context_server" }
+db = { path = "../db" }
+feature_flags = { path = "../feature_flags" }
+fs = { path = "../fs" }
+futures = { version = "0.3.34" }
+git = { path = "../git" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+handlebars = { version = "4.3", features = ["rust-embed"] }
+heck = { version = "0.5" }
+html_to_markdown = { path = "../html_to_markdown" }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+http_proxy = { path = "../http_proxy" }
+indoc = { version = "2" }
+itertools = { version = "0.14.0" }
+language = { path = "../language" }
+language_model = { path = "../language_model" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+parking_lot = { version = "0.12.1" }
+paths = { path = "../paths" }
+project = { path = "../project" }
+prompt_store = { path = "../prompt_store" }
+quick-xml = { version = "0.41" }
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
+regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
+sandbox = { path = "../sandbox" }
+schemars = { version = "1.0", default-features = false, features = ["std", "indexmap2"] }
+serde = { version = "1.0", features = ["rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings" }
+shell_command_parser = { path = "../shell_command_parser" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+sqlez = { path = "../sqlez" }
+streaming_diff = { path = "../streaming_diff" }
+strsim = { version = "0.11" }
+task = { path = "../task" }
+telemetry = { path = "../telemetry" }
+tempfile = { version = "3.20.0" }
+text = { path = "../text" }
+thiserror = { version = "2.0.12" }
+ui = { path = "../ui" }
+url = { version = "2.2" }
+util = { path = "../util" }
+uuid = { version = "1.1", features = ["serde"] }
+watch = { path = "../watch" }
+web_search = { path = "../web_search" }
+zed_env_vars = { path = "../zed_env_vars" }
+zstd = { version = "0.13", default-features = false, features = ["legacy", "arrays"] }
 
 # Used only on Windows to resolve the running release channel/version so the WSL
 # sandbox helper can fetch a matching Linux `zed`.
 [target.'cfg(target_os = "windows")'.dependencies]
-release_channel.workspace = true
+release_channel = { path = "../release_channel" }
 
 [dev-dependencies]
-acp_thread = { workspace = true, features = ["test-support"] }
-async-io.workspace = true
-agent_servers = { workspace = true, "features" = ["test-support"] }
-client = { workspace = true, "features" = ["test-support"] }
-clock = { workspace = true, "features" = ["test-support"] }
-context_server = { workspace = true, "features" = ["test-support"] }
-ctor.workspace = true
-db = { workspace = true, "features" = ["test-support"] }
-editor = { workspace = true, "features" = ["test-support"] }
-env_logger.workspace = true
-eval_utils.workspace = true
-fs = { workspace = true, "features" = ["test-support"] }
-git = { workspace = true, "features" = ["test-support"] }
-gpui = { workspace = true, "features" = ["test-support"] }
-gpui_tokio.workspace = true
-language = { workspace = true, "features" = ["test-support"] }
-language_model = { workspace = true, "features" = ["test-support"] }
-language_models.workspace = true
-lsp = { workspace = true, "features" = ["test-support"] }
-pretty_assertions.workspace = true
-project = { workspace = true, "features" = ["test-support"] }
-proptest.workspace = true
-reqwest_client.workspace = true
-settings = { workspace = true, "features" = ["test-support"] }
+acp_thread = { path = "../acp_thread", features = ["test-support"] }
+async-io = { version = "2.6.0" }
+agent_servers = { path = "../agent_servers", features = ["test-support"] }
+client = { path = "../client", features = ["test-support"] }
+clock = { path = "../clock", package = "zed_clock", features = ["test-support"] }
+context_server = { path = "../context_server", features = ["test-support"] }
+ctor = { version = "1.0.12" }
+db = { path = "../db", features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }
+env_logger = { version = "0.11" }
+eval_utils = { path = "../eval_utils" }
+fs = { path = "../fs", features = ["test-support"] }
+git = { path = "../git", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+gpui_tokio = { path = "../gpui_tokio" }
+language = { path = "../language", features = ["test-support"] }
+language_model = { path = "../language_model", features = ["test-support"] }
+language_models = { path = "../language_models" }
+lsp = { path = "../lsp", features = ["test-support"] }
+pretty_assertions = { version = "1.3.0", features = ["unstable"] }
+project = { path = "../project", features = ["test-support"] }
+proptest = { version = "1.12.0", features = ["attr-macro"] }
+reqwest_client = { path = "../reqwest_client" }
+settings = { path = "../settings", features = ["test-support"] }
 
-theme = { workspace = true, "features" = ["test-support"] }
-theme_settings.workspace = true
+theme = { path = "../theme", features = ["test-support"] }
+theme_settings = { path = "../theme_settings" }
 
-unindent.workspace = true
+unindent = { version = "0.2.0" }
 
-zlog.workspace = true
+zlog = { path = "../zlog" }
 
 [package.metadata.cargo-shear]
 ignored = ["editor"]

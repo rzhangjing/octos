@@ -13,5 +13,5 @@ path = "src/snippet.rs"
 doctest = false
 
 [dependencies]
-anyhow.workspace = true
-smallvec.workspace = true
+anyhow = { version = "1.0.86" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }

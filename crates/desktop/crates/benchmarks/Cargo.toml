@@ -14,36 +14,36 @@ test = false
 workspace = true
 
 [dependencies]
-rand.workspace = true
+rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
 
 [dev-dependencies]
-action_log.workspace = true
-agent = { workspace = true, features = ["test-support"] }
-agent_settings.workspace = true
-assets.workspace = true
-criterion.workspace = true
-editor = { workspace = true, features = ["test-support"] }
-futures.workspace = true
-gpui = { workspace = true, features = ["bench-support"] }
-gpui_platform = { workspace = true, features = ["bench-support", "font-kit"] }
-indoc.workspace = true
-itertools.workspace = true
-language = { workspace = true, features = ["test-support"] }
-language_model = { workspace = true, features = ["test-support"] }
-lsp = { workspace = true, features = ["test-support"] }
-markdown.workspace = true
-multi_buffer.workspace = true
-project = { workspace = true, features = ["test-support"] }
-prompt_store.workspace = true
-rpc.workspace = true
-serde_json.workspace = true
-settings = { workspace = true, features = ["test-support"] }
-text.workspace = true
-theme = { workspace = true, features = ["test-support"] }
-theme_settings.workspace = true
-ui.workspace = true
-util = { workspace = true, features = ["test-support"] }
-zed_actions.workspace = true
+action_log = { path = "../action_log" }
+agent = { path = "../agent", features = ["test-support"] }
+agent_settings = { path = "../agent_settings" }
+assets = { path = "../assets" }
+criterion = { version = "0.8.2", features = ["html_reports"] }
+editor = { path = "../editor", features = ["test-support"] }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["bench-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["bench-support", "font-kit"] }
+indoc = { version = "2" }
+itertools = { version = "0.14.0" }
+language = { path = "../language", features = ["test-support"] }
+language_model = { path = "../language_model", features = ["test-support"] }
+lsp = { path = "../lsp", features = ["test-support"] }
+markdown = { path = "../markdown" }
+multi_buffer = { path = "../multi_buffer" }
+project = { path = "../project", features = ["test-support"] }
+prompt_store = { path = "../prompt_store" }
+rpc = { path = "../rpc" }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings", features = ["test-support"] }
+text = { path = "../text" }
+theme = { path = "../theme", features = ["test-support"] }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+util = { path = "../util", features = ["test-support"] }
+zed_actions = { path = "../zed_actions" }
 
 [package.metadata.cargo-shear]
 ignored = ["gpui_platform"]

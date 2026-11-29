@@ -13,23 +13,23 @@ path = "src/main.rs"
 required-features = ["test-support"]
 
 [dependencies]
-anyhow.workspace = true
-askpass.workspace = true
-clap.workspace = true
-client.workspace = true
-futures.workspace = true
-gpui.workspace = true
-gpui_platform.workspace = true
-http_client.workspace = true
-language.workspace = true
-node_runtime.workspace = true
-project.workspace = true
-release_channel.workspace = true
-remote = { workspace = true, features = ["build-remote-server-binary"] }
+anyhow = { version = "1.0.86" }
+askpass = { path = "../askpass" }
+clap = { version = "4.4", features = ["derive", "wrap_help"] }
+client = { path = "../client" }
+futures = { version = "0.3.34" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
+language = { path = "../language" }
+node_runtime = { path = "../node_runtime" }
+project = { path = "../project" }
+release_channel = { path = "../release_channel" }
+remote = { path = "../remote", features = ["build-remote-server-binary"] }
 rpassword = "7.4"
-semver.workspace = true
-settings.workspace = true
-watch.workspace = true
+semver = { version = "1.0", features = ["serde"] }
+settings = { path = "../settings" }
+watch = { path = "../watch" }
 
 [lints]
 workspace = true

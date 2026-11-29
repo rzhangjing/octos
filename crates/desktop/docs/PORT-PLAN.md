@@ -365,3 +365,24 @@ members 223 → **219**；`cargo check/build -p ewfuse` 通过，exe 513.6 MB �
 保留：`https://zed.dev` 文档链、命令 ID、`Zed Keybind Context`、`BaseKeymap::Zed`、`zed-cli://`、telemetry 事件名。
 
 校验：`vendor-zed -Check` 缺失 10 / 被改 57 / 漂移 0（未登记 0）；octos 零改动。
+### 第 46 轮：单一 workspace 合并完成
+
+- 根 `cargo build` 一条命令编译 **265 个成员**（octos 41 + desktop 219 + tooling 4 + ewfuse 1），产物统一在根 `target`。
+- 做法：4308 条 `.workspace = true` 依赖展开（脚本 merge-workspace/expand_workspace_deps.py）→ 根清单合并（merge_workspace.py）→ 删除子 workspace 清单/锁/config → 依赖冲突修复。
+- 冲突处理：tree-sitter 统一到 zed 的 git rev；sqlez 升 libsqlite3-sys 0.38；octos-cli ACP 升级 5.4（3 文件）；yawc 固定 0.4.2；async-tungstenite 固定 0.33。
+- `fs_embed!` 的 5 处 `root_relative` 加 `crates/desktop/` 前缀（exe 上移到仓库根后 dev 模式路径变化）。
+- 实测：`cargo build` 11.3 分钟；`target/debug/ewfuse.exe` 607.7 MB 启动正常；`octos.exe --version` 正常；`octos_bridge` 11 passed、`octos-acp-ipc` 2 passed；vendor-zed 缺失 10 / 被改 273 / 漂移 0；新增不变量校验通过；打包脚本从根 target 出包成功。
+- 遗留：`cli.exe` 的 bundle 名称仍是 zed.exe（后续对齐 ewfuse）；release 包未构建。
+### 第 47 轮：两个遗留问题处理
+
+- CLI bundle 命名：`cli/src/main.rs` Windows 检测列表优先 ewfuse 名称（保留 zed 兼容）；`auto_update`/`auto_update_helper`/`explorer_command_injector` 的 `Zed.exe` 改为 `Ewfuse.exe`；`cli.exe --version` 已能定位 `ewfuse.exe`。
+- release 包：thin LTO + codegen-units=1 会让 rustc 在 editor/agent_ui 上崩溃（0xc0000409），release profile 改为 `lto=false / codegen-units=16`；`debug=0 + strip` 把 exe 从 3.58 GB 降到 607.1 MB；`Compress-Archive` 对 >2 GB 条目失败，改用 `tar.exe` 生成 zip。
+- 产物：`dist/ewfuse-1.31.0-windows-x64.zip` **174.2 MB**；release exe 启动正常（`empty project`，243 MB RSS，截图确认）；构建+打包 21.4 分钟。
+- 小遗留：打包目录未附带 `cli.exe`，启动时会有 “could not find zed-cli” 提示（后续可把 cli.exe 一起打包）。
+### 第 48 轮：打包附带 CLI
+
+- `package-ewfuse.ps1` 同时构建 `-p ewfuse -p cli`，把 `cli.exe` 复制为 `ewfuse-cli.exe` 放入包内。
+- `util.rs` 的 CLI 定位候选优先 `bin/ewfuse-cli.exe` / `./ewfuse-cli.exe`（保留 zed/cli 兼容），启动警告消失。
+- 产物：zip **185.4 MB**（ewfuse.exe 608.9 MB + ewfuse-cli.exe 23.8 MB）；`ewfuse-cli.exe --version` 可正确定位包内 `ewfuse.exe`。
+- 启动 release 包：`empty project`、207 MB RSS、stderr 为空。
+- 校验：vendor-zed 缺失 10 / 被改 276 / 未登记 0 / 漂移 0。

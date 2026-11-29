@@ -13,21 +13,21 @@ path = "src/settings_profile_selector.rs"
 doctest = false
 
 [dependencies]
-fuzzy.workspace = true
-gpui.workspace = true
-picker.workspace = true
-settings.workspace = true
-ui.workspace = true
-workspace.workspace = true
-zed_actions.workspace = true
+fuzzy = { path = "../fuzzy" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+picker = { path = "../picker" }
+settings = { path = "../settings" }
+ui = { path = "../ui" }
+workspace = { path = "../workspace" }
+zed_actions = { path = "../zed_actions" }
 
 [dev-dependencies]
-editor = { workspace = true, features = ["test-support"] }
-gpui = { workspace = true, features = ["test-support"] }
-menu.workspace = true
-project = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true
-settings = { workspace = true, features = ["test-support"] }
-theme = { workspace = true, features = ["test-support"] }
-theme_settings.workspace = true
-workspace = { workspace = true, features = ["test-support"] }
+editor = { path = "../editor", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["test-support"] }
+menu = { path = "../menu" }
+project = { path = "../project", features = ["test-support"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+settings = { path = "../settings", features = ["test-support"] }
+theme = { path = "../theme", features = ["test-support"] }
+theme_settings = { path = "../theme_settings" }
+workspace = { path = "../workspace", features = ["test-support"] }

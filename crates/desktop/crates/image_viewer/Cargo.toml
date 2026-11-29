@@ -16,22 +16,22 @@ doctest = false
 test-support = ["gpui/test-support", "editor/test-support"]
 
 [dependencies]
-anyhow.workspace = true
-db.workspace = true
-editor.workspace = true
-file_icons.workspace = true
-gpui.workspace = true
-language.workspace = true
-log.workspace = true
-menu.workspace = true
-project.workspace = true
-settings.workspace = true
-theme_settings.workspace = true
-ui.workspace = true
-util.workspace = true
-workspace.workspace = true
+anyhow = { version = "1.0.86" }
+db = { path = "../db" }
+editor = { path = "../editor" }
+file_icons = { path = "../file_icons" }
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+language = { path = "../language" }
+log = { version = "0.4", default-features = false, features = ["std"] }
+menu = { path = "../menu" }
+project = { path = "../project" }
+settings = { path = "../settings" }
+theme_settings = { path = "../theme_settings" }
+ui = { path = "../ui" }
+util = { path = "../util" }
+workspace = { path = "../workspace" }
 
 [dev-dependencies]
-editor = { workspace = true, features = ["test-support"] }
-fs.workspace = true
-theme.workspace = true
+editor = { path = "../editor", features = ["test-support"] }
+fs = { path = "../fs" }
+theme = { path = "../theme" }

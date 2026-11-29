@@ -10,7 +10,7 @@ use gpui::{App, AssetSource, Result, SharedString};
 util::fs_embed! {
     pub struct Assets,
     crate_relative = "../../assets",
-    root_relative = "assets",
+    root_relative = "crates/desktop/assets",
     include = [
         "fonts/**/*",
         "icons/**/*",
