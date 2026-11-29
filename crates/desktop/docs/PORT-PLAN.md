@@ -392,3 +392,9 @@ members 223 → **219**；`cargo check/build -p ewfuse` 通过，exe 513.6 MB �
 - 代码：`octos_bridge` 的 `cancelled` 改为 loop 返回值；`ewfuse_hmi` 去掉 `Action`；`onboarding` 去掉未用导入、`_user_store`、3 个未挂载函数加 `allow(dead_code)`；`file_finder` 的 `Match::Channel` 加 `allow(dead_code)`；`ewfuse/main.rs` 清理 4 个导入、`kvp`、`task`（改 `detach_and_log_err`）、`_cx`。
 - 附带修复 `expected-changes.txt` 头部粘连导致 `vendor-zed` 误报的问题（重建为 ASCII 头 + 299 条）。
 - 验证：`cargo build` **0 warnings**；`cargo test -p octos_bridge` 11 passed；启动冒烟正常；vendor-zed 缺失 10 / 被改 276 / 未登记 0 / 漂移 0。
+### 第 50 轮：集成 fundamental（EW GIS / Model Test）
+
+- 按 zed 的方式：`crates/fundamental` 保留独立 workspace，根 `exclude` 排除，`crates/ewfuse` 以 path 依赖引入 `ew_gis`、`models_core`。
+- 拷贝 `ew_gis.rs`、`ew_gis/renderer.rs`、`model_test.rs`；`zed.rs` 注册两个 action 与 init；`zed_actions` 新增 `OpenEwGis`/`OpenModelTest`；Help 菜单新增 **EW GIS**、**Model Test**。
+- 与 zed 的差异：gpui-pre 0.3.14 无 `ExternalSurface`，去掉 Windows 共享纹理分支，统一走 CPU 回读；`image` 改为普通依赖。
+- 验证：`cargo check/build -p ewfuse` 通过；`ZED_EW_GIS_OPEN=1` 打开 EW GIS 窗口并渲染地球（截图）；`ZED_MODELTEST_OPEN=1` 打开 Model Test 窗口（截图）；不变量与 vendor 漂移校验通过。

@@ -1,5 +1,7 @@
 [workspace]
 resolver = "2"
+# fundamental 保留自己的 workspace 根（与 zed 相同）；由 crates/ewfuse 以 path 依赖引入。
+exclude = ["crates/fundamental"]
 members = [
     "crates/octos-core",
     "crates/octos-diagnostics",

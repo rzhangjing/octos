@@ -1,5 +1,7 @@
 mod app_menus;
 pub mod edit_prediction_registry;
+pub mod ew_gis;
+pub mod model_test;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 mod migrate;
@@ -325,7 +327,17 @@ pub fn init(cx: &mut App) {
     })
     .on_action(|_: &About, cx| {
         open_about_window(cx);
+    })
+    .on_action(|_: &zed_actions::OpenEwGis, cx| {
+        ew_gis::open(cx);
+    })
+    .on_action(|_: &zed_actions::OpenModelTest, cx| {
+        model_test::open(cx);
     });
+
+    // Help > EW GIS / Model Test：与 zed 相同的环境变量开窗入口
+    ew_gis::init(cx);
+    model_test::init(cx);
 }
 
 fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {

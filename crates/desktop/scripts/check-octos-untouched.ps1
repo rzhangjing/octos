@@ -18,12 +18,19 @@ function Fail($message) {
 # 1) 根 manifest 不再 exclude 任何成员
 $rootManifest = Get-Content (Join-Path $repo "Cargo.toml") -Raw
 if ($rootManifest -match '(?m)^exclude\s*=') {
-    Fail "根 Cargo.toml 仍包含 exclude（合并后不应存在）"
+    # 允许的唯一例外：fundamental 保留自己的 workspace 根（与 zed 相同的集成方式）
+    if ($rootManifest -notmatch '(?m)^exclude = \["crates/fundamental"\]') {
+        Fail "根 Cargo.toml 包含非预期的 exclude（合并后仅允许 crates/fundamental）"
+    }
 }
 
 # 2) 只有一个 workspace root（子目录不再有 [workspace]）
 $nested = Get-ChildItem (Join-Path $repo "crates") -Recurse -Filter Cargo.toml -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch '\\target\\' -and $_.FullName -notmatch '\\tooling\\lints\\' } |
+    Where-Object {
+        $_.FullName -notmatch '\\target\\' -and
+        $_.FullName -notmatch '\\tooling\\lints\\' -and
+        $_.FullName -notmatch '\\crates\\fundamental\\'
+    } |
     Select-String -Pattern '^\[workspace\]' -List
 if ($nested) {
     Fail ("仍存在嵌套 workspace: " + (($nested | ForEach-Object { $_.Path }) -join ", "))

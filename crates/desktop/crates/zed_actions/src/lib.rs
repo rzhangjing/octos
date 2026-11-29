@@ -69,6 +69,10 @@ actions!(
         About,
         /// Opens the documentation website.
         OpenDocs,
+        /// Opens the EW GIS frame render test window.
+        OpenEwGis,
+        /// Opens the Burn model train/test window.
+        OpenModelTest,
         /// Views open source licenses.
         OpenLicenses,
         /// Opens the Zed status page.

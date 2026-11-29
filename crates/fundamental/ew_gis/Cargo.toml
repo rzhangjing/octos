@@ -1,0 +1,45 @@
+﻿[package]
+name = "ew_gis"
+version = "0.1.0"
+edition = "2024"
+description = "EW GIS stage 2: native wgpu 2D map + WGS84 quadtree LOD globe"
+publish = false
+
+[dependencies]
+wgpu.workspace = true
+winit.workspace = true
+glam.workspace = true
+image.workspace = true
+pollster.workspace = true
+ureq.workspace = true
+lru.workspace = true
+thiserror.workspace = true
+log.workspace = true
+bytemuck.workspace = true
+env_logger = "0.11"
+crossbeam-channel = "0.5"
+shapefile = "0.6"
+geojson = "0.24"
+# MVT vector tiles: only the `mvt` module (prost-decoded tile protobuf and the
+# command-stream reader) is needed, so the default GeoJSON/WKT/SVG converters
+# stay out of the build.
+geozero = { version = "0.15", default-features = false, features = ["with-mvt"] }
+
+
+[features]
+# Presenting into the host's renderer through a shared D3D12 texture.
+#
+# Only meaningful when this crate is built as part of the host (`crates/zed`),
+# which links wgpu 30. This workspace pins wgpu 29, whose HAL has a different
+# EXTERNAL-memory API, so the module is compiled only for the host build.
+host-shared = ["dep:windows"]
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Optional, and pinned to the version wgpu-hal 30 builds against, so
+# `ID3D12Fence` and `ID3D12Resource` are the same types in both crates.
+windows = { version = "0.62.2", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_System_Threading",
+] }

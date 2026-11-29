@@ -15,7 +15,6 @@ track-project-leak = ["gpui/leak-detection"]
 test-support = [
     "gpui/test-support",
     "gpui_platform/screen-capture",
-    "dep:image",
     "workspace/test-support",
     "project/test-support",
     "editor/test-support",
@@ -29,7 +28,6 @@ visual-tests = [
     "gpui/test-support",
     "gpui_platform/screen-capture",
     "gpui_platform/test-support",
-    "dep:image",
     "dep:tempfile",
     "dep:action_log",
     "dep:agent_servers",
@@ -123,7 +121,7 @@ gpui-kit = { version = "=0.11.0" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["screen-capture", "font-kit", "wayland", "x11"] }
 gpui_tokio = { path = "../desktop/crates/gpui_tokio" }
 hang_telemetry = { path = "../desktop/crates/hang_telemetry" }
-image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"], optional = true }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
 itertools = { version = "0.14.0" }
 rayon = { version = "1.8" }
 semver = { version = "1.0", features = ["serde"] }
@@ -224,6 +222,10 @@ web_search_providers = { path = "../desktop/crates/web_search_providers" }
 which_key = { path = "../desktop/crates/which_key" }
 workspace = { path = "../desktop/crates/workspace" }
 zed_actions = { path = "../desktop/crates/zed_actions" }
+# Help 菜单的 EW GIS / Model Test 窗口（与 zed 相同的集成方式）
+ew_gis = { path = "../fundamental/ew_gis", features = ["host-shared"] }
+models_core = { path = "../fundamental/models_core" }
+smallvec = { version = "1.6", features = ["union", "const_new"] }
 zed_credentials_provider = { path = "../desktop/crates/zed_credentials_provider" }
 zed_env_vars = { path = "../desktop/crates/zed_env_vars" }
 zlog = { path = "../desktop/crates/zlog" }

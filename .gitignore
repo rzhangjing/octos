@@ -217,3 +217,6 @@ tsconfig.tsbuildinfo
 
 # Windows ConPTY/终端辅助二进制（由 fetch-conpty.ps1 下载，不入库）
 crates/ewfuse/resources/windows/bin/
+
+# fundamental（独立 workspace）的构建产物
+crates/fundamental/target/
