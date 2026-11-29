@@ -214,3 +214,6 @@ tsconfig.tsbuildinfo
 !crates/octos-agent/resource-skills/pptx/**/*.md
 !crates/app-skills/pptx-runtime/SKILL.md
 !crates/app-skills/pptx-runtime/references/*.md
+
+# Windows ConPTY/终端辅助二进制（由 fetch-conpty.ps1 下载，不入库）
+crates/ewfuse/resources/windows/bin/
