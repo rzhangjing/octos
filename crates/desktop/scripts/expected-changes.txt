@@ -44,7 +44,9 @@ crates/assets/Cargo.toml
 crates/assets/src/assets.rs
 crates/audio/Cargo.toml
 crates/auto_update/Cargo.toml
+crates/auto_update/src/auto_update.rs
 crates/auto_update_helper/Cargo.toml
+crates/auto_update_helper/src/updater.rs
 crates/auto_update_ui/Cargo.toml
 crates/bench_metrics/Cargo.toml
 crates/benchmarks/Cargo.toml
@@ -94,6 +96,7 @@ crates/eval_utils/Cargo.toml
 crates/ewfuse_hmi/Cargo.toml
 crates/ewfuse_hmi/src/lib.rs
 crates/explorer_command_injector/Cargo.toml
+crates/explorer_command_injector/src/explorer_command_injector.rs
 crates/extension/Cargo.toml
 crates/extension_api/Cargo.toml
 crates/extension_cli/Cargo.toml

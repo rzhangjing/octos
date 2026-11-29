@@ -379,3 +379,10 @@ members 223 → **219**；`cargo check/build -p ewfuse` 通过，exe 513.6 MB �
 - release 包：thin LTO + codegen-units=1 会让 rustc 在 editor/agent_ui 上崩溃（0xc0000409），release profile 改为 `lto=false / codegen-units=16`；`debug=0 + strip` 把 exe 从 3.58 GB 降到 607.1 MB；`Compress-Archive` 对 >2 GB 条目失败，改用 `tar.exe` 生成 zip。
 - 产物：`dist/ewfuse-1.31.0-windows-x64.zip` **174.2 MB**；release exe 启动正常（`empty project`，243 MB RSS，截图确认）；构建+打包 21.4 分钟。
 - 小遗留：打包目录未附带 `cli.exe`，启动时会有 “could not find zed-cli” 提示（后续可把 cli.exe 一起打包）。
+### 第 48 轮：打包附带 CLI
+
+- `package-ewfuse.ps1` 同时构建 `-p ewfuse -p cli`，把 `cli.exe` 复制为 `ewfuse-cli.exe` 放入包内。
+- `util.rs` 的 CLI 定位候选优先 `bin/ewfuse-cli.exe` / `./ewfuse-cli.exe`（保留 zed/cli 兼容），启动警告消失。
+- 产物：zip **185.4 MB**（ewfuse.exe 608.9 MB + ewfuse-cli.exe 23.8 MB）；`ewfuse-cli.exe --version` 可正确定位包内 `ewfuse.exe`。
+- 启动 release 包：`empty project`、207 MB RSS、stderr 为空。
+- 校验：vendor-zed 缺失 10 / 被改 276 / 未登记 0 / 漂移 0。

@@ -36,7 +36,7 @@ if (-not $SkipBuild) {
     Write-Host "[package] 构建 ewfuse ($profile)…"
     Push-Location $rootDir
     try {
-        $cargoArgs = @("build", "-p", "ewfuse", "--offline")
+        $cargoArgs = @("build", "-p", "ewfuse", "-p", "cli", "--offline")
         if ($Release) { $cargoArgs += "--release" }
         & cargo @cargoArgs
         if ($LASTEXITCODE -ne 0) { throw "cargo build 失败（exit $LASTEXITCODE）" }
@@ -57,6 +57,13 @@ New-Item -ItemType Directory -Path $stage -Force | Out-Null
 Write-Host "[package] 暂存到 $stage"
 Copy-Item $exe (Join-Path $stage "ewfuse.exe")
 
+# CLI：随包提供，重命名为 ewfuse-cli.exe（与主程序区分）
+$cliExe = Join-Path $targetDir "$profile\cli.exe"
+if (-not (Test-Path $cliExe)) {
+    throw "找不到 CLI：$cliExe（先构建 cli，或去掉 -SkipBuild）"
+}
+Copy-Item $cliExe (Join-Path $stage "ewfuse-cli.exe")
+
 # 附带：许可证、说明、集成文档
 $files = @(
     @{ Source = "E:\Rust\octos\LICENSE"; Name = "LICENSE" },
@@ -72,7 +79,7 @@ foreach ($file in $files) {
 # 启动脚本：设置默认环境（不覆盖用户已有设置）
 $launcher = @"
 @echo off
-rem ewfuse $version — 启动入口
+rem ewfuse $version — 启动入口（命令行工具：ewfuse-cli.exe）
 rem 可选：设置 OCTOS/模型相关环境变量后启动
 if not defined EWFUSE_OCTOS_MODEL set "EWFUSE_OCTOS_MODEL="
 start "" "%~dp0ewfuse.exe" %*
