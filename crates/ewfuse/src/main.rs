@@ -4,6 +4,7 @@
 // [ewfuse] 可靠性上报已关闭（reliability::init 不再调用）；整模块保留但屏蔽 dead_code
 #[allow(dead_code)]
 mod reliability;
+mod octos_smoke;
 mod watcher_debug;
 mod zed;
 
@@ -298,6 +299,13 @@ fn main() {
     }
 
     zlog::init();
+
+    // [ewfuse × octos] S1 冒烟：EWFUSE_OCTOS_SMOKE=1 时启动即验证 octos 库可用
+    if std::env::var("EWFUSE_OCTOS_SMOKE").is_ok() {
+        if let Err(error) = octos_smoke::run() {
+            eprintln!("octos smoke failed: {error:?}");
+        }
+    }
 
     if stdout_is_a_pty() {
         zlog::init_output_stdout();

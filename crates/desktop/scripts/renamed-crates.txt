@@ -1,3 +1,4 @@
-# 上游目录在本仓库被改名时的映射（vendor-zed.ps1 会按此把上游文件对到本地路径）
-# 格式：<上游相对路径> -> <本地相对路径>
-crates/zed -> crates/ewfuse
+# Directory renames applied to the vendored upstream tree.
+# Format: <upstream relative path> -> <local relative path>
+# The bin crate now lives outside the port workspace (octos/crates/ewfuse).
+crates/zed -> ../ewfuse

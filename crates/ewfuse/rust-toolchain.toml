@@ -1,0 +1,6 @@
+[toolchain]
+# 与 crates/desktop（port workspace）保持同一工具链；否则共享 target 会混入不同 rustc 的产物，链接报 "bad value"
+channel = "1.98.1-x86_64-pc-windows-gnu"
+profile = "minimal"
+components = [ "rustfmt", "clippy", "rust-src" ]
+targets = [ "x86_64-pc-windows-gnu" ]

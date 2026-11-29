@@ -21,6 +21,12 @@ foreach ($line in $status) {
     if ([string]::IsNullOrWhiteSpace($line)) { continue }
     # anything inside crates/desktop/ is the port workspace -> ignore
     if ($line -match '^(..|\?\?)\s+crates/desktop(/|$)') { continue }
+    # 集成改造的白名单：入口 crate 新增目录 + octos 根 Cargo.toml 的 exclude 一行
+    if ($line -match '^\?\?\s+crates/ewfuse(/|$)') { continue }
+    if ($line -match '^ M\s+Cargo.toml$') { continue }
+    # 集成改造：octos 新增的 ACP 库 crate + 随之变化的 Cargo.lock
+    if ($line -match '^\?\?\s+crates/octos-acp-ipc(/|$)') { continue }
+    if ($line -match '^ M\s+Cargo\.lock$') { continue }
     $violations += $line
 }
 
@@ -30,7 +36,7 @@ if ($violations.Count -gt 0) {
     exit 1
 }
 
-$diff = & $git -C $repo diff --stat -- . ':(exclude)crates/desktop'
+$diff = & $git -C $repo diff --stat -- . ':(exclude)crates/desktop' ':(exclude)crates/ewfuse' ':(exclude)crates/octos-acp-ipc' ':(exclude)Cargo.toml' ':(exclude)Cargo.lock'
 if ($diff) {
     Write-Host 'VIOLATION: tracked files outside crates/desktop were modified' -ForegroundColor Red
     $diff | Select-Object -First 40 | ForEach-Object { Write-Host "  $_" }

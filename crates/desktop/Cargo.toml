@@ -130,6 +130,7 @@ members = [
     "crates/onboarding",
     "crates/open_ai",
     "crates/open_path_prompt",
+    "crates/octos_bridge",
     "crates/outline",
     "crates/outline_panel",
     "crates/path",
@@ -211,7 +212,6 @@ members = [
     "crates/workspace",
     "crates/worktree",
     "crates/worktree_benchmarks",
-    "crates/ewfuse",
     "crates/zed_actions",
     "crates/zed_credentials_provider",
     "crates/zed_env_vars",
@@ -221,7 +221,7 @@ members = [
     "crates/ztracing",
     "crates/ztracing_macro",
 ]
-default-members = ["crates/ewfuse"]
+# 入口 crate 已迁到 octos/crates/ewfuse（独立 workspace）；此处不再有 default-members
 
 [workspace.package]
 publish = false

@@ -1,4 +1,4 @@
-# 有意偏离上游的文件清单（补丁 0001–0008 的结果）。
+﻿# 有意偏离上游的文件清单（补丁 0001–0008 的结果）。
 # vendor-zed.ps1 -Check 只把这之外的变更视为"未登记偏离"并失败。
 # 新增补丁时必须同步这里。
 crates/file_finder/Cargo.toml
@@ -9,10 +9,10 @@ crates/paths/src/paths.rs
 crates/title_bar/Cargo.toml
 crates/title_bar/src/title_bar.rs
 crates/util/src/util.rs
-crates/ewfuse/Cargo.toml
-crates/ewfuse/src/main.rs
-crates/ewfuse/src/zed.rs
-crates/ewfuse/src/zed/app_menus.rs
+../ewfuse/Cargo.toml
+../ewfuse/src/main.rs
+../ewfuse/src/zed.rs
+../ewfuse/src/zed/app_menus.rs
 assets/keymaps/default-linux.json
 assets/keymaps/default-macos.json
 assets/keymaps/default-windows.json
@@ -40,12 +40,12 @@ crates/release_channel/src/lib.rs
 crates/onboarding/src/onboarding.rs
 crates/onboarding/src/basics_page.rs
 crates/settings/src/base_keymap_setting.rs
-crates/ewfuse/resources/app-icon.png
-crates/ewfuse/resources/app-icon@2x.png
-crates/ewfuse/resources/app-icon-dev.png
-crates/ewfuse/resources/app-icon-dev@2x.png
-crates/ewfuse/resources/windows/app-icon.ico
-crates/ewfuse/resources/windows/app-icon-dev.ico
+../ewfuse/resources/app-icon.png
+../ewfuse/resources/app-icon@2x.png
+../ewfuse/resources/app-icon-dev.png
+../ewfuse/resources/app-icon-dev@2x.png
+../ewfuse/resources/windows/app-icon.ico
+../ewfuse/resources/windows/app-icon-dev.ico
 crates/settings_ui/src/settings_ui.rs
 crates/settings_ui/src/page_data.rs
 crates/settings_content/src/workspace.rs
@@ -53,7 +53,7 @@ crates/agent/src/agent.rs
 crates/agent_ui/src/agent_ui.rs
 crates/agent_ui/src/agent_panel.rs
 assets/settings/default.json
-crates/ewfuse/Cargo.toml
+../ewfuse/Cargo.toml
 crates/ewfuse_hmi/Cargo.toml
 crates/ewfuse_hmi/src/lib.rs
 crates/windows_resources/src/windows_resources.rs
@@ -69,8 +69,11 @@ crates/json_schema_store/src/json_schema_store.rs
 crates/project/src/lsp_store/json_language_server_ext.rs
 crates/settings/src/settings_store.rs
 crates/terminal/src/alacritty/hyperlinks.rs
-crates/ewfuse/src/zed/open_listener.rs
-crates/ewfuse/src/zed/open_url_modal.rs
-crates/ewfuse/src/zed/windows_only_instance.rs
+../ewfuse/src/zed/open_listener.rs
+../ewfuse/src/zed/open_url_modal.rs
+../ewfuse/src/zed/windows_only_instance.rs
 crates/zed_actions/src/lib.rs
 tooling/xtask/src/tasks/workflows/run_tests.rs
+crates/agent_servers/src/acp/v1.rs
+crates/agent_servers/Cargo.toml
+crates/agent_servers/src/custom.rs

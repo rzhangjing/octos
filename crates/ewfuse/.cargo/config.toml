@@ -1,0 +1,6 @@
+[net]
+git-fetch-with-cli = true
+
+[build]
+# 与 port workspace 共用 target，避免 70 GB 重复；两个 workspace 顺序构建，不并发
+target-dir = "../desktop/target"

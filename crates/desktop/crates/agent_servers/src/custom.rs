@@ -15,6 +15,8 @@ use std::{rc::Rc, sync::Arc};
 use ui::IconName;
 
 pub const GEMINI_ID: &str = "gemini";
+/// 内置的 octos Agent（走进程内桥接，不 spawn 子进程）。
+pub const OCTOS_AGENT_ID: &str = "octos";
 pub const CLAUDE_AGENT_ID: &str = "claude-acp";
 pub const CODEX_ID: &str = "codex-acp";
 pub const CURSOR_ID: &str = "cursor";
@@ -251,6 +253,41 @@ impl AgentServer for CustomAgentServer {
             }
         }
         let store = delegate.store.downgrade();
+        // [ewfuse × octos] 内置 octos：进程内桥接，不走子进程。
+        if agent_id.as_ref() == OCTOS_AGENT_ID {
+            let (mut spec, api_url) = octos_provider_spec(cx);
+            return cx.spawn(async move |cx| {
+                // K2：key 优先取 keychain（ewfuse 设置里保存的凭据），失败再退回环境变量/Stub。
+                if !spec.is_local() && spec.api_key.is_none() && !api_url.is_empty() {
+                    let credentials_provider =
+                        cx.update(|cx| zed_credentials_provider::global(cx));
+                    if let Ok(api_key) = language_model::ApiKey::load_from_system_keychain(
+                        &api_url,
+                        credentials_provider.as_ref(),
+                        cx,
+                    )
+                    .await
+                    {
+                        spec.api_key = Some(api_key.key().to_string());
+                    }
+                }
+                let (transport, bridge) = octos_bridge::start_bridge(spec)?;
+                // 桥线程交给进程级注册表：同一 agent 重连时回收旧桥（不再 mem::forget 泄漏）。
+                octos_bridge::keep_alive(agent_id.0.clone(), bridge);
+                let connection = crate::AcpConnection::in_process(
+                    agent_id,
+                    project,
+                    transport,
+                    store,
+                    default_mode,
+                    default_config_options,
+                    cx,
+                )
+                .await?;
+                Ok(Rc::new(connection) as Rc<dyn AgentConnection>)
+            });
+        }
+
         cx.spawn(async move |cx| {
             if is_registry_agent && agent_id.as_ref() == GEMINI_ID {
                 if let Some(api_key) = cx.update(api_key_for_gemini_cli).await.ok() {
@@ -434,4 +471,60 @@ mod tests {
             assert!(is_registry_agent("agent-from-settings", cx));
         });
     }
+}
+
+/// [ewfuse × octos] K2：从 ewfuse 的设置/凭据构造 provider 规格。
+///
+/// 顺序：面板选中的模型（`LanguageModelRegistry::default_model`）→ 该 provider 的 `api_url`
+/// （`AllLanguageModelSettings`）→ key（keychain，失败回退环境变量）→ 环境变量覆盖
+/// （`EWFUSE_OCTOS_*`，便于调试与无 UI 场景）。
+fn octos_provider_spec(cx: &App) -> (octos_bridge::provider::ProviderSpec, String) {
+    use language_model::LanguageModelRegistry;
+    use language_models::AllLanguageModelSettings;
+
+    let registry = LanguageModelRegistry::read_global(cx);
+    let (provider, model) = match registry.default_model() {
+        Some(model) => (
+            model.provider_name().0.to_string(),
+            model.id().0.to_string(),
+        ),
+        None => ("deepseek".to_string(), "deepseek-chat".to_string()),
+    };
+
+    let api_url = cx.read_global(|store: &SettingsStore, _| {
+        let settings = store.get::<AllLanguageModelSettings>(None);
+        match provider.as_str() {
+            "deepseek" => settings.deepseek.api_url.clone(),
+            "openai" => settings.openai.api_url.clone(),
+            "ollama" => settings.ollama.api_url.clone(),
+            "lmstudio" => settings.lmstudio.api_url.clone(),
+            "llama.cpp" => settings.llama_cpp.api_url.clone(),
+            other => settings
+                .openai_compatible
+                .get(other)
+                .map(|provider| provider.api_url.clone())
+                .unwrap_or_default(),
+        }
+    });
+
+    let api_url = std::env::var("EWFUSE_OCTOS_API_URL").unwrap_or(api_url);
+    let model = std::env::var("EWFUSE_OCTOS_MODEL").unwrap_or(model);
+    let provider = std::env::var("EWFUSE_OCTOS_PROVIDER").unwrap_or(provider);
+    let api_key = match provider.as_str() {
+        "deepseek" => std::env::var("DEEPSEEK_API_KEY").ok(),
+        "openai" => std::env::var("OPENAI_API_KEY").ok(),
+        "open_router" => std::env::var("OPENROUTER_API_KEY").ok(),
+        _ => None,
+    };
+
+    (
+        octos_bridge::provider::ProviderSpec {
+            provider,
+            api_url: (!api_url.is_empty()).then(|| api_url.clone()),
+            api_key,
+            model: model.clone(),
+            available_models: vec![model],
+        },
+        api_url,
+    )
 }

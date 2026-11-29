@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["crates/ewfuse"]
 members = [
     "crates/octos-core",
     "crates/octos-diagnostics",
@@ -12,6 +13,7 @@ members = [
     "crates/octos-server",
     "crates/octos-store",
     "crates/octos-services",
+    "crates/octos-acp-ipc",
     "crates/octos-cli",
     "crates/app-skills/news",
     "crates/app-skills/deep-search",

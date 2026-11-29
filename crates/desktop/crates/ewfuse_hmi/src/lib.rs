@@ -624,7 +624,27 @@ impl Focusable for HmiWindow {
     }
 }
 
+    /// agent 动态（P5 显控融合）：把 octos 桥接层记录的最近事件画成列表。
+fn render_agent_activity(cx: &mut App) -> impl IntoElement {
+        let items = octos_bridge::activity::recent(6);
+        v_flex()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .bg(cx.theme().colors().panel_background)
+            .child(Label::new("Agent 动态").size(LabelSize::Small))
+            .when(items.is_empty(), |this| {
+                this.child(Label::new("暂无活动").size(LabelSize::XSmall))
+            })
+            .children(items.into_iter().map(|item| {
+                Label::new(format!("{:.0}s 前  {}", item.at.elapsed().as_secs_f32(), item.kind.label()))
+                    .size(LabelSize::XSmall)
+            }))
+    }
+
+
 impl Render for HmiWindow {
+
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let elapsed = self.state.last_sample.elapsed().as_millis();
@@ -670,7 +690,8 @@ impl Render for HmiWindow {
                     .when(self.show_trend, |this| {
                         this.child(self.render_trend(&self.state.tags[2], cx))
                     })
-                    .when(self.show_alarms, |this| this.child(self.render_alarms(cx))),
+                    .when(self.show_alarms, |this| this.child(self.render_alarms(cx)))
+                    .child(render_agent_activity(cx)),
             )
     }
 }

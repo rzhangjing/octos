@@ -13,3 +13,4 @@ gpui.workspace = true
 ui.workspace = true
 sysinfo.workspace = true
 platform_title_bar.workspace = true
+octos_bridge = { path = "../octos_bridge" }

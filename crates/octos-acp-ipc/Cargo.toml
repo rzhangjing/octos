@@ -1,0 +1,12 @@
+[package]
+name = "octos-acp-ipc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+description = "In-process ACP transport helpers for embedding octos in a host UI."
+
+[dependencies]
+agent-client-protocol = "1.2"
+tokio = { workspace = true }
+tokio-util = { version = "0.7", features = ["compat"] }

@@ -769,6 +769,184 @@ impl AcpConnection {
         Ok(result)
     }
 
+    /// 以"进程内传输"构造连接：transport 由调用方提供（内存 ACP 通道或任意 `ConnectTo<Client>`），
+    /// 不 spawn 子进程、不监听子进程退出；握手/能力协商/会话管理与 `stdio` 完全一致。
+    pub async fn in_process(
+        agent_id: AgentId,
+        project: Entity<Project>,
+        transport: impl agent_client_protocol::ConnectTo<Client> + 'static,
+        agent_server_store: WeakEntity<AgentServerStore>,
+        default_mode: Option<acp_v2::SessionConfigValueId>,
+        default_config_options: HashMap<String, AgentConfigOptionValue>,
+        cx: &mut AsyncApp,
+    ) -> Result<Self> {
+        // 与 stdio 一致地建立 mcp 配置（用 project 推导，保持行为一致）。
+        let _ = &project;
+        let sessions = Rc::new(RefCell::new(HashMap::default()));
+        let debug_log = AcpDebugLog::default();
+
+        let (release_channel, version): (Option<&str>, String) = cx.update(|cx| {
+            (
+                release_channel::ReleaseChannel::try_global(cx)
+                    .map(|release_channel| release_channel.display_name()),
+                release_channel::AppVersion::global(cx).to_string(),
+            )
+        });
+
+        let client_session_list: Rc<RefCell<Option<Rc<AcpSessionList>>>> =
+            Rc::new(RefCell::new(None));
+        let request_elicitations = cx.new(|_| ElicitationStore::default());
+        let acp_beta = cx.update(|cx| cx.has_flag::<AcpBetaFeatureFlag>());
+        let client_capabilities = client_capabilities_for_agent(&agent_id, acp_beta);
+
+        let accepts_subagent_updates = client_capabilities.subagents.is_some();
+        let auth_status = acp_beta.then(ConnectionAuthStatus::new);
+        let dispatch_context = ClientContext {
+            auth_status: auth_status.as_ref().map(Rc::downgrade).unwrap_or_default(),
+            sessions: sessions.clone(),
+            session_list: client_session_list.clone(),
+            request_elicitations: request_elicitations.clone(),
+            active_request_scopes: None,
+            pending_session_updates: None,
+            accepts_subagent_updates,
+        };
+        let (mut runtime, shutdown) = runtime::ClientRuntime::new(dispatch_context, cx);
+        let dispatch_tx = runtime.sender();
+
+        // 无子进程 → 没有 stderr 任务；退出状态永不发生（由 transport 关闭驱动 drain）。
+        let stderr_task = Task::ready(()).shared();
+
+        let (connection_tx, connection_rx) = futures::channel::oneshot::channel();
+        let connection_future = connect_client_future(
+            "zed",
+            transport,
+            dispatch_tx.clone(),
+            connection_tx,
+            runtime::shutdown_requested(shutdown),
+        );
+        runtime.start_io(connection_future, cx);
+
+        let connection_rx = async move {
+            connection_rx
+                .await
+                .context("Failed to receive ACP connection handle")
+        }
+        .boxed_local();
+        let status_fut: runtime::ProcessStatus = futures::future::pending().boxed_local();
+        let (connection, status_fut, _) = runtime::race_startup(
+            connection_rx,
+            status_fut,
+            stderr_task.clone(),
+            &debug_log,
+            cx,
+        )
+        .await?;
+        let drained = {
+            let connection = connection.clone();
+            runtime::drain_transport(
+                async move { connection.incoming_closed().await },
+                dispatch_tx.clone(),
+                stderr_task.clone(),
+            )
+        };
+
+        let initialize_response = connection
+            .send_request(
+                acp::InitializeRequest::new(ProtocolVersion::V1)
+                    .client_capabilities(client_capabilities)
+                    .client_info(
+                        acp::Implementation::new("zed", version)
+                            .title(release_channel.map(ToOwned::to_owned)),
+                    ),
+            )
+            .block_task()
+            .map(|response| response.map_err(anyhow::Error::from))
+            .boxed_local();
+        let (response, status_fut, drained) =
+            runtime::race_startup(initialize_response, status_fut, drained, &debug_log, cx).await?;
+
+        if response.protocol_version < MINIMUM_SUPPORTED_VERSION {
+            return Err(UnsupportedVersion.into());
+        }
+
+        let wait_task = runtime::watch_process(
+            status_fut,
+            drained,
+            debug_log.clone(),
+            {
+                let sessions = sessions.clone();
+                move |load_error, cx| {
+                    emit_load_error_to_all_sessions(&sessions, load_error, cx);
+                }
+            },
+            cx,
+        );
+
+        let agent_info = response.agent_info;
+        let telemetry_id = agent_info
+            .as_ref()
+            .map(|info| SharedString::from(info.name.clone()))
+            .unwrap_or_else(|| agent_id.0.clone());
+        let agent_version = agent_info
+            .and_then(|info| (!info.version.is_empty()).then(|| SharedString::from(info.version)));
+        let agent_supports_delete = response
+            .agent_capabilities
+            .session_capabilities
+            .delete
+            .is_some();
+
+        let session_list = if response
+            .agent_capabilities
+            .session_capabilities
+            .list
+            .is_some()
+        {
+            let list = Rc::new(AcpSessionList::new(
+                connection.clone(),
+                agent_supports_delete,
+            ));
+            *client_session_list.borrow_mut() = Some(list.clone());
+            Some(list)
+        } else {
+            None
+        };
+
+        let auth_methods = acp_thread::auth_methods::from_v1(response.auth_methods)?;
+        let defaults = AcpConnectionDefaults::new(default_mode, default_config_options);
+        let settings_subscription = cx.update({
+            let agent_id = agent_id.clone();
+            let defaults = defaults.clone();
+            move |cx| defaults.observe_settings(agent_id, cx)
+        });
+
+        let auth_status = auth_status.filter(|_| response.agent_capabilities.auth.status.is_some());
+        let result = Self {
+            id: agent_id,
+            auth_methods,
+            auth_status,
+            agent_server_store,
+            connection,
+            telemetry_id,
+            agent_version,
+            sessions,
+            pending_sessions: RefCell::new(HashMap::default()),
+            agent_capabilities: response.agent_capabilities,
+            accepts_subagent_updates,
+            request_elicitations,
+            defaults,
+            session_list,
+            debug_log,
+            _settings_subscription: settings_subscription,
+            _runtime: runtime,
+            dispatch_tx,
+            _wait_task: wait_task,
+            _stderr_task: stderr_task,
+            _child: None,
+        };
+        cx.update(|cx| result.refresh_auth_status(cx));
+        Ok(result)
+    }
+
     pub fn prompt_capabilities(&self) -> acp_v2::PromptCapabilities {
         acp_thread::prompt_capabilities::from_v1(
             self.agent_capabilities.prompt_capabilities.clone(),
