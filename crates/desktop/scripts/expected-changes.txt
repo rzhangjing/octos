@@ -1,6 +1,6 @@
-# vendor-zed.ps1 -Check 只把这之外的变更视为"未登记偏离"并失败。
-# 新增补丁时必须同步这里。
-# 有意偏离上游的文件清单（补丁 0001–0008 的结果）。
+# vendor-zed.ps1 -Check: changes outside the port that are expected and reviewed.
+# List of files intentionally changed/added relative to upstream zed.
+# Keep this file in sync when adding patches or port-level edits.
 ../ewfuse/Cargo.toml
 ../ewfuse/resources/app-icon-dev.png
 ../ewfuse/resources/app-icon-dev@2x.png
@@ -14,10 +14,6 @@
 ../ewfuse/src/zed/open_listener.rs
 ../ewfuse/src/zed/open_url_modal.rs
 ../ewfuse/src/zed/windows_only_instance.rs
-assets/keymaps/default-linux.json
-assets/keymaps/default-macos.json
-assets/keymaps/default-windows.json
-assets/settings/default.json
 crates/acp_thread/Cargo.toml
 crates/acp_thread/src/acp_thread.rs
 crates/acp_thread/src/mention.rs
@@ -298,3 +294,7 @@ tooling/crates_io_client/Cargo.toml
 tooling/perf/Cargo.toml
 tooling/xtask/Cargo.toml
 tooling/xtask/src/tasks/workflows/run_tests.rs
+assets/keymaps/default-linux.json
+assets/keymaps/default-macos.json
+assets/keymaps/default-windows.json
+assets/settings/default.json

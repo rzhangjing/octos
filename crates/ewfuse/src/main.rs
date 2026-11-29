@@ -32,7 +32,7 @@ use fs::{Fs, RealFs};
 use futures::{
     FutureExt, StreamExt,
     channel::{mpsc, oneshot},
-    future::{self, FusedFuture},
+    future::FusedFuture,
 };
 use git::GitHostingProviderRegistry;
 use git_ui::clone::clone_and_open;
@@ -43,7 +43,7 @@ use gpui::{
 
 use gpui_tokio::Tokio;
 use language::LanguageRegistry;
-use onboarding::{FIRST_OPEN, show_onboarding_view};
+use onboarding::show_onboarding_view;
 use project_panel::ProjectPanel;
 use prompt_store::PromptBuilder;
 use remote::RemoteConnectionOptions;
@@ -71,14 +71,14 @@ use std::{
 use theme::{ActiveTheme, GlobalTheme, ThemeRegistry};
 use theme_settings::load_user_theme;
 use util::{
-    ResultExt, maybe,
+    ResultExt,
     paths::{PathStyle, SanitizedPath},
 };
 use uuid::Uuid;
 use workspace::{
     AppState, MultiWorkspace, PathList, SerializedWorkspaceLocation, SessionWorkspace, Toast,
     WorkspaceSettings, WorkspaceStore,
-    notifications::{NotificationId, NotifyResultExt},
+    notifications::NotificationId,
     restore_multiworkspace,
 };
 use zed::{
@@ -1775,7 +1775,6 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
         return;
     }
 
-    let mut task = None;
     let dev_container = request.dev_container;
     if !request.open_paths.is_empty() || !request.diff_paths.is_empty() {
         let app_state = app_state.clone();
@@ -1784,7 +1783,7 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
             &workspace::SerializedWorkspaceLocation::Local,
             cx,
         );
-        task = Some(cx.spawn(async move |cx| {
+        cx.spawn(async move |cx| {
             let paths_with_position =
                 derive_paths_with_position(app_state.fs.as_ref(), request.open_paths).await;
             let (_window, results) = open_paths_with_positions(
@@ -1805,7 +1804,8 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                 }
             }
             anyhow::Ok(())
-        }));
+        })
+        .detach_and_log_err(cx);
     }
 
 }
@@ -1865,7 +1865,6 @@ pub(crate) async fn restore_or_create_workspace(
     app_state: Arc<AppState>,
     cx: &mut AsyncApp,
 ) -> Result<()> {
-    let kvp = cx.update(|cx| KeyValueStore::global(cx));
     if let Some(multi_workspaces) = restorable_workspaces(cx, &app_state).await {
         let mut error_count = 0;
         for multi_workspace in multi_workspaces {
@@ -2007,7 +2006,7 @@ pub(crate) async fn restore_or_create_workspace(
 
 /// [ewfuse P4] 调试入口：窗口就绪后按环境变量派发一个动作，便于无可交互桌面时截图验收。
 /// 用法：EWFUSE_DEBUG_SURFACE=palette|project_panel|search|terminal
-fn maybe_debug_surface(window: &mut gpui::Window, cx: &mut gpui::App) {
+fn maybe_debug_surface(window: &mut gpui::Window, _cx: &mut gpui::App) {
     use gpui::Action as _;
 
     let Ok(surface) = std::env::var("EWFUSE_DEBUG_SURFACE") else {
@@ -2018,7 +2017,7 @@ fn maybe_debug_surface(window: &mut gpui::Window, cx: &mut gpui::App) {
         return;
     }
     // 用「下一帧 + 再下一帧」派发：第一帧完成布局与焦点，第二帧动作才有接收者。
-    window.on_next_frame(move |window, cx| {
+    window.on_next_frame(move |window, _cx| {
         let surface = surface.clone();
         window.on_next_frame(move |window, cx| match surface.as_str() {
             "palette" => {

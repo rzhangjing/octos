@@ -283,9 +283,7 @@ pub async fn serve(
                 let handle = tokio::spawn(async move {
                     let mut saw_stream = false;
                     let mut response_text = String::new();
-                    let mut cancelled = false;
-
-                    loop {
+                    let cancelled = loop {
                         tokio::select! {
                             event = run.events.recv() => {
                                 match event {
@@ -357,14 +355,14 @@ pub async fn serve(
                                 }
                             }
                             result = &mut run.task => {
-                                match result {
+                                break match result {
                                     Ok(Ok(task_result)) => {
                                         if !saw_stream && !task_result.output.is_empty() {
                                             send_text(&cx_task, &session_id, task_result.output.clone())?;
                                         } else if !saw_stream && !response_text.is_empty() {
                                             send_text(&cx_task, &session_id, response_text.clone())?;
                                         }
-                                        cancelled = false;
+                                        false
                                     }
                                     Ok(Err(message)) => {
                                         log::warn!("octos agent run failed: {message}");
@@ -376,17 +374,17 @@ pub async fn serve(
                                             &session_id,
                                             format!("⚠ octos 运行失败：{message}"),
                                         );
-                                        cancelled = false;
+                                        false
                                     }
                                     Err(join_error) => {
-                                        cancelled = join_error.is_cancelled();
+                                        let cancelled = join_error.is_cancelled();
                                         log::debug!("octos agent task ended: cancelled={cancelled}");
+                                        cancelled
                                     }
-                                }
-                                break;
+                                };
                             }
                         }
-                    }
+                    };
 
                     // 响应延迟到这里再发：让 dispatch 循环先腾出来处理 `session/cancel`。
                     activity::record(activity::AgentActivityKind::TurnFinished { cancelled });

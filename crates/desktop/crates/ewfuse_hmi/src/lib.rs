@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Action, App, AppContext as _, Bounds, Context, FocusHandle, Focusable, IntoElement, Render,
+    App, AppContext as _, Bounds, Context, FocusHandle, Focusable, IntoElement, Render,
     Size, Window, WindowBounds, WindowOptions, actions, div, prelude::*,
     px, size,
 };

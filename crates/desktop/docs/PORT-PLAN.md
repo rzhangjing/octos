@@ -386,3 +386,9 @@ members 223 → **219**；`cargo check/build -p ewfuse` 通过，exe 513.6 MB �
 - 产物：zip **185.4 MB**（ewfuse.exe 608.9 MB + ewfuse-cli.exe 23.8 MB）；`ewfuse-cli.exe --version` 可正确定位包内 `ewfuse.exe`。
 - 启动 release 包：`empty project`、207 MB RSS、stderr 为空。
 - 校验：vendor-zed 缺失 10 / 被改 276 / 未登记 0 / 漂移 0。
+### 第 49 轮：清理编译警告
+
+- 清单：删除未使用的 `livekit` patch；profile 包名改为 `gpui-pre-macros` / `gpui-pre-derive-refineable` / `gpui-pre-refineable`。
+- 代码：`octos_bridge` 的 `cancelled` 改为 loop 返回值；`ewfuse_hmi` 去掉 `Action`；`onboarding` 去掉未用导入、`_user_store`、3 个未挂载函数加 `allow(dead_code)`；`file_finder` 的 `Match::Channel` 加 `allow(dead_code)`；`ewfuse/main.rs` 清理 4 个导入、`kvp`、`task`（改 `detach_and_log_err`）、`_cx`。
+- 附带修复 `expected-changes.txt` 头部粘连导致 `vendor-zed` 误报的问题（重建为 ASCII 头 + 299 条）。
+- 验证：`cargo build` **0 warnings**；`cargo test -p octos_bridge` 11 passed；启动冒烟正常；vendor-zed 缺失 10 / 被改 276 / 未登记 0 / 漂移 0。

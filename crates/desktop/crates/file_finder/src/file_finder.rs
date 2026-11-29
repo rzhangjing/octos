@@ -469,6 +469,7 @@ enum Match {
     },
     Search(ProjectPanelOrdMatch),
     Absolute(PathBuf),
+    #[allow(dead_code)] // 云通道搜索已停用；保留变体以维持匹配分支的完整性
     Channel {
         channel_id: ChannelId,
         channel_name: SharedString,
