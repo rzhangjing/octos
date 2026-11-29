@@ -27,6 +27,8 @@ foreach ($line in $status) {
     # 集成改造：octos 新增的 ACP 库 crate + 随之变化的 Cargo.lock
     if ($line -match '^\?\?\s+crates/octos-acp-ipc(/|$)') { continue }
     if ($line -match '^ M\s+Cargo\.lock$') { continue }
+    # 打包产物：项目根 dist/
+    if ($line -match '^\?\?\s+dist(/|$)') { continue }
     $violations += $line
 }
 
@@ -36,7 +38,7 @@ if ($violations.Count -gt 0) {
     exit 1
 }
 
-$diff = & $git -C $repo diff --stat -- . ':(exclude)crates/desktop' ':(exclude)crates/ewfuse' ':(exclude)crates/octos-acp-ipc' ':(exclude)Cargo.toml' ':(exclude)Cargo.lock'
+$diff = & $git -C $repo diff --stat -- . ':(exclude)crates/desktop' ':(exclude)crates/ewfuse' ':(exclude)crates/octos-acp-ipc' ':(exclude)Cargo.toml' ':(exclude)Cargo.lock' ':(exclude)dist'
 if ($diff) {
     Write-Host 'VIOLATION: tracked files outside crates/desktop were modified' -ForegroundColor Red
     $diff | Select-Object -First 40 | ForEach-Object { Write-Host "  $_" }

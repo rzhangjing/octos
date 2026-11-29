@@ -10,7 +10,7 @@
 param(
     [switch]$Release,
     [switch]$SkipBuild,
-    [string]$OutRoot = "E:\Rust\octos\crates\desktop\dist"
+    [string]$OutRoot = "E:\Rust\octos\dist"
 )
 
 $ErrorActionPreference = "Stop"
