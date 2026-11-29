@@ -577,3 +577,21 @@ zed_actions = { codegen-units = 1 }
 
 [workspace.metadata.dylint]
 libraries = [{ path = "crates/desktop/tooling/lints" }]
+
+[profile.release]
+# 说明：lto = "thin" + codegen-units = 1 在本机 rustc 1.98.1-gnu 上编译 editor/agent_ui
+# 会触发 STATUS_STACK_BUFFER_OVERRUN（rustc 崩溃）。发布档改为不启用 LTO、编译单元 16，
+# 换取可用性；需要极限优化时可用 `RUSTFLAGS`/自定义 profile 单独验证。
+debug = 0
+strip = "symbols"
+lto = false
+codegen-units = 16
+
+[profile.release.package]
+ewfuse = { codegen-units = 16 }
+
+[profile.release-fast]
+inherits = "release"
+debug = "full"
+lto = false
+codegen-units = 16

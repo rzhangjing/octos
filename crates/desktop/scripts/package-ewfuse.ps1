@@ -83,7 +83,19 @@ Set-Content -Path (Join-Path $stage "ewfuse.cmd") -Value $launcher -Encoding ASC
 $zip = Join-Path $OutRoot "$packageName.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Write-Host "[package] 压缩到 $zip"
-Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+# 用 bsdtar（Windows 自带 tar.exe）生成 zip：Compress-Archive 对超过 2GB 的单个文件会抛 IOException。
+$tar = (Get-Command tar.exe -ErrorAction SilentlyContinue)
+if ($tar) {
+    Push-Location $stage
+    try {
+        & $tar.Source -a -c -f $zip *
+        if ($LASTEXITCODE -ne 0) { throw "tar 压缩失败（exit $LASTEXITCODE）" }
+    } finally {
+        Pop-Location
+    }
+} else {
+    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+}
 
 $sizeMb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Host "[package] 完成：$zip（$sizeMb MB）"
