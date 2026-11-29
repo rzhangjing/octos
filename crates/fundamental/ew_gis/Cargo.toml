@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "ew_gis"
 version = "0.1.0"
 edition = "2024"
@@ -24,14 +24,19 @@ geojson = "0.24"
 # command-stream reader) is needed, so the default GeoJSON/WKT/SVG converters
 # stay out of the build.
 geozero = { version = "0.15", default-features = false, features = ["with-mvt"] }
-
+# Label text: shaping, fallback and glyph rasterisation for the label pass.
+cosmic-text = "0.12"
+# Rasterise vector icons into the icon atlas at runtime; raster icons (PNG) go
+# through `image`. Icons are small and cached by name, so this stays cheap.
+resvg = { version = "0.46", default-features = false, features = ["text", "memmap-fonts"] }
+tiny-skia = "0.11"
 
 [features]
 # Presenting into the host's renderer through a shared D3D12 texture.
 #
 # Only meaningful when this crate is built as part of the host (`crates/zed`),
-# which links wgpu 30. This workspace pins wgpu 29, whose HAL has a different
-# EXTERNAL-memory API, so the module is compiled only for the host build.
+# which links wgpu 30. This workspace pins the same wgpu revision, whose HAL
+# provides the EXTERNAL-memory API the module needs.
 host-shared = ["dep:windows"]
 
 [target.'cfg(target_os = "windows")'.dependencies]

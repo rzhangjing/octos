@@ -5,9 +5,9 @@ pub mod procedural;
 pub mod provider;
 pub mod worker;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::gpu::GpuContext;
 use crate::gpu::texture::TileArray;
@@ -17,10 +17,23 @@ use worker::TileWorker;
 
 pub const MAX_UPLOADS_PER_FRAME: usize = 4;
 
+/// How long a tile that failed to load stays out of the request queue.
+///
+/// Without the pause a failing host would be retried every frame, and its
+/// throttling would never clear; with it the cell keeps showing its parent
+/// tile and quietly recovers a few seconds later.
+const RETRY_FAILED_AFTER: Duration = Duration::from_secs(4);
+
 pub struct TileSystem {
     pub array: TileArray,
     worker: TileWorker,
     requested: HashSet<TileId>,
+    /// Tiles that failed to load, with the time of the failure.
+    failed: HashMap<TileId, Instant>,
+    /// Set while a wheel zoom is gliding: the LOD level changes every frame, so
+    /// issuing requests then would fetch a level that is already obsolete by the
+    /// time it arrives. Requests resume as soon as the glide ends.
+    gliding: bool,
     pub total_uploaded: u64,
     pub total_requested: u64,
     pub last_origin: Option<TileOrigin>,
@@ -70,22 +83,59 @@ impl TileSystem {
             world_source,
             world_generation_ms
         );
-        Self {
+        let mut system = Self {
             array,
             worker: TileWorker::spawn(provider, thread_count),
             requested: HashSet::with_capacity(256),
+            failed: HashMap::new(),
+            gliding: false,
             total_uploaded: 0,
             total_requested: 0,
             last_origin: None,
+        };
+        system.pin_coarse_levels();
+        system
+    }
+
+    /// Fetch the coarse levels up front (z0..=2 is 21 tiles).
+    ///
+    /// Every deeper tile falls back to one of these while the next level loads,
+    /// so having them resident from the first frame means a zoom-out always
+    /// shows OSM instead of the procedural world base.
+    fn pin_coarse_levels(&mut self) {
+        for z in 0..=crate::gpu::texture::PROTECTED_MAX_Z {
+            let count = TileId::count(z);
+            for y in 0..count {
+                for x in 0..count {
+                    self.request(TileId::new(z, x, y));
+                }
+            }
         }
     }
 
+    /// Tell the system whether a wheel zoom is gliding.
+    ///
+    /// While gliding the visible LOD changes almost every frame, so requesting
+    /// the current level would fetch tiles that are already the wrong level when
+    /// they arrive. The scene keeps drawing the resident parents meanwhile, and
+    /// the request resumes the moment the glide ends.
+    pub fn set_gliding(&mut self, gliding: bool) {
+        self.gliding = gliding;
+    }
+
     /// Queue a tile for background production if it is neither resident nor
-    /// already in flight.
+    /// already in flight, and its last failure is old enough to retry.
     pub fn request(&mut self, id: TileId) {
-        if self.array.contains(id) || !self.requested.insert(id) {
+        if self.gliding || self.array.contains(id) || self.requested.contains(&id) {
             return;
         }
+        if let Some(failed_at) = self.failed.get(&id) {
+            if failed_at.elapsed() < RETRY_FAILED_AFTER {
+                return;
+            }
+            self.failed.remove(&id);
+        }
+        self.requested.insert(id);
         self.worker.request(id);
         self.total_requested += 1;
     }
@@ -99,6 +149,16 @@ impl TileSystem {
                 break;
             };
             self.requested.remove(&ready.id);
+            if ready.failed {
+                log::debug!(
+                    "tile {:?} unavailable; keeping the parent tile and retrying in {}s",
+                    ready.id,
+                    RETRY_FAILED_AFTER.as_secs()
+                );
+                self.failed.insert(ready.id, Instant::now());
+                continue;
+            }
+            self.failed.remove(&ready.id);
             if self.array.upload(gpu, ready.id, &ready.rgba).is_some() {
                 self.total_uploaded += 1;
                 uploaded += 1;
