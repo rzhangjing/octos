@@ -53,3 +53,13 @@ zed 在 Windows 上走 `host-shared`（D3D12 共享纹理 + `gpui::ExternalSurfa
 
 `crates/fundamental/` 随仓库提交（123 个文件，含 7 个 crate 的源码、文档、示例与 assets；
 其 `target/` 已在 `.gitignore` 中忽略）。
+
+## 构建磁盘说明
+
+集成后 debug 产物明显增大（`ewfuse.exe` 607 MB → **760 MB**，多了 ew_gis/wgpu/burn 依赖）。
+本机 `target/debug` 一度达到 143 GB（其中 incremental 86 GB、release 35 GB），
+一度导致 `cargo build` 报 `os error 112（磁盘空间不足）`。处理：
+
+- 删除 `target/release`（release 包已产出在 `dist/`，需要时用 `package-ewfuse.ps1 -Release` 重建）；
+- 删除 `target/debug/incremental`；
+- 释放后剩余 115 GB，全量 `cargo build` 4.9 分钟通过、**0 warnings**。
