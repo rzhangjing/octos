@@ -41,15 +41,16 @@
 mod renderer;
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::ViewerKey;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
-    Action, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle, Focusable,
-    EventEmitter, ImageSource, IntoElement, KeyDownEvent, MouseButton, ObjectFit, Pixels, Point, Render,
-    RenderImage, ScrollDelta, Size, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
-    actions, div, img, prelude::*, px, size,
+    Action, App, AppContext as _, AsyncWindowContext, Bounds, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent, MouseButton, ObjectFit, Pixels,
+    Point, Render, RenderImage, ScrollDelta, Size, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowOptions, actions, div, img, prelude::*, px, size,
 };
 use smallvec::SmallVec;
 use ui::IconName;
@@ -154,6 +155,15 @@ pub struct EwGisView {
     /// the internal resolution and upscales — so coordinate mapping has to use
     /// what arrived, not what was asked for.
     presented_size: (u32, u32),
+    /// Bounds of the painted view in window coordinates (set during prepaint).
+    bounds: Option<Bounds<Pixels>>,
+    /// Bumped on every bounds change; stale debounce timers compare against it.
+    resize_generation: u64,
+    /// Last time a frame reached the view; the redraw watchdog reads this.
+    last_frame_at: Instant,
+    /// Dock panels use the CPU readback path: resizing a shared D3D12 texture
+    /// while the host owns a frame is what wedged the window.
+    embedded: bool,
     focus_handle: FocusHandle,
 }
 
@@ -185,19 +195,23 @@ impl EwGisView {
             input: None,
             requested_size: (0, 0),
             presented_size: (0, 0),
+            bounds: None,
+            resize_generation: 0,
+            last_frame_at: Instant::now(),
+            embedded: !take_focus,
             focus_handle,
         }
     }
 
     /// Start the renderer and its frame-collection task, once.
-    fn ensure_renderer(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn ensure_renderer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.renderer.is_some() {
             return;
         }
 
-        let (width, height) = target_frame_size(window);
+        let (width, height) = self.frame_size(window);
         self.requested_size = (width, height);
-        let (renderer, feed) = Renderer::start(width, height);
+        let (renderer, feed) = Renderer::start_with(width, height, !self.embedded);
         self.input = Some(renderer.input());
         self.renderer = Some(renderer);
         log::info!("[ew-gis] starting the headless viewer at {width}x{height}");
@@ -208,26 +222,112 @@ impl EwGisView {
         // cannot block a paint.
         cx.spawn(async move |view, cx| collect_frames(view, feed, cx).await)
             .detach();
+
+        // The shared-texture handshake is paced by the host's paint. If a
+        // resize or a busy frame leaves the host holding the last frame, the
+        // renderer stops publishing and the window has nothing to repaint;
+        // a slow watchdog repaint breaks that cycle instead of wedging.
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let alive = view
+                    .update(cx, |view, cx| {
+                        if view.last_frame_at.elapsed() >= Duration::from_millis(200) {
+                            view.last_frame_at = Instant::now();
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
-    /// Keep the renderer's frame size in step with the window.
+    /// Ask the renderer to resize once the user stops dragging.
     ///
-    /// The frame is in physical pixels so the map is sharp on a high-DPI
-    /// display; a resize sends one command, not one per paint, and the old
-    /// frame stays on screen (stretched) until the new size arrives.
-    fn sync_frame_size(&mut self, window: &Window) {
-        let Some(input) = self.input.as_ref() else {
-            return;
-        };
-        let wanted = target_frame_size(window);
+    /// Sending a resize for every mouse move made the render thread tear down
+    /// and rebuild its GPU targets dozens of times a second, which froze the
+    /// window and flashed between the old and new frames. The panel keeps
+    /// showing the old frame (letterboxed) while the timer runs; only the last
+    /// size of a drag is sent.
+    fn schedule_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.resize_generation = self.resize_generation.wrapping_add(1);
+        let generation = self.resize_generation;
+        cx.spawn_in(window, async move |view, cx| {
+            loop {
+                cx.background_executor().timer(RESIZE_DEBOUNCE).await;
+                // A dock splitter drag keeps the left button down while the
+                // bounds change. Resizing GPU targets mid-gesture is what
+                // wedged the window, so wait for the release first.
+                if !left_mouse_button_down() {
+                    break;
+                }
+            }
+            view.update_in(cx, |view, window, _cx| {
+                if view.resize_generation == generation {
+                    let size = view
+                        .bounds
+                        .map(|bounds| bounds.size)
+                        .unwrap_or_else(|| window.viewport_size());
+                    view.sync_frame_size_to(size, window);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The size actually available to the viewer, in logical pixels.
+    ///
+    /// In a dock panel this is the panel's rectangle, not the whole window;
+    /// using the window here is what made a resized panel stretch the map.
+    fn current_view_size(&self, window: &Window) -> Size<Pixels> {
+        self.bounds
+            .map(|bounds| bounds.size)
+            .filter(|size| size.width > Pixels::ZERO && size.height > Pixels::ZERO)
+            .unwrap_or_else(|| window.viewport_size())
+    }
+
+    fn frame_size(&self, window: &Window) -> (u32, u32) {
+        device_frame_size(self.current_view_size(window), window.scale_factor())
+    }
+
+    fn sync_frame_size_to(&mut self, size: Size<Pixels>, window: &Window) {
+        let wanted = device_frame_size(size, window.scale_factor());
         if wanted == self.requested_size {
             return;
         }
         self.requested_size = wanted;
-        let _ = input.unbounded_send(ViewerInput::Resize {
-            width: wanted.0,
-            height: wanted.1,
-        });
+        if let Some(input) = self.input.as_ref() {
+            let _ = input.unbounded_send(ViewerInput::Resize {
+                width: wanted.0,
+                height: wanted.1,
+            });
+        }
+    }
+
+    fn observe_bounds(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.bounds;
+        self.bounds = Some(bounds);
+        match previous {
+            // First paint: match the panel immediately instead of flashing a
+            // frame rendered at the whole window's size.
+            None => self.sync_frame_size_to(bounds.size, window),
+            Some(previous) if previous.size != bounds.size => {
+                self.schedule_resize(window, cx);
+            }
+            Some(_) => {}
+        }
     }
 }
 
@@ -247,6 +347,7 @@ async fn collect_frames(view: WeakEntity<EwGisView>, mut feed: FrameFeed, cx: &m
             let previous = view.image.take();
             match message {
                 FrameMessage::Frame(frame) => {
+                    view.last_frame_at = Instant::now();
                     view.presented_size = (frame.width, frame.height);
                     view.image = Some(frame_to_render_image(frame));
                     view.error = None;
@@ -257,6 +358,7 @@ async fn collect_frames(view: WeakEntity<EwGisView>, mut feed: FrameFeed, cx: &m
                 }
                 #[cfg(target_os = "windows")]
                 FrameMessage::Shared(frame) => {
+                    view.last_frame_at = Instant::now();
                     view.presented_size = (frame.width, frame.height);
                     view.shared = Some(frame);
                     view.error = None;
@@ -289,7 +391,6 @@ impl Focusable for EwGisView {
 impl Render for EwGisView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_renderer(window, cx);
-        self.sync_frame_size(window);
 
         let image = self.image.clone();
         let error = self.error.clone();
@@ -302,6 +403,11 @@ impl Render for EwGisView {
         let focus_handle = self.focus_handle.clone();
         let frame = self.presented_size;
         let scale = window.scale_factor();
+        let view_bounds = self.bounds.unwrap_or(Bounds {
+            origin: Point::default(),
+            size: window.viewport_size(),
+        });
+        let fitted = fitted_size(view_bounds.size, frame);
 
         #[cfg(target_os = "windows")]
         let shared = self.shared;
@@ -312,30 +418,47 @@ impl Render for EwGisView {
             #[cfg(target_os = "windows")]
             (_, _, Some(shared)) => div()
                 .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(
-                    gpui::surface(gpui::ExternalSurface {
-                        texture: shared.texture,
-                        fence: shared.fence,
-                        ack_fence: shared.ack_fence,
-                        fence_value: shared.fence_value,
-                        generation: shared.generation,
-                    })
-                    .size_full(),
+                    div()
+                        .flex_none()
+                        .w(fitted.width)
+                        .h(fitted.height)
+                        .child(
+                            gpui::surface(gpui::ExternalSurface {
+                                texture: shared.texture,
+                                fence: shared.fence,
+                                ack_fence: shared.ack_fence,
+                                fence_value: shared.fence_value,
+                                generation: shared.generation,
+                            })
+                            .size_full(),
+                        ),
                 )
                 .into_any_element(),
             (Some(image), _, _) => div()
                 .size_full()
                 .child(
                     img(ImageSource::Render(image))
-                        .object_fit(ObjectFit::Contain)
+                        .object_fit(ObjectFit::Cover)
                         .size_full(),
                 )
                 .into_any_element(),
             (None, Some(error), _) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_color(gpui::white())
                 .child(format!("EW GIS could not start: {error}"))
                 .into_any_element(),
             (None, None, _) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_color(gpui::white())
                 .child("Loading EW GIS…")
                 .into_any_element(),
@@ -344,18 +467,30 @@ impl Render for EwGisView {
         div()
             .size_full()
             .bg(gpui::black())
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
             .track_focus(&self.focus_handle)
+            .on_children_prepainted(cx.processor(
+                |view: &mut EwGisView, children: Vec<Bounds<Pixels>>, window, cx| {
+                    if let Some(bounds) = children.last().copied() {
+                        view.observe_bounds(bounds, window, cx);
+                    }
+                },
+            ))
             .child(content)
             .on_mouse_down(MouseButton::Left, {
                 let input = input.clone();
                 let focus_handle = focus_handle.clone();
                 move |event, window, cx| {
                     focus_handle.focus(window, cx);
-                    let position =
-                        viewer_position(event.position, window.viewport_size(), frame, scale);
+                    let position = viewer_position(
+                        local_position(event.position, view_bounds.origin),
+                        view_bounds.size,
+                        frame,
+                        scale,
+                    );
                     // The press position matters as much as the button: the
                     // viewer picks the shape under the cursor on the press.
                     forward(
@@ -391,9 +526,13 @@ impl Render for EwGisView {
             })
             .on_mouse_move({
                 let input = input.clone();
-                move |event, window, _cx| {
-                    let position =
-                        viewer_position(event.position, window.viewport_size(), frame, scale);
+                move |event, _window, _cx| {
+                    let position = viewer_position(
+                        local_position(event.position, view_bounds.origin),
+                        view_bounds.size,
+                        frame,
+                        scale,
+                    );
                     forward(
                         &input,
                         ViewerInput::Cursor {
@@ -405,7 +544,7 @@ impl Render for EwGisView {
             })
             .on_scroll({
                 let input = input.clone();
-                move |event, window, _cx| {
+                move |event, _window, _cx| {
                     let lines = match event.delta {
                         // GPUI's line delta and the viewer's wheel agree on
                         // sign: positive is scrolling up, away from the user,
@@ -421,8 +560,12 @@ impl Render for EwGisView {
                     }
                     // Where the wheel was, so the viewer's cursor agrees with
                     // the frame it is scrolling over.
-                    let position =
-                        viewer_position(event.position, window.viewport_size(), frame, scale);
+                    let position = viewer_position(
+                        local_position(event.position, view_bounds.origin),
+                        view_bounds.size,
+                        frame,
+                        scale,
+                    );
                     forward(
                         &input,
                         ViewerInput::Cursor {
@@ -463,6 +606,14 @@ fn viewer_key(event: &KeyDownEvent) -> Option<ViewerKey> {
     }
 }
 
+/// Convert a window-space position into the view's local coordinates.
+fn local_position(position: Point<Pixels>, origin: Point<Pixels>) -> Point<Pixels> {
+    Point {
+        x: position.x - origin.x,
+        y: position.y - origin.y,
+    }
+}
+
 /// Forward one event to the viewer, if the renderer has started.
 ///
 /// A no-op before the first paint, which is also when the renderer is created;
@@ -476,24 +627,80 @@ fn forward(input: &Option<UnboundedSender<ViewerInput>>, event: ViewerInput) {
     }
 }
 
+/// True while the left mouse button is held.
+///
+/// GPUI does not expose the platform button state, and a dock splitter drag is
+/// exactly the case where a resize must not touch GPU targets mid-gesture.
+#[cfg(target_os = "windows")]
+fn left_mouse_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn left_mouse_button_down() -> bool {
+    false
+}
+
+/// How long a resize waits for the drag to stop.
+///
+/// Resizing the wgpu surface is expensive and every intermediate size would be
+/// discarded anyway; one resize after the drag keeps the UI responsive.
+const RESIZE_DEBOUNCE: Duration = Duration::from_millis(250);
+
 /// The frame size to ask the renderer for, in physical pixels.
 ///
-/// This is the window's own size; the renderer's adaptive controller decides
-/// what it actually renders (a 4K window is presented at roughly 1080p and
-/// upscaled). Keeping the request at the window's size means a window resize is
-/// the only thing that changes it — the controller's scale is the renderer's
-/// business, and it reports the resulting size back with every frame.
-fn target_frame_size(window: &Window) -> (u32, u32) {
-    let viewport = window.viewport_size();
-    let device = viewport.to_device_pixels(window.scale_factor());
-    (device.width.0.max(1) as u32, device.height.0.max(1) as u32)
+/// This is the size of the view's own rectangle (the dock panel when embedded),
+/// not the whole window. The renderer's adaptive controller decides what it
+/// actually renders (a 4K view is presented at roughly 1080p and upscaled); the
+/// controller's scale is the renderer's business, and it reports the resulting
+/// size back with every frame.
+fn device_frame_size(size: Size<Pixels>, scale: f32) -> (u32, u32) {
+    let device = size.to_device_pixels(scale);
+    (
+        device.width.0.max(1) as u32,
+        device.height.0.max(1) as u32,
+    )
+}
+
+/// Cover `view_size` with the frame's aspect ratio.
+///
+/// While the renderer catches up with a panel resize the old frame is cropped
+/// instead of stretched or letterboxed; once the resize lands the crop is exact.
+fn fitted_size(view_size: Size<Pixels>, frame: (u32, u32)) -> Size<Pixels> {
+    let (frame_width, frame_height) = frame;
+    if frame_width == 0
+        || frame_height == 0
+        || view_size.width <= Pixels::ZERO
+        || view_size.height <= Pixels::ZERO
+    {
+        return view_size;
+    }
+    let frame_aspect = frame_width as f32 / frame_height as f32;
+    let view_aspect = view_size.width.as_f32() / view_size.height.as_f32();
+    if !view_aspect.is_finite() || view_aspect <= 0.0 {
+        return view_size;
+    }
+    if view_aspect > frame_aspect {
+        // Wider than the frame: fill the width and crop the extra height.
+        Size {
+            width: view_size.width,
+            height: px(view_size.width.as_f32() / frame_aspect),
+        }
+    } else {
+        // Taller than the frame: fill the height and crop the extra width.
+        Size {
+            width: px(view_size.height.as_f32() * frame_aspect),
+            height: view_size.height,
+        }
+    }
 }
 
 /// Map a position in this window (logical pixels) to the viewer's own frame
 /// coordinates (physical pixels).
 ///
-/// The image is drawn by `ObjectFit::Contain` in the window's full size, so it
-/// is scaled by the smaller of the two ratios and centred. The frame itself is
+/// The image is drawn with `ObjectFit::Cover` inside the view's rectangle, so it
+/// is scaled by the larger of the two ratios and centred. The frame itself is
 /// in physical pixels, hence the final scale factor.
 fn viewer_position(
     position: Point<Pixels>,
@@ -508,8 +715,9 @@ fn viewer_position(
     };
     let frame_width = frame.0.max(1) as f32 / scale;
     let frame_height = frame.1.max(1) as f32 / scale;
+    // Cover: the larger ratio fills the view, cropping the other axis.
     let fit = (viewport.width.as_f32() / frame_width)
-        .min(viewport.height.as_f32() / frame_height)
+        .max(viewport.height.as_f32() / frame_height)
         .max(f32::EPSILON);
     let origin_x = (viewport.width.as_f32() - frame_width * fit) / 2.0;
     let origin_y = (viewport.height.as_f32() - frame_height * fit) / 2.0;
@@ -609,13 +817,13 @@ mod tests {
         );
         assert_eq!((centred.x.as_f32(), centred.y.as_f32()), (10.0, 20.0));
 
-        // A window twice as wide: the image starts 640 px in, so a point at the
-        // window's centre is the frame's centre.
+        // A window twice as wide (but the same height): the image starts 640 px
+        // in, so a point 100 px into the image is the frame's 100 px.
         let wide = viewer_position(
-            gpui::point(px(640.0 + 100.0), px(360.0 + 50.0)),
+            gpui::point(px(640.0 + 100.0), px(50.0)),
             Size {
                 width: px(2560.0),
-                height: px(1440.0),
+                height: px(720.0),
             },
             frame,
             1.0,
@@ -686,6 +894,54 @@ mod tests {
     fn the_viewer_starts_on_the_2d_plane() {
         use ew_gis::scene::SceneMode;
         assert_eq!(SceneMode::Plane.label(), "2D Plane");
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn should_cover_when_view_is_wider_than_frame() {
+        // A 16:9 frame in a 2:1 view fills the width and crops the height.
+        let fitted = fitted_size(
+            Size {
+                width: px(800.),
+                height: px(400.),
+            },
+            (1600, 900),
+        );
+        assert_close(fitted.width.as_f32(), 800.0);
+        assert_close(fitted.height.as_f32(), 450.0);
+    }
+
+    #[test]
+    fn should_cover_when_view_is_taller_than_frame() {
+        // A 16:9 frame in a 1:2 view fills the height and crops the width.
+        let fitted = fitted_size(
+            Size {
+                width: px(400.),
+                height: px(800.),
+            },
+            (1600, 900),
+        );
+        assert_close(fitted.width.as_f32(), 1422.22);
+        assert_close(fitted.height.as_f32(), 800.0);
+    }
+
+    #[test]
+    fn should_fill_view_when_aspect_matches_frame() {
+        let fitted = fitted_size(
+            Size {
+                width: px(640.),
+                height: px(360.),
+            },
+            (1280, 720),
+        );
+        assert_close(fitted.width.as_f32(), 640.0);
+        assert_close(fitted.height.as_f32(), 360.0);
     }
 }
 

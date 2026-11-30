@@ -244,7 +244,13 @@ impl Renderer {
     /// Start the render thread. Returns immediately; the first frame arrives
     /// only after the headless wgpu device, the tile atlas and the globe have
     /// been created, which takes a moment.
-    pub fn start(width: u32, height: u32) -> (Self, FrameFeed) {
+    /// `prefer_shared` is false for a dock panel: resizing the shared target
+    /// while the host still samples it deadlocks, so panels use readback.
+    pub fn start_with(
+        width: u32,
+        height: u32,
+        prefer_shared: bool,
+    ) -> (Self, FrameFeed) {
         let (frame_tx, frames) = mpsc::channel(1);
         let (input, input_rx) = mpsc::unbounded();
         let running = Arc::new(AtomicBool::new(true));
@@ -264,6 +270,7 @@ impl Renderer {
                     thread_pending,
                     width,
                     height,
+                    prefer_shared,
                 );
             })
             .ok();
@@ -359,6 +366,7 @@ fn run(
     pending: Arc<AtomicBool>,
     width: u32,
     height: u32,
+    prefer_shared: bool,
 ) {
     let settings = Settings::from_env();
     let mut adapter = Adapter::new(width, height, &settings);
@@ -391,7 +399,9 @@ fn run(
     );
 
     #[cfg(target_os = "windows")]
-    if let Some(shared) = SharedTarget::try_new(&viewer.gpu, frame_width, frame_height) {
+    if prefer_shared
+        && let Some(shared) = SharedTarget::try_new(&viewer.gpu, frame_width, frame_height)
+    {
         log::info!(
             "[ew-gis] presenting through a shared D3D12 texture at {frame_width}x{frame_height}"
         );
@@ -544,20 +554,37 @@ fn run_shared(
     let started = Instant::now();
     let mut sent = 0u64;
     let mut measured_from = Instant::now();
+    let mut pending_resize: Option<(u32, u32)> = None;
     while running.load(Ordering::Relaxed) {
         while let Ok(event) = input.try_recv() {
             match event {
+                // Never swap the shared target while the host still samples an
+                // older frame: dropping those textures wedges the window. Keep
+                // rendering the old size until the host has acknowledged the
+                // last frame, then resize once.
                 ViewerInput::Resize { width, height } => {
-                    viewer.resize(width, height);
-                    match SharedTarget::try_new(&viewer.gpu, width, height) {
-                        Some(next) => shared = next,
-                        None => log::warn!(
-                            "[ew-gis] could not recreate the shared texture at {width}x{height}; \
-                             keeping the previous one"
-                        ),
-                    }
+                    pending_resize = Some((width, height));
                 }
                 other => apply(viewer, other),
+            }
+        }
+
+        if let Some((width, height)) = pending_resize {
+            if shared.is_idle() {
+                viewer.resize(width, height);
+                match SharedTarget::try_new(&viewer.gpu, width, height) {
+                    Some(next) => {
+                        shared = next;
+                        pending_resize = None;
+                    }
+                    None => {
+                        log::warn!(
+                            "[ew-gis] could not recreate the shared texture at {width}x{height}; \
+                             keeping the previous one"
+                        );
+                        pending_resize = None;
+                    }
+                }
             }
         }
 

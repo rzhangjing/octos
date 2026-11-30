@@ -271,6 +271,15 @@ mod windows_impl {
             self.skipped
         }
 
+        /// True when the host has drawn every frame published so far.
+        ///
+        /// Recreating this target (and dropping its textures) while the host
+        /// still samples an older one is what wedged the window on resize; the
+        /// render loop calls this before it swaps in a new target.
+        pub fn is_idle(&self) -> bool {
+            unsafe { self.ack_fence.GetCompletedValue() >= self.frame }
+        }
+
         /// Signal the fence on the render queue, **after** the frame's work has
         /// been submitted.
         ///

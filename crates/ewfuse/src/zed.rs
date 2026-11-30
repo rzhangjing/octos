@@ -5871,7 +5871,7 @@ mod tests {
         })
     }
 
-    actions!(test_only, [ActionA, ActionB]);
+    actions!(test_only, [ActionA, ActionB, Start]);
 
     /// The actions the emacs keymap resolves for `keystroke` in `context`.
     fn emacs_bindings_for(keystroke: &str, context: &str, cx: &mut TestAppContext) -> Vec<String> {
