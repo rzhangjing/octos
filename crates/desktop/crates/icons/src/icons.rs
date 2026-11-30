@@ -122,6 +122,7 @@ pub enum IconName {
     ExpandDown,
     ExpandUp,
     ExpandVertical,
+    EwGis,
     Eye,
     EyeOff,
     FastForward,

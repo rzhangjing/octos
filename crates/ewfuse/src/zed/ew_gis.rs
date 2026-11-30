@@ -46,11 +46,17 @@ use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::ViewerKey;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
-    App, AppContext as _, Context, FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent,
-    MouseButton, ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta, Size, TitlebarOptions,
-    WeakEntity, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, size,
+    Action, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle, Focusable,
+    EventEmitter, ImageSource, IntoElement, KeyDownEvent, MouseButton, ObjectFit, Pixels, Point, Render,
+    RenderImage, ScrollDelta, Size, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
+    actions, div, img, prelude::*, px, size,
 };
 use smallvec::SmallVec;
+use ui::IconName;
+use workspace::dock::{DockPosition, PanelEvent};
+use workspace::{Panel, Workspace};
+
+actions!(ew_gis, [TogglePanel]);
 
 #[cfg(target_os = "windows")]
 use ew_gis::gpu::shared::SharedFrame;
@@ -61,6 +67,13 @@ pub const ENV_OPEN: &str = "ZED_EW_GIS_OPEN";
 
 /// Registers the startup override, if any. Called once from `zed::init`.
 pub fn init(cx: &mut App) {
+    cx.observe_new(|workspace: &mut Workspace, _, _| {
+        workspace.register_action(|workspace, _: &TogglePanel, window, cx| {
+            workspace.toggle_panel_focus::<EwGisPanel>(window, cx);
+        });
+    })
+    .detach();
+
     if std::env::var(ENV_OPEN).is_ok_and(|value| value != "0") {
         log::info!("[ew-gis] opening the viewer at startup ({ENV_OPEN})");
         cx.defer(open);
@@ -146,11 +159,23 @@ pub struct EwGisView {
 
 impl EwGisView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_focus(window, cx, true)
+    }
+
+    /// Create the viewer. `take_focus` is false when it is embedded in a dock
+    /// panel, so loading the panel at startup cannot steal focus from the editor.
+    pub(crate) fn new_with_focus(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        take_focus: bool,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         // Keyboard input (Tab, Delete, Ctrl+Z, Esc) is delivered to the focused
-        // element's chain. This view is the only thing in the window, so it
-        // takes focus as soon as it exists; a click takes it again.
-        focus_handle.focus(window, cx);
+        // element's chain. In the standalone window the viewer takes focus as
+        // soon as it exists; a click takes it again.
+        if take_focus {
+            focus_handle.focus(window, cx);
+        }
         Self {
             image: None,
             #[cfg(target_os = "windows")]
@@ -661,5 +686,109 @@ mod tests {
     fn the_viewer_starts_on_the_2d_plane() {
         use ew_gis::scene::SceneMode;
         assert_eq!(SceneMode::Plane.label(), "2D Plane");
+    }
+}
+
+
+/// Dockable EW GIS panel for the main window's left dock.
+pub struct EwGisPanel {
+    view: Entity<EwGisView>,
+    focus_handle: FocusHandle,
+    active: bool,
+}
+
+impl EwGisPanel {
+    pub async fn load(
+        workspace: WeakEntity<Workspace>,
+        mut cx: AsyncWindowContext,
+    ) -> anyhow::Result<Entity<Self>> {
+        workspace.update_in(&mut cx, |_workspace, window, cx| {
+            let view = cx.new(|cx| EwGisView::new_with_focus(window, cx, false));
+            let focus_handle = view.read(cx).focus_handle(cx);
+            cx.new(|_| Self {
+                view,
+                focus_handle,
+                active: false,
+            })
+        })
+    }
+}
+
+impl Panel for EwGisPanel {
+    fn persistent_name() -> &'static str {
+        "EW GIS"
+    }
+
+    fn panel_key() -> &'static str {
+        "EWGisPanel"
+    }
+
+    fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
+        DockPosition::Left
+    }
+
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        matches!(
+            position,
+            DockPosition::Left | DockPosition::Right | DockPosition::Bottom
+        )
+    }
+
+    fn set_position(
+        &mut self,
+        _position: DockPosition,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    fn default_size(&self, _window: &Window, _cx: &App) -> Pixels {
+        px(520.)
+    }
+
+    fn min_size(&self, _window: &Window, _cx: &App) -> Option<Pixels> {
+        Some(px(320.))
+    }
+
+    fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
+        Some(IconName::EwGis)
+    }
+
+    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
+        Some("态势")
+    }
+
+    fn toggle_action(&self) -> Box<dyn Action> {
+        Box::new(TogglePanel)
+    }
+
+    fn activation_priority(&self) -> u32 {
+        5
+    }
+
+    fn starts_open(&self, _window: &Window, _cx: &App) -> bool {
+        false
+    }
+
+    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.active = active;
+        if active {
+            self.focus_handle.focus(window, cx);
+        }
+    }
+}
+
+impl Focusable for EwGisPanel {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EventEmitter<PanelEvent> for EwGisPanel {}
+
+impl Render for EwGisPanel {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let _ = self.active;
+        div().size_full().child(self.view.clone())
     }
 }
