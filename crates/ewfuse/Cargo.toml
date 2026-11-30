@@ -59,7 +59,8 @@ path = "src/visual_test_runner.rs"
 required-features = ["visual-tests"]
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }
+admin = { path = "../admin" }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "net"] }
 # [ewfuse × octos] S1：把 octos 运行时以库形式链入（关掉浏览器/impersonate 等重特性）
 octos-core  = { path = "../octos-core" }
 octos-agent = { path = "../octos-agent", default-features = false }
@@ -98,6 +99,12 @@ copilot_ui = { path = "../desktop/crates/copilot_ui" }
 crashes = { path = "../desktop/crates/crashes" }
 db = { path = "../desktop/crates/db" }
 dev_container = { path = "../desktop/crates/dev_container" }
+dm-core = { path = "../dameng/dm-core" }
+dm-dpi = { path = "../dameng/dm-dpi" }
+dm-error = { path = "../dameng/dm-error" }
+dm-odbc = { path = "../dameng/dm-odbc" }
+dm-pool = { path = "../dameng/dm-pool" }
+dm-query = { path = "../dameng/dm-query" }
 diagnostics = { path = "../desktop/crates/diagnostics" }
 editor = { path = "../desktop/crates/editor" }
 ewfuse_hmi = { path = "../desktop/crates/ewfuse_hmi" }
@@ -209,6 +216,7 @@ title_bar = { path = "../desktop/crates/title_bar" }
 toolchain_selector = { path = "../desktop/crates/toolchain_selector" }
 tracing = { version = "0.1.40" }
 ui = { path = "../desktop/crates/ui" }
+ui_input = { path = "../desktop/crates/ui_input" }
 ui_prompt = { path = "../desktop/crates/ui_prompt" }
 url = { version = "2.2" }
 urlencoding = { version = "2.1.2" }

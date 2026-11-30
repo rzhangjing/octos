@@ -2,7 +2,10 @@
 resolver = "2"
 # fundamental keeps its own workspace root; gpui/gpui-kit crates are vendored under crates/ and excluded from this workspace.
 exclude = [
+    "crates/admin",
+    "crates/dameng",
     "crates/fundamental",
+    "crates/topcoat",
     "crates/gpui-pre",
     "crates/gpui-pre-platform",
     "crates/gpui-pre-windows",

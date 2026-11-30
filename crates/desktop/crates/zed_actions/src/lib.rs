@@ -73,6 +73,10 @@ actions!(
         OpenEwGis,
         /// Opens the Burn model train/test window.
         OpenModelTest,
+        /// Opens the Dameng test-data window.
+        OpenDameng,
+        /// Opens the topcoat admin demo window.
+        OpenAdminDemo,
         /// Views open source licenses.
         OpenLicenses,
         /// Opens the Zed status page.

@@ -1,4 +1,6 @@
 mod app_menus;
+pub mod admin_demo;
+pub mod dameng;
 pub mod edit_prediction_registry;
 pub mod ew_gis;
 pub mod model_test;
@@ -333,11 +335,19 @@ pub fn init(cx: &mut App) {
     })
     .on_action(|_: &zed_actions::OpenModelTest, cx| {
         model_test::open(cx);
+    })
+    .on_action(|_: &zed_actions::OpenDameng, cx| {
+        dameng::open(cx);
+    })
+    .on_action(|_: &zed_actions::OpenAdminDemo, cx| {
+        admin_demo::open(cx);
     });
 
     // Help > EW GIS / Model Test：与 zed 相同的环境变量开窗入口
     ew_gis::init(cx);
     model_test::init(cx);
+    admin_demo::init(cx);
+    dameng::init(cx);
 }
 
 fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
