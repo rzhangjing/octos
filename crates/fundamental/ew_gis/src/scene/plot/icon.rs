@@ -42,6 +42,31 @@ impl IconElement {
     }
 
     /// Draw a loaded icon resource instead of the glyph fallback.
+    pub fn set_position(&mut self, lon: f64, lat: f64) {
+        self.lon = lon;
+        self.lat = lat;
+    }
+
+    pub fn set_size_px(&mut self, size_px: f32) {
+        self.size_px = size_px.max(0.1);
+    }
+
+    pub fn set_rotation_deg(&mut self, rotation_deg: f32) {
+        self.rotation_deg = rotation_deg;
+    }
+
+    pub fn set_glyph(&mut self, icon: u32) {
+        self.icon = icon;
+    }
+
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        Some([self.lon, self.lat, self.lon, self.lat])
+    }
+
+    pub fn label_anchor(&self) -> Option<[f64; 2]> {
+        Some([self.lon, self.lat])
+    }
+
     pub fn set_asset(&mut self, asset: u16) {
         self.asset = Some(asset);
     }

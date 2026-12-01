@@ -36,7 +36,7 @@
 //! rebuilt from the document (3 draw calls, ~0.3-0.5 ms for the demo); picking
 //! and drag conversion live in [`crate::scene::pick`] and never touch the GPU.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
 use bytemuck::{Pod, Zeroable};
@@ -70,6 +70,87 @@ pub use layers::{BlendMode, Group, GroupId, Layer, LayerId, Layers};
 pub use line::LineElement;
 pub use point::{PointElement, PointShape};
 pub use sector::SectorElement;
+
+/// Maximum number of parent edges above an element.
+pub const MAX_HIERARCHY_DEPTH: usize = 8;
+
+/// Why a parent relationship could not be established.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HierarchyError {
+    NotFound,
+    SelfParent,
+    Cycle,
+    TooDeep,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ElementHierarchy {
+    parent: HashMap<ElementId, ElementId>,
+    children: HashMap<ElementId, Vec<ElementId>>,
+}
+
+impl ElementHierarchy {
+    fn clear(&mut self) {
+        self.parent.clear();
+        self.children.clear();
+    }
+
+    fn detach(&mut self, child: ElementId) {
+        if let Some(old_parent) = self.parent.remove(&child)
+            && let Some(children) = self.children.get_mut(&old_parent)
+        {
+            children.retain(|candidate| *candidate != child);
+            if children.is_empty() {
+                self.children.remove(&old_parent);
+            }
+        }
+    }
+
+    fn attach(&mut self, child: ElementId, parent: ElementId) {
+        self.parent.insert(child, parent);
+        self.children.entry(parent).or_default().push(child);
+    }
+
+    fn descendants(&self, id: ElementId) -> Vec<ElementId> {
+        let mut result = Vec::new();
+        let mut stack = vec![id];
+        while let Some(current) = stack.pop() {
+            if let Some(children) = self.children.get(&current) {
+                for child in children {
+                    result.push(*child);
+                    stack.push(*child);
+                }
+            }
+        }
+        result
+    }
+
+    fn depth(&self, mut id: ElementId) -> usize {
+        let mut depth = 0;
+        while let Some(parent) = self.parent.get(&id) {
+            depth += 1;
+            id = *parent;
+            if depth > MAX_HIERARCHY_DEPTH {
+                break;
+            }
+        }
+        depth
+    }
+
+    fn subtree_depth(&self, id: ElementId) -> usize {
+        let mut max_depth = 0;
+        let mut stack = vec![(id, 0usize)];
+        while let Some((current, depth)) = stack.pop() {
+            max_depth = max_depth.max(depth);
+            if let Some(children) = self.children.get(&current) {
+                for child in children {
+                    stack.push((*child, depth + 1));
+                }
+            }
+        }
+        max_depth
+    }
+}
 
 /// One authoring element. Each type keeps its own struct and file; the enum is
 /// only the storage slot so a document can hold a mixed list without dyn
@@ -550,23 +631,168 @@ impl PlotDocument {
         self.elements.iter_mut().find(|element| element.id() == id)
     }
 
+    /// Set or clear the parent of `child`.
+    ///
+    /// The tree is display-only: child geometry stays in absolute lon/lat.
+    pub fn set_parent(
+        &mut self,
+        child: ElementId,
+        parent: Option<ElementId>,
+    ) -> Result<(), HierarchyError> {
+        if self.element(child).is_none() {
+            return Err(HierarchyError::NotFound);
+        }
+        let Some(parent) = parent else {
+            self.hierarchy.detach(child);
+            self.dirty = true;
+            return Ok(());
+        };
+        if self.element(parent).is_none() {
+            return Err(HierarchyError::NotFound);
+        }
+        if child == parent {
+            return Err(HierarchyError::SelfParent);
+        }
+        // Walking up from the prospective parent must never reach the child.
+        let mut ancestor = Some(parent);
+        let mut steps = 0;
+        while let Some(current) = ancestor {
+            if current == child {
+                return Err(HierarchyError::Cycle);
+            }
+            steps += 1;
+            if steps > MAX_HIERARCHY_DEPTH {
+                return Err(HierarchyError::TooDeep);
+            }
+            ancestor = self.hierarchy.parent.get(&current).copied();
+        }
+        let new_depth = self.hierarchy.depth(parent) + 1;
+        if new_depth + self.hierarchy.subtree_depth(child) > MAX_HIERARCHY_DEPTH {
+            return Err(HierarchyError::TooDeep);
+        }
+        self.hierarchy.detach(child);
+        self.hierarchy.attach(child, parent);
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn parent(&self, child: ElementId) -> Option<ElementId> {
+        self.hierarchy.parent.get(&child).copied()
+    }
+
+    pub fn children(&self, parent: ElementId) -> &[ElementId] {
+        self.hierarchy
+            .children
+            .get(&parent)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn descendants(&self, parent: ElementId) -> Vec<ElementId> {
+        self.hierarchy.descendants(parent)
+    }
+
+    pub fn roots(&self) -> Vec<ElementId> {
+        self.elements
+            .iter()
+            .filter(|element| !self.hierarchy.parent.contains_key(&element.id()))
+            .map(|element| element.id())
+            .collect()
+    }
+
+    /// Whether the element's own layer/group and every ancestor's layer/group
+    /// allow drawing.
+    pub fn is_effectively_visible(&self, id: ElementId) -> bool {
+        let Some(element) = self.element(id) else {
+            return false;
+        };
+        if !self.layers.is_drawable(element.common()) {
+            return false;
+        }
+        let mut ancestor = self.hierarchy.parent.get(&id).copied();
+        let mut steps = 0;
+        while let Some(parent) = ancestor {
+            let Some(element) = self.element(parent) else {
+                return false;
+            };
+            if !self.layers.is_drawable(element.common()) {
+                return false;
+            }
+            steps += 1;
+            if steps > MAX_HIERARCHY_DEPTH {
+                return false;
+            }
+            ancestor = self.hierarchy.parent.get(&parent).copied();
+        }
+        true
+    }
+
+    fn is_effectively_visible_element(&self, element: &PlotElement) -> bool {
+        if !self.layers.is_drawable(element.common()) {
+            return false;
+        }
+        let mut ancestor = self.hierarchy.parent.get(&element.id()).copied();
+        let mut steps = 0;
+        while let Some(parent) = ancestor {
+            let Some(parent_element) = self.element(parent) else {
+                return false;
+            };
+            if !self.layers.is_drawable(parent_element.common()) {
+                return false;
+            }
+            steps += 1;
+            if steps > MAX_HIERARCHY_DEPTH {
+                return false;
+            }
+            ancestor = self.hierarchy.parent.get(&parent).copied();
+        }
+        true
+    }
+
+    pub fn is_effectively_enabled(&self, id: ElementId) -> bool {
+        let Some(element) = self.element(id) else {
+            return false;
+        };
+        if !element.common().enabled {
+            return false;
+        }
+        let mut ancestor = self.hierarchy.parent.get(&id).copied();
+        while let Some(parent) = ancestor {
+            let Some(element) = self.element(parent) else {
+                return false;
+            };
+            if !element.common().enabled {
+                return false;
+            }
+            ancestor = self.hierarchy.parent.get(&parent).copied();
+        }
+        true
+    }
+
     /// Element registered under a host business id.
     pub fn element_by_business(&self, business: impl AsRef<str>) -> Option<ElementId> {
         self.business.get(business.as_ref()).copied()
     }
 
-    /// Remove one element by internal id. Returns whether it existed.
+    /// Remove one element and all of its descendants.
     pub fn remove_element(&mut self, id: ElementId) -> bool {
-        let Some(index) = self.elements.iter().position(|element| element.id() == id) else {
+        if self.element(id).is_none() {
             return false;
-        };
-        let business = self.elements[index].common().business.clone();
-        self.elements.remove(index);
-        if let Some(business) = business {
-            self.business.remove(&business);
+        }
+        let mut removed: HashSet<ElementId> = self.hierarchy.descendants(id).into_iter().collect();
+        removed.insert(id);
+        self.elements.retain(|element| !removed.contains(&element.id()));
+        self.business.retain(|_, element| !removed.contains(element));
+        for removed_id in &removed {
+            self.hierarchy.parent.remove(removed_id);
+            self.hierarchy.children.remove(removed_id);
         }
         self.dirty = true;
         true
+    }
+
+    pub fn visible_elements(&self) -> Vec<ElementId> {
+        self.draw_list()
     }
 
     /// Remove the element registered under `business`.
@@ -579,28 +805,35 @@ impl PlotDocument {
 
     /// Remove every authored element on a layer. Returns the removed count.
     pub fn clear_layer(&mut self, layer: LayerId) -> usize {
-        let removed_business: Vec<BusinessId> = self
+        let roots: Vec<ElementId> = self
             .elements
             .iter()
             .filter(|element| element.layer() == layer)
-            .filter_map(|element| element.common().business.clone())
+            .map(|element| element.id())
             .collect();
-        let before = self.elements.len();
-        self.elements.retain(|element| element.layer() != layer);
-        let removed = before - self.elements.len();
-        for business in removed_business {
-            self.business.remove(&business);
+        let mut removed: HashSet<ElementId> = roots.iter().copied().collect();
+        for root in roots {
+            removed.extend(self.hierarchy.descendants(root));
         }
-        if removed > 0 {
-            self.dirty = true;
+        if removed.is_empty() {
+            return 0;
         }
-        removed
+        let count = removed.len();
+        self.elements.retain(|element| !removed.contains(&element.id()));
+        self.business.retain(|_, element| !removed.contains(element));
+        for removed_id in &removed {
+            self.hierarchy.parent.remove(removed_id);
+            self.hierarchy.children.remove(removed_id);
+        }
+        self.dirty = true;
+        count
     }
 
     /// Remove every authored element and legacy shape.
     pub fn clear_document(&mut self) {
         self.elements.clear();
         self.business.clear();
+        self.hierarchy.clear();
         self.shapes = DemoShapes::empty();
         self.ids = std::array::from_fn(|_| Vec::new());
         self.selected = None;
@@ -1126,6 +1359,46 @@ impl PlotDocument {
         }
     }
 
+    pub fn set_element_style(&mut self, id: ElementId, style: CommonStyle) -> bool {
+        match self.element_mut(id) {
+            Some(element) => {
+                element.set_style(style);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_element_fill(&mut self, id: ElementId, fill: [f32; 4]) -> bool {
+        match self.element_mut(id) {
+            Some(element) => {
+                element.set_fill(fill);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_element_stroke(&mut self, id: ElementId, stroke: [f32; 4]) -> bool {
+        match self.element_mut(id) {
+            Some(element) => {
+                element.set_stroke(stroke);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_element_stroke_px(&mut self, id: ElementId, stroke_px: f32) -> bool {
+        match self.element_mut(id) {
+            Some(element) => {
+                element.set_stroke_px(stroke_px);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Drag a label in screen space without moving its anchor.
     pub fn drag_label(&mut self, id: ElementId, dx: f32, dy: f32) -> bool {
         match self.element_mut(id) {
@@ -1170,7 +1443,7 @@ impl PlotDocument {
             .elements
             .iter()
             .enumerate()
-            .filter(|(_, element)| self.layers.is_drawable(element.common()))
+            .filter(|(_, element)| self.is_effectively_visible_element(element))
             .map(|(index, element)| {
                 (
                     self.layers.order_of(element.layer()),
@@ -1241,6 +1514,8 @@ pub struct PlotDocument {
     elements: Vec<PlotElement>,
     /// Host business id -> element, maintained by the upsert methods.
     business: HashMap<BusinessId, ElementId>,
+    /// Parent/child display tree.
+    hierarchy: ElementHierarchy,
     /// Monotonic element id source, never reused.
     next_element: u64,
     /// Set by every authoring mutation; [`PlotScene::update`] consumes it so an
@@ -1275,6 +1550,7 @@ impl PlotDocument {
             layers: Layers::new(),
             elements: Vec::new(),
             business: HashMap::new(),
+            hierarchy: ElementHierarchy::default(),
             next_element: 0,
             dirty: false,
         }
@@ -2779,8 +3055,252 @@ fn dynamic_vertex_buffer(gpu: &GpuContext, label: &str, size: usize) -> wgpu::Bu
 mod tests {
     use super::*;
 
+    fn all_element_kinds() -> (PlotDocument, Vec<ElementId>) {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let ids = vec![
+            document.add_point(layer, 116.0, 39.0, 5.0),
+            document.add_line(layer, vec![[116.0, 39.0], [117.0, 40.0]]),
+            document.add_area(layer, vec![[116.0, 39.0], [117.0, 39.0], [117.0, 40.0]]),
+            document.add_sector(layer, 116.0, 39.0, 20_000.0, 0.0, 90.0),
+            document.add_icon(layer, 116.0, 39.0, 12.0, 1),
+            document.add_label(layer, 116.0, 39.0, LabelSpec::simple("target")),
+        ];
+        (document, ids)
+    }
+
     #[test]
-    fn should_upsert_by_business_id_without_allocating_again() {
+    fn should_expose_the_same_common_state_api_on_every_element() {
+        let (mut document, ids) = all_element_kinds();
+        let group = document.layers_mut().add_group("g");
+        for id in &ids {
+            let element = document.element_mut(*id).unwrap();
+            element.set_enabled(false);
+            assert!(!element.is_enabled());
+            element.set_enabled(true);
+            assert!(element.enabled());
+
+            element.set_visible(false);
+            assert!(!element.is_visible());
+            element.set_visible(true);
+            assert!(element.is_visible());
+
+            element.add_group(group);
+            assert_eq!(element.groups(), &[group]);
+            element.remove_group(group);
+            assert!(element.groups().is_empty());
+            element.add_group(group);
+            element.clear_groups();
+            assert!(element.groups().is_empty());
+
+            element.set_fill([0.1, 0.2, 0.3, 0.4]);
+            element.set_stroke([0.5, 0.6, 0.7, 0.8]);
+            element.set_stroke_px(3.5);
+            assert_eq!(element.style().fill, [0.1, 0.2, 0.3, 0.4]);
+            assert_eq!(element.style().stroke, [0.5, 0.6, 0.7, 0.8]);
+            assert_eq!(element.style().stroke_px, 3.5);
+            element.style_mut().stroke_px = 4.5;
+            assert_eq!(element.style().stroke_px, 4.5);
+        }
+    }
+
+    #[test]
+    fn should_expose_geometry_setters_and_queries_on_each_kind() {
+        let (mut document, ids) = all_element_kinds();
+        let [point, line, area, sector, icon, label] = ids.as_slice() else {
+            unreachable!()
+        };
+        match document.element_mut(*point).unwrap() {
+            PlotElement::Point(point) => {
+                point.set_position(100.0, 20.0);
+                point.set_size_px(9.0);
+                assert_eq!(point.position(), [100.0, 20.0]);
+                assert_eq!(point.bounds(), Some([100.0, 20.0, 100.0, 20.0]));
+                assert_eq!(point.label_anchor(), Some([100.0, 20.0]));
+            }
+            _ => unreachable!(),
+        }
+        match document.element_mut(*line).unwrap() {
+            PlotElement::Line(line) => {
+                line.set_points(vec![[1.0, 2.0], [3.0, 4.0]]);
+                line.points_mut().push([5.0, 6.0]);
+                assert_eq!(line.position(), [3.0, 4.0]);
+                assert_eq!(line.label_anchor(), Some([3.0, 4.0]));
+                assert!(line.bounds().is_some());
+            }
+            _ => unreachable!(),
+        }
+        match document.element_mut(*area).unwrap() {
+            PlotElement::Area(area) => {
+                area.set_ring(vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0]]);
+                area.ring_mut().push([0.0, 2.0]);
+                assert_eq!(area.position(), [1.0, 1.0]);
+                assert!(area.bounds().is_some());
+                assert!(area.label_anchor().is_some());
+            }
+            _ => unreachable!(),
+        }
+        match document.element_mut(*sector).unwrap() {
+            PlotElement::Sector(sector) => {
+                sector.set_center(10.0, 20.0);
+                sector.set_radius_m(50_000.0);
+                sector.set_sweep(10.0, 80.0);
+                assert_eq!(sector.position(), [10.0, 20.0]);
+                assert!(sector.bounds().is_some());
+                assert!(sector.label_anchor().is_some());
+            }
+            _ => unreachable!(),
+        }
+        match document.element_mut(*icon).unwrap() {
+            PlotElement::Icon(icon) => {
+                icon.set_position(30.0, 40.0);
+                icon.set_size_px(24.0);
+                icon.set_rotation_deg(45.0);
+                icon.set_glyph(7);
+                assert_eq!(icon.position(), [30.0, 40.0]);
+                assert_eq!(icon.bounds(), Some([30.0, 40.0, 30.0, 40.0]));
+                assert!(icon.label_anchor().is_some());
+            }
+            _ => unreachable!(),
+        }
+        match document.element_mut(*label).unwrap() {
+            PlotElement::Label(label) => {
+                label.set_position(50.0, 60.0);
+                label.set_text("updated");
+                label.set_priority(12);
+                label.set_offset_px(4.0, -3.0);
+                assert_eq!(label.position(), [50.0, 60.0]);
+                assert_eq!(label.bounds(), Some([50.0, 60.0, 50.0, 60.0]));
+                assert_eq!(label.label_anchor(), Some([50.0, 60.0]));
+                assert_eq!(label.label().unwrap().text, "updated");
+                assert_eq!(label.label().unwrap().priority, 12);
+                assert_eq!(label.label().unwrap().offset_px, [4.0, -3.0]);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn should_expose_business_id_and_document_style_wrappers() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.upsert_point("target-1", layer, 116.0, 39.0, 4.0);
+        assert_eq!(
+            document.element(id).unwrap().business_id().map(|id| id.as_str()),
+            Some("target-1")
+        );
+        assert!(document.set_element_fill(id, [1.0, 0.0, 0.0, 1.0]));
+        assert!(document.set_element_stroke(id, [0.0, 1.0, 0.0, 1.0]));
+        assert!(document.set_element_stroke_px(id, 3.0));
+        assert!(document.set_element_style(id, CommonStyle::default()));
+    }
+
+    #[test]
+    fn should_manage_a_bounded_parent_tree() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let root = document.add_point(layer, 0.0, 0.0, 4.0);
+        let child = document.add_point(layer, 1.0, 1.0, 4.0);
+        let grandchild = document.add_point(layer, 2.0, 2.0, 4.0);
+
+        document.set_parent(child, Some(root)).unwrap();
+        document.set_parent(grandchild, Some(child)).unwrap();
+        assert_eq!(document.parent(child), Some(root));
+        assert_eq!(document.children(root), &[child]);
+        assert_eq!(document.descendants(root), vec![child, grandchild]);
+        assert_eq!(document.roots(), vec![root]);
+
+        assert_eq!(
+            document.set_parent(root, Some(grandchild)),
+            Err(HierarchyError::Cycle)
+        );
+        assert_eq!(
+            document.set_parent(root, Some(root)),
+            Err(HierarchyError::SelfParent)
+        );
+        assert_eq!(
+            document.set_parent(child, Some(ElementId(999))),
+            Err(HierarchyError::NotFound)
+        );
+
+        document.set_parent(grandchild, None).unwrap();
+        assert_eq!(document.parent(grandchild), None);
+        assert_eq!(document.children(child), &[] as &[ElementId]);
+    }
+
+    #[test]
+    fn should_enforce_the_hierarchy_depth_limit() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let mut parent = document.add_point(layer, 0.0, 0.0, 4.0);
+        for index in 1..=MAX_HIERARCHY_DEPTH {
+            let child = document.add_point(layer, index as f64, 0.0, 4.0);
+            document.set_parent(child, Some(parent)).unwrap();
+            parent = child;
+        }
+        let too_deep = document.add_point(layer, 10.0, 0.0, 4.0);
+        assert_eq!(
+            document.set_parent(too_deep, Some(parent)),
+            Err(HierarchyError::TooDeep)
+        );
+    }
+
+    #[test]
+    fn should_cascade_visibility_and_enabled_from_ancestors() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let parent = document.add_area(layer, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]);
+        let child = document.add_point(layer, 0.5, 0.5, 4.0);
+        document.set_parent(child, Some(parent)).unwrap();
+
+        assert!(document.is_effectively_visible(child));
+        document.set_element_visible(parent, false);
+        assert!(!document.is_effectively_visible(child));
+        assert!(!document.draw_list().contains(&child));
+        document.set_element_visible(parent, true);
+        assert!(document.is_effectively_visible(child));
+
+        document.set_element_enabled(parent, false);
+        assert!(!document.is_effectively_visible(child));
+        assert!(!document.is_effectively_enabled(child));
+        document.set_element_enabled(parent, true);
+        assert!(document.is_effectively_enabled(child));
+    }
+
+    #[test]
+    fn should_cascade_parent_layer_visibility_to_other_layers() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let parent_layer = document.layers().default_layer();
+        let child_layer = document.layers_mut().add_layer("child", 10);
+        let parent = document.add_point(parent_layer, 0.0, 0.0, 4.0);
+        let child = document.add_point(child_layer, 1.0, 1.0, 4.0);
+        document.set_parent(child, Some(parent)).unwrap();
+        assert!(document.is_effectively_visible(child));
+        document.layers_mut().set_layer_visible(parent_layer, false);
+        document.touch();
+        assert!(!document.is_effectively_visible(child));
+    }
+
+    #[test]
+    fn should_cascade_remove_descendants_and_preserve_parent_on_upsert() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let parent = document.upsert_point("parent", layer, 0.0, 0.0, 4.0);
+        let child = document.add_point(layer, 1.0, 1.0, 4.0);
+        document.set_parent(child, Some(parent)).unwrap();
+
+        let updated = document.upsert_point("parent", layer, 2.0, 2.0, 6.0);
+        assert_eq!(parent, updated);
+        assert_eq!(document.parent(child), Some(parent));
+
+        assert!(document.remove_element(parent));
+        assert!(document.element(parent).is_none());
+        assert!(document.element(child).is_none());
+        assert!(document.children(parent).is_empty());
+    }
+
+    #[test]
+    fn should_upsert_without_allocating_again() {
         let mut document = PlotDocument::new(DemoShapes::empty());
         let layer = document.layers().default_layer();
         let first = document.upsert_point("target-1", layer, 116.4, 39.9, 8.0);

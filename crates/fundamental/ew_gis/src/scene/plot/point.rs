@@ -50,6 +50,23 @@ impl PointElement {
         }
     }
 
+    pub fn set_position(&mut self, lon: f64, lat: f64) {
+        self.lon = lon;
+        self.lat = lat;
+    }
+
+    pub fn set_size_px(&mut self, size_px: f32) {
+        self.size_px = size_px.max(0.1);
+    }
+
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        Some([self.lon, self.lat, self.lon, self.lat])
+    }
+
+    pub fn label_anchor(&self) -> Option<[f64; 2]> {
+        Some([self.lon, self.lat])
+    }
+
     pub fn set_shape(&mut self, shape: PointShape) {
         self.shape = shape;
     }

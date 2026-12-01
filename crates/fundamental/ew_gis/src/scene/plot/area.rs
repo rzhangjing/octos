@@ -27,6 +27,18 @@ impl AreaElement {
         }
     }
 
+    pub fn set_ring(&mut self, ring: Vec<[f64; 2]>) {
+        self.ring = ring;
+    }
+
+    pub fn ring_mut(&mut self) -> &mut Vec<[f64; 2]> {
+        &mut self.ring
+    }
+
+    pub fn position(&self) -> [f64; 2] {
+        self.label_anchor().unwrap_or([0.0, 0.0])
+    }
+
     pub fn set_dash(&mut self, dash: DashStyle) {
         self.dash = dash;
     }

@@ -22,6 +22,18 @@ impl LineElement {
         }
     }
 
+    pub fn set_points(&mut self, points: Vec<[f64; 2]>) {
+        self.points = points;
+    }
+
+    pub fn points_mut(&mut self) -> &mut Vec<[f64; 2]> {
+        &mut self.points
+    }
+
+    pub fn position(&self) -> [f64; 2] {
+        self.label_anchor().unwrap_or([0.0, 0.0])
+    }
+
     pub fn set_dash(&mut self, dash: DashStyle) {
         self.dash = dash;
     }

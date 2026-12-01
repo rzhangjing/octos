@@ -45,6 +45,24 @@ impl SectorElement {
         (self.end_deg - self.start_deg).abs() >= 359.999
     }
 
+    pub fn set_center(&mut self, lon: f64, lat: f64) {
+        self.lon = lon;
+        self.lat = lat;
+    }
+
+    pub fn set_radius_m(&mut self, radius_m: f64) {
+        self.radius_m = radius_m.max(1.0);
+    }
+
+    pub fn set_sweep(&mut self, start_deg: f64, end_deg: f64) {
+        self.start_deg = start_deg;
+        self.end_deg = end_deg;
+    }
+
+    pub fn position(&self) -> [f64; 2] {
+        [self.lon, self.lat]
+    }
+
     pub fn set_dash(&mut self, dash: DashStyle) {
         self.dash = dash;
     }

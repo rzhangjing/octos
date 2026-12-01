@@ -22,6 +22,38 @@ impl LabelElement {
         Self { common, lon, lat }
     }
 
+    pub fn set_position(&mut self, lon: f64, lat: f64) {
+        self.lon = lon;
+        self.lat = lat;
+    }
+
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.common
+            .label
+            .get_or_insert_with(LabelSpec::default)
+            .text = text.into();
+    }
+
+    pub fn set_priority(&mut self, priority: i32) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.priority = priority;
+        }
+    }
+
+    pub fn set_offset_px(&mut self, x: f32, y: f32) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.offset_px = [x, y];
+        }
+    }
+
+    pub fn bounds(&self) -> Option<[f64; 4]> {
+        Some([self.lon, self.lat, self.lon, self.lat])
+    }
+
+    pub fn label_anchor(&self) -> Option<[f64; 2]> {
+        Some([self.lon, self.lat])
+    }
+
     /// Drag the label in screen space, keeping the anchor fixed.
     pub fn drag_by(&mut self, dx: f32, dy: f32) -> bool {
         match self.common.label.as_mut() {

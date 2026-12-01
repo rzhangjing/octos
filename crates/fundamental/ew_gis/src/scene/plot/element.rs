@@ -491,7 +491,19 @@ pub trait Element {
         }
     }
 
+    fn remove_group(&mut self, group: GroupId) {
+        self.common_mut().groups.retain(|candidate| *candidate != group);
+    }
+
+    fn clear_groups(&mut self) {
+        self.common_mut().groups.clear();
+    }
+
     fn enabled(&self) -> bool {
+        self.common().enabled
+    }
+
+    fn is_enabled(&self) -> bool {
         self.common().enabled
     }
 
@@ -533,6 +545,26 @@ pub trait Element {
 
     fn set_style(&mut self, style: CommonStyle) {
         self.common_mut().style = style;
+    }
+
+    fn style_mut(&mut self) -> &mut CommonStyle {
+        &mut self.common_mut().style
+    }
+
+    fn set_fill(&mut self, fill: [f32; 4]) {
+        self.common_mut().style.fill = fill;
+    }
+
+    fn set_stroke(&mut self, stroke: [f32; 4]) {
+        self.common_mut().style.stroke = stroke;
+    }
+
+    fn set_stroke_px(&mut self, stroke_px: f32) {
+        self.common_mut().style.stroke_px = stroke_px;
+    }
+
+    fn business_id(&self) -> Option<&BusinessId> {
+        self.common().business.as_ref()
     }
 
     /// Fill and stroke resolved for the current emphasis.
