@@ -220,3 +220,8 @@ crates/ewfuse/resources/windows/bin/
 
 # fundamental（独立 workspace）的构建产物
 crates/fundamental/target/
+
+# Admin demo Topcoat caches: the Tailwind CLI is ~107 MB and stays local.
+tools/topcoat-cache/tailwind/*.exe
+tools/topcoat-cache/tailwind/*.download
+tools/topcoat-cache/tailwind/*.lock
