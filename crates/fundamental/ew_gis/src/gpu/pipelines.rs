@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::gpu::frame::DEPTH_FORMAT;
 use crate::scene::icons::IconInstance;
 use crate::scene::plane::TileInstance;
-use crate::scene::plot::{PlotLineInstance, PlotPointInstance, PlotVertex};
+use crate::scene::plot::{BlendMode, PlotLineInstance, PlotPointInstance, PlotVertex};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -542,6 +542,42 @@ pub fn make_pipeline_layout(
 /// Shared descriptor for the three plot pipelines: alpha blended, depth tested
 /// with `LessEqual` (so coplanar plot geometry wins over the tile plane once
 /// the vertex shader applies the plot depth bias) and optionally depth writing.
+/// Blend state for a layer compositing mode.
+pub fn blend_state(mode: BlendMode) -> wgpu::BlendState {
+    use wgpu::{BlendComponent, BlendFactor, BlendOperation};
+    match mode {
+        BlendMode::Normal => wgpu::BlendState::ALPHA_BLENDING,
+        BlendMode::Additive => wgpu::BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::SrcAlpha,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::One,
+                operation: BlendOperation::Add,
+            },
+        },
+        BlendMode::Multiply => wgpu::BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::Dst,
+                dst_factor: BlendFactor::Zero,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent::OVER,
+        },
+        BlendMode::Screen => wgpu::BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::OneMinusSrc,
+                operation: BlendOperation::Add,
+            },
+            alpha: BlendComponent::OVER,
+        },
+    }
+}
+
 fn plot_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
@@ -550,6 +586,7 @@ fn plot_pipeline(
     source: &'static str,
     buffers: &[Option<wgpu::VertexBufferLayout<'static>>],
     depth_write: bool,
+    blend: BlendMode,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -585,7 +622,7 @@ fn plot_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                blend: Some(blend_state(blend)),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -600,6 +637,7 @@ pub fn create_plot_fill_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
+    blend: BlendMode,
 ) -> wgpu::RenderPipeline {
     plot_pipeline(
         device,
@@ -609,6 +647,7 @@ pub fn create_plot_fill_pipeline(
         include_str!("shaders/plot_fill.wgsl"),
         &[Some(plot_fill_layout())],
         true,
+        blend,
     )
 }
 
@@ -618,6 +657,7 @@ pub fn create_plot_line_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
+    blend: BlendMode,
 ) -> wgpu::RenderPipeline {
     plot_pipeline(
         device,
@@ -627,6 +667,7 @@ pub fn create_plot_line_pipeline(
         include_str!("shaders/plot_line.wgsl"),
         &[Some(plot_line_layout())],
         false,
+        blend,
     )
 }
 
@@ -636,6 +677,7 @@ pub fn create_plot_point_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
+    blend: BlendMode,
 ) -> wgpu::RenderPipeline {
     plot_pipeline(
         device,
@@ -645,5 +687,6 @@ pub fn create_plot_point_pipeline(
         include_str!("shaders/plot_point.wgsl"),
         &[Some(plot_point_layout())],
         false,
+        blend,
     )
 }

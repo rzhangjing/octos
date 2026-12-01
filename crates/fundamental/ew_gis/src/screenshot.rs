@@ -42,6 +42,26 @@ pub struct FrameRgba {
     pub bytes: Vec<u8>,
 }
 
+impl FrameRgba {
+    /// Encode the frame as PNG bytes without touching the filesystem.
+    pub fn to_png(&self) -> Result<Vec<u8>, String> {
+        let image = image::RgbaImage::from_raw(self.width, self.height, self.bytes.clone())
+            .ok_or_else(|| {
+                format!(
+                    "frame buffer is {} bytes, expected {}x{} RGBA",
+                    self.bytes.len(),
+                    self.width,
+                    self.height
+                )
+            })?;
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .map_err(|error| format!("PNG encode: {error}"))?;
+        Ok(bytes.into_inner())
+    }
+}
+
 /// Render the scene into a fresh offscreen target and read it back.
 ///
 /// The target is allocated per call, so this is the convenience entry point for
@@ -215,4 +235,23 @@ pub fn capture(
         gpu.format
     );
     Ok(path.to_path_buf())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::FrameRgba;
+
+    #[test]
+    fn should_encode_png_bytes_with_the_frame_size() {
+        let frame = FrameRgba {
+            width: 2,
+            height: 1,
+            bytes: vec![255, 0, 0, 255, 0, 255, 0, 255],
+        };
+        let png = frame.to_png().unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 1));
+    }
 }

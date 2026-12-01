@@ -16,7 +16,7 @@ use crate::gpu::pipelines::{
     PlotUniform, create_plot_fill_pipeline, create_plot_line_pipeline, create_plot_point_pipeline,
     make_pipeline_layout, plot_bind_group_layout,
 };
-use crate::scene::plot::{PlotCamera, PlotScene};
+use crate::scene::plot::{BlendMode, PlotCamera, PlotScene};
 
 /// Maximum number of world copies of the plot geometry in one frame. The plane
 /// camera clamp keeps the visible span under two worlds, so two is enough and
@@ -24,9 +24,9 @@ use crate::scene::plot::{PlotCamera, PlotScene};
 pub const PLOT_COPY_SLOTS: usize = 3;
 
 pub struct PlotPass {
-    fill_pipeline: wgpu::RenderPipeline,
-    line_pipeline: wgpu::RenderPipeline,
-    point_pipeline: wgpu::RenderPipeline,
+    fill_pipelines: [wgpu::RenderPipeline; 4],
+    line_pipelines: [wgpu::RenderPipeline; 4],
+    point_pipelines: [wgpu::RenderPipeline; 4],
     bind_groups: [wgpu::BindGroup; PLOT_COPY_SLOTS],
     uniforms: [wgpu::Buffer; PLOT_COPY_SLOTS],
 }
@@ -35,9 +35,30 @@ impl PlotPass {
     pub fn new(gpu: &GpuContext, format: wgpu::TextureFormat) -> Self {
         let layout = plot_bind_group_layout(&gpu.device);
         let pipeline_layout = make_pipeline_layout(&gpu.device, "ew_gis plot", &layout);
-        let fill_pipeline = create_plot_fill_pipeline(&gpu.device, format, &pipeline_layout);
-        let line_pipeline = create_plot_line_pipeline(&gpu.device, format, &pipeline_layout);
-        let point_pipeline = create_plot_point_pipeline(&gpu.device, format, &pipeline_layout);
+        let fill_pipelines = std::array::from_fn(|index| {
+            create_plot_fill_pipeline(
+                &gpu.device,
+                format,
+                &pipeline_layout,
+                BlendMode::ALL[index],
+            )
+        });
+        let line_pipelines = std::array::from_fn(|index| {
+            create_plot_line_pipeline(
+                &gpu.device,
+                format,
+                &pipeline_layout,
+                BlendMode::ALL[index],
+            )
+        });
+        let point_pipelines = std::array::from_fn(|index| {
+            create_plot_point_pipeline(
+                &gpu.device,
+                format,
+                &pipeline_layout,
+                BlendMode::ALL[index],
+            )
+        });
         let uniforms = std::array::from_fn(|_| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("ew_gis plot camera"),
@@ -57,9 +78,9 @@ impl PlotPass {
             })
         });
         Self {
-            fill_pipeline,
-            line_pipeline,
-            point_pipeline,
+            fill_pipelines,
+            line_pipelines,
+            point_pipelines,
             bind_groups,
             uniforms,
         }
@@ -100,6 +121,7 @@ impl PlotPass {
                     0..scene.fill_vertex_count,
                     0..scene.line_instance_count,
                     0..scene.point_instance_count,
+                    BlendMode::Normal,
                 );
                 continue;
             }
@@ -111,6 +133,7 @@ impl PlotPass {
                     group.fill.0..group.fill.1,
                     group.lines.0..group.lines.1,
                     group.points.0..group.points.1,
+                    group.blend,
                 );
             }
         }
@@ -125,21 +148,22 @@ impl PlotPass {
         fill: std::ops::Range<u32>,
         lines: std::ops::Range<u32>,
         points: std::ops::Range<u32>,
+        blend: BlendMode,
     ) {
         if !fill.is_empty() {
-            pass.set_pipeline(&self.fill_pipeline);
+            pass.set_pipeline(&self.fill_pipelines[blend.index()]);
             pass.set_bind_group(0, bind_group, &[]);
             pass.set_vertex_buffer(0, scene.fill_buffer.slice(..));
             pass.draw(fill, 0..1);
         }
         if !lines.is_empty() {
-            pass.set_pipeline(&self.line_pipeline);
+            pass.set_pipeline(&self.line_pipelines[blend.index()]);
             pass.set_bind_group(0, bind_group, &[]);
             pass.set_vertex_buffer(0, scene.line_buffer.slice(..));
             pass.draw(0..6, lines);
         }
         if !points.is_empty() {
-            pass.set_pipeline(&self.point_pipeline);
+            pass.set_pipeline(&self.point_pipelines[blend.index()]);
             pass.set_bind_group(0, bind_group, &[]);
             pass.set_vertex_buffer(0, scene.point_buffer.slice(..));
             pass.draw(0..6, points);

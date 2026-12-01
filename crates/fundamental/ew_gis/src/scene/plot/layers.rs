@@ -23,6 +23,33 @@ pub struct LayerId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GroupId(pub u32);
 
+/// How a layer's plot geometry is composited with what is already in the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Additive,
+    Multiply,
+    Screen,
+}
+
+impl BlendMode {
+    pub const ALL: [Self; 4] = [Self::Normal, Self::Additive, Self::Multiply, Self::Screen];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Additive => "additive",
+            Self::Multiply => "multiply",
+            Self::Screen => "screen",
+        }
+    }
+}
+
 /// A flat draw layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
@@ -33,6 +60,7 @@ pub struct Layer {
     pub enabled: bool,
     pub visible: bool,
     pub opacity: f32,
+    pub blend_mode: BlendMode,
     pub locked: bool,
 }
 
@@ -88,6 +116,7 @@ impl Layers {
             enabled: true,
             visible: true,
             opacity: 1.0,
+            blend_mode: BlendMode::Normal,
             locked: false,
         });
         id
@@ -153,6 +182,28 @@ impl Layers {
         match self.layer_mut(id) {
             Some(layer) => {
                 layer.visible = visible;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Layer opacity, applied to every element colour when geometry is built.
+    pub fn set_layer_opacity(&mut self, id: LayerId, opacity: f32) -> bool {
+        match self.layer_mut(id) {
+            Some(layer) => {
+                layer.opacity = opacity.clamp(0.0, 1.0);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Layer compositing mode.
+    pub fn set_layer_blend_mode(&mut self, id: LayerId, blend_mode: BlendMode) -> bool {
+        match self.layer_mut(id) {
+            Some(layer) => {
+                layer.blend_mode = blend_mode;
                 true
             }
             None => false,

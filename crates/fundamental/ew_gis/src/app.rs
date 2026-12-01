@@ -1005,6 +1005,7 @@ impl App {
                 mvt_url: self.config.mvt_url.clone(),
                 mvt_dir: self.config.mvt_dir.clone(),
                 mvt_max_tiles: self.config.mvt_max_tiles,
+                mvt_style: Default::default(),
                 zoom: self.config.zoom,
                 zoom_at: self.config.zoom_at,
                 center: self.config.center,

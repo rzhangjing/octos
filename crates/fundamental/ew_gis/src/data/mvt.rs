@@ -46,6 +46,7 @@
 //! directory (`{z}/{x}/{y}.mvt`); the local file wins when present, so an
 //! offline run and an acceptance server share one configuration.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -140,10 +141,21 @@ impl MvtOrigin {
 /// One decoded MVT tile: the plot shapes plus the counters the HUD and the
 /// summary report. `layers` / `features` are what the tile contained; `skipped`
 /// and `holes` are what the importer had to drop.
+/// Source layer and attributes of one decoded shape, parallel to the shape
+/// vectors in [`MvtTile`]. Used by the MVT style/filter pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MvtShapeMeta {
+    pub layer: String,
+    pub properties: HashMap<String, String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct MvtTile {
     pub id: TileId,
     pub shapes: DemoShapes,
+    pub point_meta: Vec<MvtShapeMeta>,
+    pub line_meta: Vec<MvtShapeMeta>,
+    pub polygon_meta: Vec<MvtShapeMeta>,
     /// Number of layers in the tile.
     pub layers: usize,
     /// Number of features in the tile (parsed and skipped alike).
@@ -160,6 +172,9 @@ impl MvtTile {
         Self {
             id,
             shapes: DemoShapes::empty(),
+            point_meta: Vec::new(),
+            line_meta: Vec::new(),
+            polygon_meta: Vec::new(),
             layers: 0,
             features: 0,
             skipped: 0,
@@ -227,12 +242,68 @@ fn collect_tile(id: TileId, tile: &Tile) -> MvtTile {
             }
             decoded.holes += collector.holes;
             decoded.skipped += collector.skipped;
+            let meta = MvtShapeMeta {
+                layer: layer.name.clone(),
+                properties: feature_properties(feature, layer),
+            };
+            decoded.point_meta.extend(std::iter::repeat_n(
+                meta.clone(),
+                collector.shapes.points.len(),
+            ));
+            decoded.line_meta.extend(std::iter::repeat_n(
+                meta.clone(),
+                collector.shapes.polylines.len(),
+            ));
+            decoded.polygon_meta.extend(std::iter::repeat_n(
+                meta,
+                collector.shapes.polygons.len(),
+            ));
             decoded.shapes.points.extend(collector.shapes.points);
             decoded.shapes.polylines.extend(collector.shapes.polylines);
             decoded.shapes.polygons.extend(collector.shapes.polygons);
         }
     }
     decoded
+}
+
+fn feature_properties(
+    feature: &tile::Feature,
+    layer: &tile::Layer,
+) -> HashMap<String, String> {
+    let mut properties = HashMap::new();
+    for pair in feature.tags.chunks_exact(2) {
+        let key = layer.keys.get(pair[0] as usize);
+        let value = layer.values.get(pair[1] as usize);
+        if let (Some(key), Some(value)) = (key, value) {
+            properties.insert(key.clone(), tile_value_to_string(value));
+        }
+    }
+    properties
+}
+
+fn tile_value_to_string(value: &tile::Value) -> String {
+    if let Some(value) = value.string_value.as_ref() {
+        return value.clone();
+    }
+    if let Some(value) = value.bool_value {
+        return value.to_string();
+    }
+    if let Some(value) = value.int_value {
+        return value.to_string();
+    }
+    if let Some(value) = value.uint_value {
+        return value.to_string();
+    }
+    if let Some(value) = value.sint_value {
+        return value.to_string();
+    }
+    if let Some(value) = value.float_value {
+        return value.to_string();
+    }
+    if let Some(value) = value.double_value {
+        return value.to_string();
+    }
+    String::new()
 }
 
 /// Reject command streams that `geozero`'s reader would index out of bounds on.

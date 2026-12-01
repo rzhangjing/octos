@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::data::MAX_FEATURES;
-use crate::data::mvt::{MvtOrigin, MvtSource, MvtTile};
+use crate::data::mvt::{MvtOrigin, MvtShapeMeta, MvtSource, MvtTile};
 use crate::math::geo::TileId;
 use crate::scene::plot::DemoShapes;
 use crate::tiles::mvt_worker::MvtWorker;
@@ -78,12 +78,89 @@ pub struct MvtStats {
     pub last_update_ms: f64,
 }
 
+/// One attribute predicate applied to an MVT feature before it is merged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MvtFilter {
+    Eq { key: String, value: String },
+    NotEq { key: String, value: String },
+    Contains { key: String, value: String },
+}
+
+impl MvtFilter {
+    pub fn matches(&self, meta: &MvtShapeMeta) -> bool {
+        match self {
+            Self::Eq { key, value } => meta.properties.get(key) == Some(value),
+            Self::NotEq { key, value } => meta.properties.get(key) != Some(value),
+            Self::Contains { key, value } => meta
+                .properties
+                .get(key)
+                .is_some_and(|candidate| candidate.contains(value)),
+        }
+    }
+}
+
+/// Style applied to one source MVT layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MvtLayerStyle {
+    pub visible: bool,
+    pub color: Option<[f32; 4]>,
+    pub point_size_px: Option<f32>,
+    pub line_width_px: Option<f32>,
+    pub polygon_fill_alpha: Option<f32>,
+    pub filters: Vec<MvtFilter>,
+}
+
+impl Default for MvtLayerStyle {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            color: None,
+            point_size_px: None,
+            line_width_px: None,
+            polygon_fill_alpha: None,
+            filters: Vec::new(),
+        }
+    }
+}
+
+impl MvtLayerStyle {
+    pub fn matches(&self, meta: &MvtShapeMeta) -> bool {
+        self.visible && self.filters.iter().all(|filter| filter.matches(meta))
+    }
+}
+
+/// Per-source-layer style/filter set for an MVT overlay.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MvtStyle {
+    pub layers: HashMap<String, MvtLayerStyle>,
+    pub default: Option<MvtLayerStyle>,
+}
+
+impl MvtStyle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_layer(&mut self, layer: impl Into<String>, style: MvtLayerStyle) {
+        self.layers.insert(layer.into(), style);
+    }
+
+    pub fn remove_layer(&mut self, layer: &str) -> Option<MvtLayerStyle> {
+        self.layers.remove(layer)
+    }
+
+    pub fn style_for(&self, meta: &MvtShapeMeta) -> Option<&MvtLayerStyle> {
+        self.layers.get(&meta.layer).or(self.default.as_ref())
+    }
+}
+
 pub struct MvtLayer {
     /// Decoded tiles by id. A [`MvtTile`] carries its shapes plus the counters.
     tiles: HashMap<TileId, MvtTile>,
     source: Arc<MvtSource>,
     worker: MvtWorker,
     max_tiles: usize,
+    style: MvtStyle,
     /// Visible tile ids of the last update, in scene order (merge order).
     desired: Vec<TileId>,
     /// Failed tile ids and their error text.
@@ -106,6 +183,10 @@ pub struct MvtLayer {
 
 impl MvtLayer {
     pub fn new(source: MvtSource, max_tiles: usize) -> Self {
+        Self::new_with_style(source, max_tiles, MvtStyle::default())
+    }
+
+    pub fn new_with_style(source: MvtSource, max_tiles: usize, style: MvtStyle) -> Self {
         let source = Arc::new(source);
         let thread_count = std::thread::available_parallelism()
             .map(|count| count.get())
@@ -117,6 +198,7 @@ impl MvtLayer {
             source,
             worker,
             max_tiles: max_tiles.max(1),
+            style,
             desired: Vec::with_capacity(max_tiles.clamp(1, 256)),
             failed: HashMap::new(),
             last_used: HashMap::new(),
@@ -137,6 +219,18 @@ impl MvtLayer {
 
     pub fn max_tiles(&self) -> usize {
         self.max_tiles
+    }
+
+    pub fn style(&self) -> &MvtStyle {
+        &self.style
+    }
+
+    /// Replace the style/filter set; the overlay is remade on the next update.
+    pub fn set_style(&mut self, style: MvtStyle) {
+        if self.style != style {
+            self.style = style;
+            self.merged_dirty = true;
+        }
     }
 
     pub fn source_label(&self) -> String {
@@ -311,7 +405,7 @@ impl MvtLayer {
         let mut merged = DemoShapes::empty();
         for id in &self.desired {
             if let Some(tile) = self.tiles.get(id) {
-                append_shapes(&mut merged, &tile.shapes, MAX_MERGED_SHAPES);
+                append_tile_styled(&mut merged, tile, &self.style, MAX_MERGED_SHAPES);
             }
         }
         self.merged = merged;
@@ -368,6 +462,115 @@ pub fn shape_count(shapes: &DemoShapes) -> usize {
     shapes.counts().iter().sum()
 }
 
+/// Append one tile's shapes after applying the MVT style/filter set.
+fn append_tile_styled(
+    destination: &mut DemoShapes,
+    tile: &MvtTile,
+    style: &MvtStyle,
+    cap: usize,
+) -> usize {
+    let mut room = cap.saturating_sub(shape_count(destination));
+    let mut dropped = 0usize;
+
+    for (index, point) in tile.shapes.points.iter().enumerate() {
+        if room == 0 {
+            dropped += tile.shapes.points.len() - index;
+            break;
+        }
+        let Some(meta) = tile.point_meta.get(index) else {
+            destination.points.push(point.clone());
+            room -= 1;
+            continue;
+        };
+        let Some(layer_style) = style.style_for(meta) else {
+            destination.points.push(point.clone());
+            room -= 1;
+            continue;
+        };
+        if !layer_style.matches(meta) {
+            dropped += 1;
+            continue;
+        }
+        let mut styled = point.clone();
+        if let Some(color) = layer_style.color {
+            styled.color = color;
+        }
+        if let Some(size) = layer_style.point_size_px {
+            styled.size_px = size;
+        }
+        destination.points.push(styled);
+        room -= 1;
+    }
+
+    for (index, line) in tile.shapes.polylines.iter().enumerate() {
+        if room == 0 {
+            dropped += tile.shapes.polylines.len() - index;
+            break;
+        }
+        let Some(meta) = tile.line_meta.get(index) else {
+            destination.polylines.push(line.clone());
+            room -= 1;
+            continue;
+        };
+        let Some(layer_style) = style.style_for(meta) else {
+            destination.polylines.push(line.clone());
+            room -= 1;
+            continue;
+        };
+        if !layer_style.matches(meta) {
+            dropped += 1;
+            continue;
+        }
+        let mut styled = line.clone();
+        if let Some(color) = layer_style.color {
+            styled.color = color;
+        }
+        if let Some(width) = layer_style.line_width_px {
+            styled.width_px = width;
+        }
+        destination.polylines.push(styled);
+        room -= 1;
+    }
+
+    for (index, polygon) in tile.shapes.polygons.iter().enumerate() {
+        if room == 0 {
+            dropped += tile.shapes.polygons.len() - index;
+            break;
+        }
+        let Some(meta) = tile.polygon_meta.get(index) else {
+            destination.polygons.push(polygon.clone());
+            room -= 1;
+            continue;
+        };
+        let Some(layer_style) = style.style_for(meta) else {
+            destination.polygons.push(polygon.clone());
+            room -= 1;
+            continue;
+        };
+        if !layer_style.matches(meta) {
+            dropped += 1;
+            continue;
+        }
+        let mut styled = polygon.clone();
+        if let Some(color) = layer_style.color {
+            styled.stroke = color;
+            let alpha = layer_style
+                .polygon_fill_alpha
+                .unwrap_or(styled.fill[3]);
+            styled.fill = [color[0], color[1], color[2], alpha];
+        } else if let Some(alpha) = layer_style.polygon_fill_alpha {
+            styled.fill[3] = alpha;
+        }
+        if let Some(width) = layer_style.line_width_px {
+            styled.width_px = width;
+        }
+        destination.polygons.push(styled);
+        room -= 1;
+    }
+
+    dropped
+}
+
 /// Append `source` shapes to `destination`, keeping the combined count at or
 /// below `cap` (points first, then lines, then polygons). Returns the number of
 /// shapes that did not fit.
@@ -414,7 +617,82 @@ pub fn merge_shapes(base: &DemoShapes, overlay: &DemoShapes, cap: usize) -> (Dem
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::data::MAX_FEATURES;
+    use crate::data::mvt::{MvtShapeMeta, MvtTile};
+    use crate::math::geo::TileId;
     use crate::scene::plot::GeoPoint;
+
+    fn meta(layer: &str, side: &str) -> MvtShapeMeta {
+        let mut properties = HashMap::new();
+        properties.insert("side".to_owned(), side.to_owned());
+        MvtShapeMeta {
+            layer: layer.to_owned(),
+            properties,
+        }
+    }
+
+    #[test]
+    fn should_filter_and_recolor_mvt_shapes() {
+        let mut tile = MvtTile::new(TileId::new(2, 1, 1));
+        tile.shapes.points.push(GeoPoint {
+            lon: 1.0,
+            lat: 2.0,
+            size_px: 4.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+        });
+        tile.shapes.points.push(GeoPoint {
+            lon: 3.0,
+            lat: 4.0,
+            size_px: 4.0,
+            color: [1.0, 1.0, 1.0, 1.0],
+        });
+        tile.point_meta = vec![meta("units", "red"), meta("units", "blue")];
+
+        let mut style = MvtStyle::default();
+        style.set_layer(
+            "units",
+            MvtLayerStyle {
+                color: Some([1.0, 0.0, 0.0, 1.0]),
+                filters: vec![MvtFilter::Eq {
+                    key: "side".to_owned(),
+                    value: "red".to_owned(),
+                }],
+                ..Default::default()
+            },
+        );
+        let mut merged = DemoShapes::empty();
+        append_tile_styled(&mut merged, &tile, &style, MAX_MERGED_SHAPES);
+        assert_eq!(merged.points.len(), 1);
+        assert_eq!(merged.points[0].color, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn should_keep_unstyled_layers_and_hide_invisible_layers() {
+        let mut tile = MvtTile::new(TileId::new(2, 1, 1));
+        tile.shapes.points.push(GeoPoint {
+            lon: 1.0,
+            lat: 2.0,
+            size_px: 4.0,
+            color: [0.2, 0.3, 0.4, 1.0],
+        });
+        tile.point_meta = vec![meta("other", "x")];
+        let mut merged = DemoShapes::empty();
+        append_tile_styled(&mut merged, &tile, &MvtStyle::default(), MAX_FEATURES);
+        assert_eq!(merged.points.len(), 1);
+        assert_eq!(merged.points[0].color, [0.2, 0.3, 0.4, 1.0]);
+
+        let mut style = MvtStyle::default();
+        style.set_layer(
+            "other",
+            MvtLayerStyle {
+                visible: false,
+                ..Default::default()
+            },
+        );
+        let mut merged = DemoShapes::empty();
+        append_tile_styled(&mut merged, &tile, &style, MAX_FEATURES);
+        assert!(merged.points.is_empty());
+    }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(

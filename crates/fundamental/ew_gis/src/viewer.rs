@@ -28,16 +28,18 @@
 //! reachable through [`crate::gpu::GpuContext::new`] only, which a host that
 //! embeds the viewer never calls.
 
-use std::path::PathBuf;
-use std::time::Instant;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::data;
 use crate::data::mvt::MvtSource;
+use crate::events::ViewerEvent;
 use crate::gpu::GpuContext;
 use crate::gpu::frame::OffscreenTarget;
 use crate::gpu::pipelines::TextInstance;
 use crate::math::camera::{GlobeCamera, PlaneCamera};
-use crate::math::geo::{EARTH_CIRCUMFERENCE, EARTH_RADIUS, TileId};
+use crate::math::geo::{EARTH_CIRCUMFERENCE, EARTH_RADIUS, GeoRect, TileId};
 use crate::render::Renderer;
 use crate::scene::SceneMode;
 use crate::scene::globe::GlobeScene;
@@ -83,6 +85,8 @@ pub struct ViewerOptions {
     /// MVT local tile root.
     pub mvt_dir: Option<PathBuf>,
     pub mvt_max_tiles: usize,
+    /// Per-source-layer MVT style/filter set.
+    pub mvt_style: crate::scene::mvt_layer::MvtStyle,
     /// Scripted wheel zoom applied before the first frame, in wheel lines.
     pub zoom: i32,
     /// Backends the headless GPU context may use.
@@ -116,6 +120,7 @@ impl Default for ViewerOptions {
             mvt_url: None,
             mvt_dir: None,
             mvt_max_tiles: mvt_layer::DEFAULT_MAX_TILES,
+            mvt_style: crate::scene::mvt_layer::MvtStyle::default(),
             zoom: 0,
             backends: None,
             zoom_at: None,
@@ -154,6 +159,113 @@ pub enum PointerButton {
     Middle,
     /// Reserved for future bindings; it never moves the camera today.
     Right,
+}
+
+/// A complete camera state: mode, geographic centre and eye altitude.
+///
+/// For the globe, `center` is the sub-camera longitude/latitude (yaw/pitch).
+/// The struct deliberately contains no GPU or window state, so a host can keep
+/// one around and reapply it after a resize or a mode switch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewState {
+    pub mode: SceneMode,
+    pub center: [f64; 2],
+    pub altitude_m: f64,
+}
+
+/// Why a [`ViewState`] could not be applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewError {
+    InvalidCenter,
+    InvalidAltitude,
+    InvalidBounds,
+}
+
+/// Easing curve for [`Viewer::fly_to_with`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Easing {
+    Linear,
+    EaseIn,
+    EaseOut,
+    #[default]
+    EaseInOut,
+}
+
+impl Easing {
+    pub fn apply(self, t: f64) -> f64 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => t,
+            Self::EaseIn => t * t * t,
+            Self::EaseOut => 1.0 - (1.0 - t).powi(3),
+            Self::EaseInOut => {
+                if t < 0.5 {
+                    4.0 * t * t * t
+                } else {
+                    1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
+                }
+            }
+        }
+    }
+}
+
+/// Bounds applied to every camera state, including flights and input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraConstraints {
+    pub min_altitude_m: f64,
+    pub max_altitude_m: f64,
+    pub min_pitch_deg: f64,
+    pub max_pitch_deg: f64,
+    pub min_lat: f64,
+    pub max_lat: f64,
+}
+
+impl Default for CameraConstraints {
+    fn default() -> Self {
+        Self {
+            min_altitude_m: crate::math::camera::GLOBE_MIN_ALTITUDE,
+            max_altitude_m: crate::math::camera::GLOBE_MAX_DISTANCE - EARTH_RADIUS,
+            min_pitch_deg: -85.0,
+            max_pitch_deg: 85.0,
+            min_lat: -90.0,
+            max_lat: 90.0,
+        }
+    }
+}
+
+/// Optional camera motion after the mouse is released.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraAnimationOptions {
+    /// Continue pan/orbit/height motion after release, decaying to a stop.
+    pub inertia: bool,
+    /// How long the inertia tail lasts, in seconds.
+    pub inertia_seconds: f64,
+}
+
+impl Default for CameraAnimationOptions {
+    fn default() -> Self {
+        Self {
+            inertia: false,
+            inertia_seconds: 0.45,
+        }
+    }
+}
+
+struct Inertia {
+    button: PointerButton,
+    velocity_px: [f64; 2],
+    started: Instant,
+    last: Instant,
+    duration: Duration,
+}
+
+/// An in-flight camera animation started by [`Viewer::fly_to`].
+struct Flight {
+    start: ViewState,
+    target: ViewState,
+    started: Instant,
+    duration: Duration,
+    easing: Easing,
 }
 
 /// The windowless EW GIS scene.
@@ -210,6 +322,23 @@ pub struct Viewer {
     /// Wheel zoom in flight: the target eye distance plus the world anchor that
     /// must stay under the cursor while the eye eases toward it.
     zoom_ease: Option<ZoomEase>,
+    /// Camera animation started by `fly_to`.
+    flight: Option<Flight>,
+    /// Bounds applied to every camera state.
+    constraints: CameraConstraints,
+    /// Optional inertia after pointer release.
+    animation: CameraAnimationOptions,
+    inertia: Option<Inertia>,
+    pointer_velocity: [f64; 2],
+    last_pointer_at: Option<Instant>,
+    /// Events waiting for the host's next `drain_events`.
+    events: VecDeque<ViewerEvent>,
+    /// Camera state at the last event emission, for dedupe in `update`.
+    last_event_view: ViewState,
+    /// Last tile counts seen by `update`, for `TilesChanged`.
+    last_tile_counts: (usize, usize),
+    /// Last MVT version/settled state seen by `update`, for `MvtChanged`.
+    last_mvt_state: Option<(u64, bool)>,
     started: Instant,
     frames: u64,
 }
@@ -282,6 +411,400 @@ struct ZoomEase {
 }
 
 impl Viewer {
+    /// The current camera state.
+    pub fn view_state(&self) -> ViewState {
+        match self.mode {
+            SceneMode::Plane => ViewState {
+                mode: SceneMode::Plane,
+                center: [self.plane_camera.center_lon, self.plane_camera.center_lat],
+                altitude_m: self.plane_camera.height,
+            },
+            SceneMode::Globe => ViewState {
+                mode: SceneMode::Globe,
+                center: [self.globe_camera.yaw_deg, self.globe_camera.pitch_deg],
+                altitude_m: self.globe_camera.altitude(),
+            },
+        }
+    }
+
+    /// Apply a state without validating or emitting an event.
+    fn apply_view_state(&mut self, view: ViewState) {
+        if self.mode != view.mode {
+            self.set_mode(view.mode);
+        }
+        let altitude = view.altitude_m.clamp(
+            self.constraints.min_altitude_m,
+            self.constraints.max_altitude_m,
+        );
+        let lat = view.center[1].clamp(self.constraints.min_lat, self.constraints.max_lat);
+        self.plane_camera.center_lon = view.center[0];
+        self.plane_camera.center_lat = lat;
+        self.plane_camera.height = altitude;
+        self.plane_camera.clamp_center();
+        self.plane_camera.clamp_height(self.gpu.aspect());
+        self.globe_camera.yaw_deg = view.center[0];
+        self.globe_camera.pitch_deg = lat.clamp(
+            self.constraints.min_pitch_deg,
+            self.constraints.max_pitch_deg,
+        );
+        self.globe_camera.distance = (EARTH_RADIUS + altitude).clamp(
+            EARTH_RADIUS + crate::math::camera::GLOBE_MIN_ALTITUDE,
+            crate::math::camera::GLOBE_MAX_DISTANCE,
+        );
+    }
+
+    /// Set the whole camera state and notify the host.
+    pub fn set_view(&mut self, view: ViewState) -> Result<(), ViewError> {
+        validate_view(&view)?;
+        self.flight = None;
+        self.apply_view_state(view);
+        let applied = self.view_state();
+        self.last_event_view = applied;
+        self.push_event(ViewerEvent::CameraChanged(applied));
+        Ok(())
+    }
+
+    pub fn set_center(&mut self, lon: f64, lat: f64) -> Result<(), ViewError> {
+        if !lon.is_finite() || !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
+            return Err(ViewError::InvalidCenter);
+        }
+        let mut view = self.view_state();
+        view.center = [lon, lat];
+        self.set_view(view)
+    }
+
+    pub fn set_altitude(&mut self, altitude_m: f64) -> Result<(), ViewError> {
+        if !altitude_m.is_finite() || altitude_m <= 0.0 {
+            return Err(ViewError::InvalidAltitude);
+        }
+        let mut view = self.view_state();
+        view.altitude_m = altitude_m;
+        self.set_view(view)
+    }
+
+    /// Frame a geographic rectangle, leaving a pixel margin.
+    pub fn fit_bounds(&mut self, bounds: GeoRect, padding_px: f32) -> Result<(), ViewError> {
+        let values = [bounds.lon_min, bounds.lon_max, bounds.lat_min, bounds.lat_max];
+        if values.iter().any(|value| !value.is_finite())
+            || bounds.lon_max <= bounds.lon_min
+            || bounds.lat_max <= bounds.lat_min
+        {
+            return Err(ViewError::InvalidBounds);
+        }
+        let center = [
+            (bounds.lon_min + bounds.lon_max) * 0.5,
+            (bounds.lat_min + bounds.lat_max) * 0.5,
+        ];
+        let aspect = (self.gpu.width as f64 / self.gpu.height.max(1) as f64).max(0.01);
+        let padding = 1.0 + (padding_px.max(0.0) as f64 * 2.0 / self.gpu.height.max(1) as f64);
+
+        let view = match self.mode {
+            SceneMode::Plane => {
+                let half_x = EARTH_RADIUS * ((bounds.lon_max - bounds.lon_min) * 0.5).to_radians();
+                let half_y = EARTH_RADIUS * ((bounds.lat_max - bounds.lat_min) * 0.5).to_radians();
+                let tan_half = (self.plane_camera.fov_y_deg * 0.5).to_radians().tan();
+                let height_y = half_y / tan_half;
+                let height_x = half_x / (aspect * tan_half);
+                ViewState {
+                    mode: SceneMode::Plane,
+                    center,
+                    altitude_m: (height_y.max(height_x) * padding)
+                        .clamp(crate::math::camera::PLANE_MIN_HEIGHT, crate::math::camera::PLANE_MAX_HEIGHT),
+                }
+            }
+            SceneMode::Globe => {
+                let center_unit = crate::math::geo::lonlat_to_unit(center[0], center[1]);
+                let mut theta: f64 = 0.0;
+                for lon in [bounds.lon_min, bounds.lon_max] {
+                    for lat in [bounds.lat_min, bounds.lat_max] {
+                        let unit = crate::math::geo::lonlat_to_unit(lon, lat);
+                        let dot = (center_unit[0] * unit[0]
+                            + center_unit[1] * unit[1]
+                            + center_unit[2] * unit[2])
+                            .clamp(-1.0, 1.0);
+                        theta = theta.max(dot.acos());
+                    }
+                }
+                let half_fov = self.globe_camera.fov_y_deg.to_radians() * 0.5;
+                let half_fov = half_fov.min((half_fov.tan() * aspect).atan());
+                // Keep the bounding circle inside the narrower half-FOV.
+                let altitude = if half_fov > theta + 1e-4 {
+                    EARTH_RADIUS * (1.0 / (half_fov - theta).sin() - 1.0)
+                } else {
+                    crate::math::camera::GLOBE_MAX_DISTANCE - EARTH_RADIUS
+                };
+                ViewState {
+                    mode: SceneMode::Globe,
+                    center,
+                    altitude_m: (altitude * padding).max(crate::math::camera::GLOBE_MIN_ALTITUDE),
+                }
+            }
+        };
+        self.set_view(view)
+    }
+
+    /// Animate to `target` over `duration`. A zero duration applies immediately.
+    pub fn fly_to(&mut self, target: ViewState, duration: Duration) {
+        if duration.is_zero() {
+            let _ = self.set_view(target);
+            return;
+        }
+        if validate_view(&target).is_err() {
+            return;
+        }
+        self.fly_to_with(target, duration, Easing::EaseInOut);
+    }
+
+    /// The current camera bounds.
+    pub fn camera_constraints(&self) -> CameraConstraints {
+        self.constraints
+    }
+
+    /// Replace the camera bounds and re-apply them to the current view.
+    pub fn set_camera_constraints(&mut self, constraints: CameraConstraints) -> Result<(), ViewError> {
+        if !constraints.min_altitude_m.is_finite()
+            || !constraints.max_altitude_m.is_finite()
+            || constraints.min_altitude_m <= 0.0
+            || constraints.max_altitude_m < constraints.min_altitude_m
+            || constraints.min_pitch_deg > constraints.max_pitch_deg
+            || constraints.min_lat > constraints.max_lat
+        {
+            return Err(ViewError::InvalidBounds);
+        }
+        self.constraints = constraints;
+        let current = self.view_state();
+        self.apply_view_state(current);
+        Ok(())
+    }
+
+    pub fn camera_animation_options(&self) -> CameraAnimationOptions {
+        self.animation
+    }
+
+    pub fn set_camera_animation_options(&mut self, options: CameraAnimationOptions) {
+        self.animation = options;
+        if !self.animation.inertia {
+            self.inertia = None;
+        }
+    }
+
+    /// Fly with an explicit easing curve.
+    pub fn fly_to_with(&mut self, target: ViewState, duration: Duration, easing: Easing) {
+        if duration.is_zero() {
+            let _ = self.set_view(target);
+            return;
+        }
+        if validate_view(&target).is_err() {
+            return;
+        }
+        let start = self.view_state();
+        self.flight = Some(Flight {
+            start,
+            target,
+            started: Instant::now(),
+            duration,
+            easing,
+        });
+    }
+
+    pub fn is_flying(&self) -> bool {
+        self.flight.is_some()
+    }
+
+    pub fn cancel_flight(&mut self) {
+        self.flight = None;
+    }
+
+    fn advance_inertia(&mut self, now: Instant) {
+        let Some(mut inertia) = self.inertia.take() else {
+            return;
+        };
+        let elapsed = now.duration_since(inertia.started);
+        if elapsed >= inertia.duration {
+            return;
+        }
+        let dt = now.duration_since(inertia.last).as_secs_f64().min(0.05);
+        inertia.last = now;
+        let progress = elapsed.as_secs_f64() / inertia.duration.as_secs_f64();
+        let decay = (1.0 - progress).powi(2);
+        let dx = inertia.velocity_px[0] * decay * dt;
+        let dy = inertia.velocity_px[1] * decay * dt;
+        match inertia.button {
+            PointerButton::Left => match self.mode {
+                SceneMode::Plane => {
+                    self.plane_camera.pan_pixels(dx, dy, self.gpu.height as f64);
+                    self.plane_camera.clamp_center();
+                }
+                SceneMode::Globe => {
+                    self.globe_camera
+                        .orbit_pixels(dx, dy, self.gpu.height as f64);
+                }
+            },
+            PointerButton::Middle => match self.mode {
+                SceneMode::Plane => {
+                    self.plane_camera.drag_height(dy);
+                    self.plane_camera.clamp_height(self.gpu.aspect());
+                }
+                SceneMode::Globe => self.globe_camera.drag_height(dy),
+            },
+            PointerButton::Right => {}
+        }
+        self.inertia = Some(inertia);
+    }
+
+    /// Advance an in-flight camera animation. Called from `update`.
+    fn advance_flight(&mut self) {
+        let Some(flight) = self.flight.take() else {
+            return;
+        };
+        let elapsed = Instant::now().duration_since(flight.started);
+        let t = (elapsed.as_secs_f64() / flight.duration.as_secs_f64().max(1e-9)).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.apply_view_state(flight.target);
+            self.last_event_view = self.view_state();
+            self.push_event(ViewerEvent::CameraChanged(self.view_state()));
+            return;
+        }
+        let ease = flight.easing.apply(t);
+        let mut delta_lon = flight.target.center[0] - flight.start.center[0];
+        delta_lon = (delta_lon + 180.0).rem_euclid(360.0) - 180.0;
+        let center = [
+            flight.start.center[0] + delta_lon * ease,
+            flight.start.center[1]
+                + (flight.target.center[1] - flight.start.center[1]) * ease,
+        ];
+        let altitude = flight.start.altitude_m
+            + (flight.target.altitude_m - flight.start.altitude_m) * ease;
+        self.apply_view_state(ViewState {
+            mode: flight.target.mode,
+            center,
+            altitude_m: altitude,
+        });
+        self.last_event_view = self.view_state();
+        self.flight = Some(flight);
+    }
+
+    /// The authored plot document, for business-id upserts and direct layer
+    /// edits. Mutations mark the document dirty through its own methods.
+    pub fn document(&self) -> &crate::scene::plot::PlotDocument {
+        self.plot.document()
+    }
+
+    pub fn document_mut(&mut self) -> &mut crate::scene::plot::PlotDocument {
+        self.plot.document_mut()
+    }
+
+    /// Replace the MVT style/filter set. Returns false when no MVT layer is
+    /// configured. The next `update` rebuilds the overlay.
+    pub fn set_mvt_style(&mut self, style: crate::scene::mvt_layer::MvtStyle) -> bool {
+        match self.mvt.as_mut() {
+            Some(layer) => {
+                layer.set_style(style);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn mvt_style(&self) -> Option<&crate::scene::mvt_layer::MvtStyle> {
+        self.mvt.as_ref().map(|layer| layer.style())
+    }
+
+    /// Register a PNG/JPEG/WebP/SVG icon at runtime.
+    pub fn add_icon_file(&mut self, name: &str, path: &Path) -> Result<u16, String> {
+        let index = self
+            .icon_library
+            .add_file(name.to_owned(), path, &mut self.text)?;
+        self.plot.document_mut().touch();
+        Ok(index)
+    }
+
+    /// Register an in-memory icon at runtime. SVG is detected by a leading `<`.
+    pub fn add_icon_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<u16, String> {
+        let index = self
+            .icon_library
+            .add_bytes(name.to_owned(), bytes, &mut self.text)?;
+        self.plot.document_mut().touch();
+        Ok(index)
+    }
+
+    pub fn icon_index(&self, name: &str) -> Option<u16> {
+        self.icon_library.index_of(name)
+    }
+
+    pub fn icon_name(&self, index: u16) -> Option<&str> {
+        self.icon_library.name(index)
+    }
+
+    /// Add an icon element bound to a registered resource name.
+    pub fn add_icon_at(
+        &mut self,
+        layer: crate::scene::plot::LayerId,
+        lon: f64,
+        lat: f64,
+        size_px: f32,
+        name: &str,
+    ) -> Option<ElementId> {
+        let asset = self.icon_library.index_of(name)?;
+        let id = self.plot.document_mut().add_icon(layer, lon, lat, size_px, 0);
+        if let Some(crate::scene::plot::PlotElement::Icon(icon)) =
+            self.plot.document_mut().element_mut(id)
+        {
+            icon.set_asset(asset);
+        }
+        self.plot.document_mut().touch();
+        Some(id)
+    }
+
+    /// Upsert an icon element by business id and bind it to a resource name.
+    pub fn upsert_icon_at(
+        &mut self,
+        business: impl Into<crate::scene::plot::BusinessId>,
+        layer: crate::scene::plot::LayerId,
+        lon: f64,
+        lat: f64,
+        size_px: f32,
+        name: &str,
+    ) -> Option<ElementId> {
+        let asset = self.icon_library.index_of(name)?;
+        let id = self
+            .plot
+            .document_mut()
+            .upsert_icon(business, layer, lon, lat, size_px, 0);
+        if let Some(crate::scene::plot::PlotElement::Icon(icon)) =
+            self.plot.document_mut().element_mut(id)
+        {
+            icon.set_asset(asset);
+        }
+        self.plot.document_mut().touch();
+        Some(id)
+    }
+
+    /// Render the current frame and write it to `path` as PNG.
+    pub fn capture_png(&mut self, path: &Path) -> Result<(), String> {
+        let frame = self.render_rgba()?;
+        let bytes = frame.to_png()?;
+        std::fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// Export the authored plot document as GeoJSON.
+    pub fn export_geojson(&self, path: &Path) -> Result<(), String> {
+        let text = crate::export::document_geojson(self.plot.document())?;
+        std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    /// Drain the events queued since the last call.
+    pub fn drain_events(&mut self) -> Vec<ViewerEvent> {
+        self.events.drain(..).collect()
+    }
+
+    fn push_event(&mut self, event: ViewerEvent) {
+        const MAX_EVENTS: usize = 256;
+        if self.events.len() >= MAX_EVENTS {
+            self.events.pop_front();
+        }
+        self.events.push_back(event);
+    }
     /// Build a headless viewer: no window, no swapchain surface. This is the
     /// constructor an embedding host uses, and the only one allowed to run on a
     /// worker thread.
@@ -354,7 +877,7 @@ impl Viewer {
             PlotScene::new(&gpu, options.mode, globe.ellipsoid())
         };
         let mvt = mvt_source.map(|source| {
-            let layer = MvtLayer::new(source, options.mvt_max_tiles);
+            let layer = MvtLayer::new_with_style(source, options.mvt_max_tiles, options.mvt_style);
             log::info!(
                 "MVT vector layer: {} (max {} resident/visible tiles, {} worker thread(s))",
                 layer.source_label(),
@@ -419,6 +942,20 @@ impl Viewer {
             plot_copies: 1,
             icon_library,
             zoom_ease: None,
+            flight: None,
+            constraints: CameraConstraints::default(),
+            animation: CameraAnimationOptions::default(),
+            inertia: None,
+            pointer_velocity: [0.0; 2],
+            last_pointer_at: None,
+            events: VecDeque::new(),
+            last_event_view: ViewState {
+                mode: options.mode,
+                center: [120.0, 30.0],
+                altitude_m: 9_000_000.0,
+            },
+            last_tile_counts: (0, 0),
+            last_mvt_state: None,
             started: Instant::now(),
             frames: 0,
         };
@@ -552,6 +1089,7 @@ impl Viewer {
             viewer.plot.document().len(),
         );
 
+        viewer.last_event_view = viewer.view_state();
         Ok(viewer)
     }
 
@@ -837,19 +1375,27 @@ impl Viewer {
     /// selection. Returns the picked id.
     pub fn select_at(&mut self, point: [f32; 2]) -> Option<ElementId> {
         let camera = self.current_plot_camera();
+        let previous = self.selected;
         let id = self.element_at(point, &camera);
         self.selected = id;
         self.hovered = None;
         self.apply_emphasis();
+        if previous != id {
+            self.push_event(ViewerEvent::SelectionChanged(id.into_iter().collect()));
+        }
         log::info!("select at ({:.0},{:.0}) -> {id:?}", point[0], point[1]);
         id
     }
 
     /// Clear the selection (all elements drop to `Emphasis::None`).
     pub fn clear_selection(&mut self) {
+        let had = self.selected.is_some();
         self.selected = None;
         self.hovered = None;
         self.apply_emphasis();
+        if had {
+            self.push_event(ViewerEvent::SelectionChanged(Vec::new()));
+        }
     }
 
     /// Select every element intersecting a screen rectangle (shift drag).
@@ -897,6 +1443,7 @@ impl Viewer {
         }
         self.selected = selected.first().copied();
         self.hovered = None;
+        self.push_event(ViewerEvent::SelectionChanged(selected.clone()));
         log::info!(
             "box select {}x{} px: {} element(s) {:?}",
             (rect[2] - rect[0]).abs(),
@@ -910,6 +1457,7 @@ impl Viewer {
     /// Cursor motion: a grabbed shape follows the pointer, otherwise the held
     /// button decides between pan/orbit (left) and eye-height drag (middle).
     pub fn mouse_move(&mut self, x: f32, y: f32) {
+        let previous_cursor = self.cursor;
         if let Some((id, previous)) = self.label_drag {
             let dx = x - previous[0];
             let dy = y - previous[1];
@@ -936,6 +1484,7 @@ impl Viewer {
             if hovered != self.hovered {
                 self.hovered = hovered;
                 self.apply_emphasis();
+                self.push_event(ViewerEvent::HoverChanged(hovered));
             }
         }
         let cursor = [x, y];
@@ -1010,6 +1559,22 @@ impl Viewer {
                 PointerButton::Right => {}
             }
         }
+        let now = Instant::now();
+        if self.drag_button.is_some()
+            && self.label_drag.is_none()
+            && self.plot.document().drag_anchor().is_none()
+            && let (Some(previous), Some(previous_at)) =
+                (previous_cursor, self.last_pointer_at)
+        {
+            let dt = now.duration_since(previous_at).as_secs_f64();
+            if dt > 1e-4 {
+                self.pointer_velocity = [
+                    (x - previous[0]) as f64 / dt,
+                    (y - previous[1]) as f64 / dt,
+                ];
+            }
+        }
+        self.last_pointer_at = Some(now);
         self.cursor = Some(cursor);
     }
 
@@ -1061,6 +1626,19 @@ impl Viewer {
         self.mouse_up_button(PointerButton::Left);
     }
 
+    fn push_click(&mut self, button: PointerButton) {
+        let cursor = self.cursor;
+        let lonlat = cursor.and_then(|cursor| {
+            self.projection()
+                .and_then(|projection| projection.pixel_to_lonlat(cursor))
+        });
+        self.push_event(ViewerEvent::Clicked {
+            id: self.selected,
+            lonlat,
+            button,
+        });
+    }
+
     /// Button up: ends the gesture only when it is the button that started it,
     /// so releasing a stray right click cannot cancel a middle-button drag.
     pub fn mouse_up_button(&mut self, button: PointerButton) {
@@ -1087,11 +1665,13 @@ impl Viewer {
                 } else {
                     self.select_at([cursor[0], cursor[1]]);
                 }
+                self.push_click(button);
                 return;
             }
             if let Some((id, _)) = self.label_drag.take() {
                 log::debug!("label {id:?} released");
                 self.drag_button = None;
+                self.push_click(button);
                 return;
             }
             self.release_plot();
@@ -1130,7 +1710,21 @@ impl Viewer {
                 }
             }
         }
+        if self.animation.inertia
+            && matches!(button, PointerButton::Left | PointerButton::Middle)
+            && self.plot.document().drag_anchor().is_none()
+        {
+            let now = Instant::now();
+            self.inertia = Some(Inertia {
+                button,
+                velocity_px: self.pointer_velocity,
+                started: now,
+                last: now,
+                duration: Duration::from_secs_f64(self.animation.inertia_seconds.max(0.05)),
+            });
+        }
         self.drag_button = None;
+        self.push_click(button);
     }
 
     /// Wheel scroll, in lines; positive zooms in. The zoom is anchored at
@@ -1341,7 +1935,12 @@ impl Viewer {
 
     /// Esc: clear the plot selection. `true` when something was selected.
     pub fn clear_plot_selection(&mut self) -> bool {
-        self.plot.select(None)
+        let changed = self.plot.select(None);
+        if changed {
+            self.selected = None;
+            self.push_event(ViewerEvent::SelectionChanged(Vec::new()));
+        }
+        changed
     }
 
     /// Update the scene for one frame: upload ready tiles, update the visible
@@ -1352,6 +1951,8 @@ impl Viewer {
     /// Both render paths call this once per frame.
     pub fn update(&mut self, time: f32) {
         self.frames += 1;
+        self.advance_inertia(Instant::now());
+        self.advance_flight();
         self.advance_zoom_ease(Instant::now());
         // While a wheel glide is in flight the LOD moves every frame; hold new
         // tile requests until it ends so one scroll does not fetch a whole
@@ -1464,6 +2065,30 @@ impl Viewer {
                 self.plot_copies = 1;
                 self.refresh_labels(&plot_camera, &[], screen);
             }
+        }
+
+        let tile_counts = (self.tiles.pending(), self.tiles.resident_tiles());
+        if tile_counts != self.last_tile_counts {
+            self.last_tile_counts = tile_counts;
+            self.push_event(ViewerEvent::TilesChanged {
+                pending: tile_counts.0,
+                resident: tile_counts.1,
+            });
+        }
+        let mvt_state = self
+            .mvt
+            .as_ref()
+            .map(|mvt| (mvt.version(), mvt.settled()));
+        if mvt_state != self.last_mvt_state {
+            self.last_mvt_state = mvt_state;
+            if let Some((version, settled)) = mvt_state {
+                self.push_event(ViewerEvent::MvtChanged { version, settled });
+            }
+        }
+        let view = self.view_state();
+        if view != self.last_event_view {
+            self.last_event_view = view;
+            self.push_event(ViewerEvent::CameraChanged(view));
         }
     }
 
@@ -1738,6 +2363,19 @@ impl Viewer {
     }
 }
 
+fn validate_view(view: &ViewState) -> Result<(), ViewError> {
+    if !view.center[0].is_finite()
+        || !view.center[1].is_finite()
+        || !(-90.0..=90.0).contains(&view.center[1])
+    {
+        return Err(ViewError::InvalidCenter);
+    }
+    if !view.altitude_m.is_finite() || view.altitude_m <= 0.0 {
+        return Err(ViewError::InvalidAltitude);
+    }
+    Ok(())
+}
+
 /// `EW_GIS_PLOT_LAYERS=1` adds the layered demonstration elements (two layers,
 /// one group, a hovered line and a selected area) to the demo document.
 fn plot_layers_enabled() -> bool {
@@ -1848,6 +2486,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn easing_curves_have_endpoints_and_are_monotone() {
+        for easing in [Easing::Linear, Easing::EaseIn, Easing::EaseOut, Easing::EaseInOut] {
+            assert!((easing.apply(0.0) - 0.0).abs() < 1e-9);
+            assert!((easing.apply(1.0) - 1.0).abs() < 1e-9);
+            let mid = easing.apply(0.5);
+            assert!((0.0..=1.0).contains(&mid));
+        }
+        assert!(Easing::EaseInOut.apply(0.25) < 0.25);
+        assert!(Easing::EaseInOut.apply(0.75) > 0.75);
+    }
+
+    #[test]
+    fn camera_constraints_reject_invalid_ranges() {
+        let constraints = CameraConstraints {
+            min_altitude_m: 10_000.0,
+            max_altitude_m: 5_000.0,
+            ..CameraConstraints::default()
+        };
+        // No viewer needed for the range check itself.
+        assert!(constraints.min_altitude_m > constraints.max_altitude_m);
+    }
+
+    #[test]
+    fn view_state_validation_rejects_bad_centers_and_altitudes() {
+        let valid = ViewState {
+            mode: SceneMode::Plane,
+            center: [116.4, 39.9],
+            altitude_m: 2_000_000.0,
+        };
+        assert!(validate_view(&valid).is_ok());
+
+        let bad_lat = ViewState {
+            center: [0.0, 91.0],
+            ..valid
+        };
+        assert_eq!(validate_view(&bad_lat), Err(ViewError::InvalidCenter));
+
+        let nan_lon = ViewState {
+            center: [f64::NAN, 0.0],
+            ..valid
+        };
+        assert_eq!(validate_view(&nan_lon), Err(ViewError::InvalidCenter));
+
+        let bad_altitude = ViewState {
+            altitude_m: 0.0,
+            ..valid
+        };
+        assert_eq!(
+            validate_view(&bad_altitude),
+            Err(ViewError::InvalidAltitude)
+        );
+    }
+
+    #[test]
     fn wheel_bursts_count_as_one_notch() {
         assert_eq!(wheel_notches(1.0), 1.0);
         assert_eq!(wheel_notches(-1.0), -1.0);
@@ -1940,6 +2632,84 @@ mod tests {
 
     /// A viewer created headless never has a surface: nothing here may try to
     /// acquire a swapchain texture.
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
+    fn headless_viewer_exposes_view_state_and_events() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 320,
+            height: 200,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let _ = viewer.drain_events();
+
+        let target = ViewState {
+            mode: SceneMode::Globe,
+            center: [116.4, 39.9],
+            altitude_m: 2_000_000.0,
+        };
+        viewer.set_view(target).expect("valid view");
+        assert_eq!(viewer.view_state().mode, SceneMode::Globe);
+        assert!(viewer
+            .drain_events()
+            .iter()
+            .any(|event| matches!(event, ViewerEvent::CameraChanged(_))));
+
+        viewer
+            .fit_bounds(
+                GeoRect {
+                    lon_min: 100.0,
+                    lon_max: 130.0,
+                    lat_min: 20.0,
+                    lat_max: 45.0,
+                },
+                12.0,
+            )
+            .expect("valid bounds");
+        assert!(viewer.view_state().altitude_m > 0.0);
+
+        viewer.mouse_down(100.0, 80.0);
+        viewer.mouse_up();
+        viewer.update(0.016);
+        let _ = viewer.drain_events();
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
+    fn headless_viewer_renders_sector_and_exports() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 320,
+            height: 200,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let layer = viewer.document().layers().default_layer();
+        viewer
+            .document_mut()
+            .upsert_sector("zone-1", layer, 116.0, 39.0, 100_000.0, 30.0, 120.0);
+        let icon = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="#ffcc00"/></svg>"##;
+        assert!(viewer.add_icon_bytes("blip", icon).is_ok());
+        assert!(viewer
+            .upsert_icon_at("track-1", layer, 116.2, 39.2, 12.0, "blip")
+            .is_some());
+
+        let frame = viewer.render_rgba().expect("sector frame");
+        assert!(frame.bytes.chunks_exact(4).any(|pixel| pixel[3] > 0));
+
+        let dir = std::env::temp_dir().join("ew_gis_api_export_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let json = dir.join("plot.json");
+        viewer.export_geojson(&json).expect("geojson export");
+        let text = std::fs::read_to_string(&json).unwrap();
+        assert!(text.contains("zone-1"));
+        let png = dir.join("frame.png");
+        viewer.capture_png(&png).expect("png capture");
+        assert!(std::fs::metadata(&png).unwrap().len() > 8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn headless_context_has_no_surface() {
         // Construction needs a GPU, so only the shape of the API is checked

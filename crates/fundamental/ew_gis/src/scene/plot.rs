@@ -36,6 +36,7 @@
 //! rebuilt from the document (3 draw calls, ~0.3-0.5 ms for the demo); picking
 //! and drag conversion live in [`crate::scene::pick`] and never touch the GPU.
 
+use std::collections::HashMap;
 use std::mem::size_of;
 
 use bytemuck::{Pod, Zeroable};
@@ -49,12 +50,14 @@ use crate::scene::icons::demo_altitude;
 
 pub mod area;
 pub mod element;
+pub use element::BusinessId;
 pub mod icon;
 pub mod icon_image;
 pub mod label;
 pub mod layers;
 pub mod line;
 pub mod point;
+pub mod sector;
 
 pub use area::AreaElement;
 pub use element::{
@@ -63,9 +66,10 @@ pub use element::{
 };
 pub use icon::IconElement;
 pub use label::LabelElement;
-pub use layers::{Group, GroupId, Layer, LayerId, Layers};
+pub use layers::{BlendMode, Group, GroupId, Layer, LayerId, Layers};
 pub use line::LineElement;
 pub use point::{PointElement, PointShape};
+pub use sector::SectorElement;
 
 /// One authoring element. Each type keeps its own struct and file; the enum is
 /// only the storage slot so a document can hold a mixed list without dyn
@@ -75,6 +79,7 @@ pub enum PlotElement {
     Point(PointElement),
     Line(LineElement),
     Area(AreaElement),
+    Sector(SectorElement),
     Icon(IconElement),
     Label(LabelElement),
 }
@@ -85,6 +90,7 @@ impl Element for PlotElement {
             Self::Point(element) => element.common(),
             Self::Line(element) => element.common(),
             Self::Area(element) => element.common(),
+            Self::Sector(element) => element.common(),
             Self::Icon(element) => element.common(),
             Self::Label(element) => element.common(),
         }
@@ -95,6 +101,7 @@ impl Element for PlotElement {
             Self::Point(element) => element.common_mut(),
             Self::Line(element) => element.common_mut(),
             Self::Area(element) => element.common_mut(),
+            Self::Sector(element) => element.common_mut(),
             Self::Icon(element) => element.common_mut(),
             Self::Label(element) => element.common_mut(),
         }
@@ -105,6 +112,7 @@ impl Element for PlotElement {
             Self::Point(element) => element.kind(),
             Self::Line(element) => element.kind(),
             Self::Area(element) => element.kind(),
+            Self::Sector(element) => element.kind(),
             Self::Icon(element) => element.kind(),
             Self::Label(element) => element.kind(),
         }
@@ -122,6 +130,7 @@ impl PlotElement {
             Self::Label(element) => Some(element.position()),
             Self::Line(element) => element.label_anchor(),
             Self::Area(element) => element.label_anchor(),
+            Self::Sector(element) => element.label_anchor(),
         }
     }
 
@@ -135,6 +144,7 @@ impl PlotElement {
             }
             Self::Line(element) => element.bounds(),
             Self::Area(element) => element.bounds(),
+            Self::Sector(element) => element.bounds(),
             Self::Icon(element) => {
                 let [lon, lat] = element.position();
                 Some([lon, lat, lon, lat])
@@ -151,6 +161,7 @@ impl PlotElement {
             Self::Point(element) => element.translate(dlon, dlat),
             Self::Line(element) => element.translate(dlon, dlat),
             Self::Area(element) => element.translate(dlon, dlat),
+            Self::Sector(element) => element.translate(dlon, dlat),
             Self::Icon(element) => element.translate(dlon, dlat),
             Self::Label(element) => element.translate(dlon, dlat),
         }
@@ -539,6 +550,165 @@ impl PlotDocument {
         self.elements.iter_mut().find(|element| element.id() == id)
     }
 
+    /// Element registered under a host business id.
+    pub fn element_by_business(&self, business: impl AsRef<str>) -> Option<ElementId> {
+        self.business.get(business.as_ref()).copied()
+    }
+
+    /// Remove one element by internal id. Returns whether it existed.
+    pub fn remove_element(&mut self, id: ElementId) -> bool {
+        let Some(index) = self.elements.iter().position(|element| element.id() == id) else {
+            return false;
+        };
+        let business = self.elements[index].common().business.clone();
+        self.elements.remove(index);
+        if let Some(business) = business {
+            self.business.remove(&business);
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Remove the element registered under `business`.
+    pub fn remove_by_business(&mut self, business: impl AsRef<str>) -> bool {
+        let Some(id) = self.element_by_business(business) else {
+            return false;
+        };
+        self.remove_element(id)
+    }
+
+    /// Remove every authored element on a layer. Returns the removed count.
+    pub fn clear_layer(&mut self, layer: LayerId) -> usize {
+        let removed_business: Vec<BusinessId> = self
+            .elements
+            .iter()
+            .filter(|element| element.layer() == layer)
+            .filter_map(|element| element.common().business.clone())
+            .collect();
+        let before = self.elements.len();
+        self.elements.retain(|element| element.layer() != layer);
+        let removed = before - self.elements.len();
+        for business in removed_business {
+            self.business.remove(&business);
+        }
+        if removed > 0 {
+            self.dirty = true;
+        }
+        removed
+    }
+
+    /// Remove every authored element and legacy shape.
+    pub fn clear_document(&mut self) {
+        self.elements.clear();
+        self.business.clear();
+        self.shapes = DemoShapes::empty();
+        self.ids = std::array::from_fn(|_| Vec::new());
+        self.selected = None;
+        self.drag = None;
+        self.pending_undo = None;
+        self.dirty = true;
+    }
+
+    fn upsert_element<F>(&mut self, business: BusinessId, make: F) -> ElementId
+    where
+        F: FnOnce(ElementId) -> PlotElement,
+    {
+        if let Some(existing) = self.business.get(&business).copied()
+            && let Some(index) = self.elements.iter().position(|element| element.id() == existing)
+        {
+            let mut element = make(existing);
+            element.common_mut().business = Some(business);
+            self.elements[index] = element;
+            self.dirty = true;
+            return existing;
+        }
+        let id = self.allocate_element();
+        let mut element = make(id);
+        element.common_mut().business = Some(business.clone());
+        self.elements.push(element);
+        self.business.insert(business, id);
+        id
+    }
+
+    pub fn upsert_point(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        size_px: f32,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Point(PointElement::new(id, layer, lon, lat, size_px))
+        })
+    }
+
+    pub fn upsert_line(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        points: Vec<[f64; 2]>,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Line(LineElement::new(id, layer, points))
+        })
+    }
+
+    pub fn upsert_area(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        ring: Vec<[f64; 2]>,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Area(AreaElement::new(id, layer, ring))
+        })
+    }
+
+    pub fn upsert_sector(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        radius_m: f64,
+        start_deg: f64,
+        end_deg: f64,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Sector(SectorElement::new(
+                id, layer, lon, lat, radius_m, start_deg, end_deg,
+            ))
+        })
+    }
+
+    pub fn upsert_icon(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        size_px: f32,
+        icon: u32,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Icon(IconElement::new(id, layer, lon, lat, size_px, icon))
+        })
+    }
+
+    pub fn upsert_label(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        spec: LabelSpec,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Label(LabelElement::new(id, layer, lon, lat, spec))
+        })
+    }
+
     /// Flag an authoring change so the next [`PlotScene::update`] rebuilds the
     /// three batches. Callers that edit through `elements_mut`/`layers_mut`
     /// must call this themselves.
@@ -586,6 +756,22 @@ impl PlotDocument {
         let id = self.allocate_element();
         self.elements
             .push(PlotElement::Area(AreaElement::new(id, layer, ring)));
+        id
+    }
+
+    pub fn add_sector(
+        &mut self,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        radius_m: f64,
+        start_deg: f64,
+        end_deg: f64,
+    ) -> ElementId {
+        let id = self.allocate_element();
+        self.elements.push(PlotElement::Sector(SectorElement::new(
+            id, layer, lon, lat, radius_m, start_deg, end_deg,
+        )));
         id
     }
 
@@ -824,6 +1010,24 @@ impl PlotDocument {
         }
     }
 
+    /// Set a layer blend mode and mark the document dirty.
+    pub fn set_layer_blend_mode(&mut self, layer: LayerId, blend: BlendMode) -> bool {
+        let changed = self.layers.set_layer_blend_mode(layer, blend);
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
+    /// Set a layer opacity and mark the document dirty.
+    pub fn set_layer_opacity(&mut self, layer: LayerId, opacity: f32) -> bool {
+        let changed = self.layers.set_layer_opacity(layer, opacity);
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
     pub fn set_element_enabled(&mut self, id: ElementId, enabled: bool) -> bool {
         match self.element_mut(id) {
             Some(element) => {
@@ -860,6 +1064,9 @@ impl PlotDocument {
                     line.resolved_stroke_px() * 0.5 + 4.0,
                 ),
                 PlotElement::Area(area) => area_hit(&area.ring, point, &project),
+                PlotElement::Sector(sector) => {
+                    area_hit(&sector.ring(), point, &project)
+                }
                 PlotElement::Label(_) => false,
             };
             if hit {
@@ -1032,6 +1239,8 @@ pub struct PlotDocument {
     layers: Layers,
     /// Mixed element list; each type keeps its own struct and file.
     elements: Vec<PlotElement>,
+    /// Host business id -> element, maintained by the upsert methods.
+    business: HashMap<BusinessId, ElementId>,
     /// Monotonic element id source, never reused.
     next_element: u64,
     /// Set by every authoring mutation; [`PlotScene::update`] consumes it so an
@@ -1065,6 +1274,7 @@ impl PlotDocument {
             edits: 0,
             layers: Layers::new(),
             elements: Vec::new(),
+            business: HashMap::new(),
             next_element: 0,
             dirty: false,
         }
@@ -1388,6 +1598,7 @@ fn nearest_lon(lon: f64, reference: f64) -> f64 {
 pub struct DrawGroup {
     pub layer: u32,
     pub phase: u8,
+    pub blend: BlendMode,
     /// `fill` vertex range, `lines`/`points` instance ranges.
     pub fill: (u32, u32),
     pub lines: (u32, u32),
@@ -1466,18 +1677,23 @@ impl PlotGeometry {
     /// labels are carried by the model but their GPU passes are not wired yet,
     /// so they add no geometry and no draw calls.
     fn push_elements(&mut self, projector: &Projector, document: &PlotDocument) {
-        let mut current: Option<(u32, u8)> = None;
+        let mut current: Option<(u32, u8, BlendMode)> = None;
         for index in document.draw_order() {
             let element = &document.elements()[index];
             let emphasis = element.emphasis();
             // A new layer/phase run starts a new draw group, so the batch is a
             // concatenation of contiguous groups that can be replayed in order.
-            let key = (element.layer().0, element.kind().phase());
+            let layer = document.layers().layer(element.layer());
+            let blend = layer
+                .map(|layer| layer.blend_mode)
+                .unwrap_or(BlendMode::Normal);
+            let key = (element.layer().0, element.kind().phase(), blend);
             if current != Some(key) {
                 self.close_group();
                 self.groups.push(DrawGroup {
                     layer: key.0,
                     phase: key.1,
+                    blend: key.2,
                     fill: (self.fill.len() as u32, self.fill.len() as u32),
                     lines: (self.lines.len() as u32, self.lines.len() as u32),
                     points: (self.points.len() as u32, self.points.len() as u32),
@@ -1487,9 +1703,7 @@ impl PlotGeometry {
             if let PlotElement::Icon(_) | PlotElement::Label(_) = element {
                 continue;
             }
-            let opacity = document
-                .layers()
-                .layer(element.layer())
+            let opacity = layer
                 .map(|layer| layer.opacity.clamp(0.0, 1.0))
                 .unwrap_or(1.0);
             let dim = |color: [f32; 4]| [color[0], color[1], color[2], color[3] * opacity];
@@ -1547,6 +1761,32 @@ impl PlotGeometry {
                         area.resolved_stroke_px(),
                         dim(area.resolved_stroke()),
                         area.dash,
+                    );
+                }
+                PlotElement::Sector(sector) => {
+                    let ring = sector.ring();
+                    if ring.len() < 3 {
+                        continue;
+                    }
+                    let center = ring_center(&ring);
+                    let local = local_path(projector, &ring, center);
+                    self.push_fill_styled(
+                        projector,
+                        center,
+                        &local,
+                        true,
+                        dim(sector.resolved_fill()),
+                        sector.fill_style,
+                    );
+                    let mut outline = local.clone();
+                    outline.push(local[0]);
+                    self.push_segments_styled(
+                        projector,
+                        center,
+                        &outline,
+                        sector.resolved_stroke_px(),
+                        dim(sector.resolved_stroke()),
+                        sector.dash,
                     );
                 }
                 PlotElement::Icon(_) | PlotElement::Label(_) => {}
@@ -2538,6 +2778,125 @@ fn dynamic_vertex_buffer(gpu: &GpuContext, label: &str, size: usize) -> wgpu::Bu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_upsert_by_business_id_without_allocating_again() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let first = document.upsert_point("target-1", layer, 116.4, 39.9, 8.0);
+        let second = document.upsert_point("target-1", layer, 117.0, 40.0, 10.0);
+        assert_eq!(first, second);
+        assert_eq!(document.elements().len(), 1);
+        assert_eq!(
+            document.element_by_business(&BusinessId::from("target-1")),
+            Some(first)
+        );
+        let element = document.element(first).unwrap();
+        match element {
+            PlotElement::Point(point) => {
+                assert_eq!(point.lon, 117.0);
+                assert_eq!(point.lat, 40.0);
+                assert_eq!(point.size_px, 10.0);
+            }
+            other => panic!("expected a point, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn should_replace_element_kind_but_keep_element_id() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.upsert_point("track-1", layer, 0.0, 0.0, 4.0);
+        let same = document.upsert_line(
+            "track-1",
+            layer,
+            vec![[0.0, 0.0], [1.0, 1.0]],
+        );
+        assert_eq!(id, same);
+        assert!(matches!(
+            document.element(id),
+            Some(PlotElement::Line(_))
+        ));
+    }
+
+    #[test]
+    fn should_remove_by_business_and_clear_layers() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.upsert_point("a", layer, 1.0, 2.0, 3.0);
+        assert!(document.remove_by_business(&BusinessId::from("a")));
+        assert!(document.element(id).is_none());
+        assert!(document
+            .element_by_business(&BusinessId::from("a"))
+            .is_none());
+
+        let other = document.upsert_point("b", layer, 3.0, 4.0, 5.0);
+        assert_eq!(document.clear_layer(layer), 1);
+        assert!(document.element(other).is_none());
+    }
+
+    #[test]
+    fn should_add_and_upsert_a_sector() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_sector(layer, 116.0, 39.0, 120_000.0, 0.0, 360.0);
+        let element = document.element(id).unwrap();
+        assert_eq!(element.kind(), ElementKind::Sector);
+        match element {
+            PlotElement::Sector(sector) => {
+                assert!(sector.is_full_circle());
+                assert!(sector.ring().len() > 16);
+                let bounds = sector.bounds().unwrap();
+                assert!(bounds[0] < 116.0 && bounds[2] > 116.0);
+            }
+            other => panic!("expected a sector, got {other:?}"),
+        }
+
+        let same = document.upsert_sector("sector-1", layer, 117.0, 40.0, 50_000.0, 30.0, 120.0);
+        let again = document.upsert_sector("sector-1", layer, 118.0, 41.0, 60_000.0, 10.0, 80.0);
+        assert_eq!(same, again);
+        match document.element(same).unwrap() {
+            PlotElement::Sector(sector) => {
+                assert_eq!(sector.lon, 118.0);
+                assert_eq!(sector.radius_m, 60_000.0);
+                assert!(!sector.is_full_circle());
+            }
+            other => panic!("expected a sector, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn should_put_blend_mode_on_draw_group() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        assert!(document.layers_mut().set_layer_blend_mode(layer, BlendMode::Additive));
+        document.add_point(layer, 116.0, 39.0, 4.0);
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(geometry
+            .groups
+            .iter()
+            .any(|group| group.blend == BlendMode::Additive));
+    }
+
+    #[test]
+    fn should_set_layer_opacity_and_mark_dirty() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        assert!(document.set_layer_opacity(layer, 0.25));
+        assert_eq!(document.layers().layer(layer).unwrap().opacity, 0.25);
+        assert!(!document.set_layer_opacity(LayerId(99), 0.5));
+    }
+
+    #[test]
+    fn should_clear_the_whole_document() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        document.upsert_point("a", layer, 1.0, 2.0, 3.0);
+        document.clear_document();
+        assert!(document.elements().is_empty());
+        assert!(document.element_by_business(&BusinessId::from("a")).is_none());
+    }
     use crate::math::geo::EARTH_RADIUS;
 
     #[test]

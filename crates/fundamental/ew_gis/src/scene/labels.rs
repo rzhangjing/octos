@@ -71,17 +71,26 @@ pub fn layout(
                 return None;
             }
             let anchor = element.label_anchor()?;
-            Some((id, label.clone(), anchor, element.emphasis().weight()))
+            Some((
+                id,
+                label.clone(),
+                anchor,
+                element.emphasis().weight(),
+                label.priority,
+            ))
         })
         .collect();
     candidates.sort_by(|a, b| {
-        b.3.partial_cmp(&a.3)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        b.4.cmp(&a.4)
+            .then_with(|| {
+                b.3.partial_cmp(&a.3)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then(a.0.cmp(&b.0))
     });
 
     let mut occupied: Vec<[f32; 4]> = Vec::new();
-    for (id, spec, anchor_lonlat, _weight) in candidates {
+    for (id, spec, anchor_lonlat, _weight, _priority) in candidates {
         let world: [f32; 3] = match mode {
             SceneMode::Plane => {
                 let point = lonlat_to_plane(anchor_lonlat[0], anchor_lonlat[1]);

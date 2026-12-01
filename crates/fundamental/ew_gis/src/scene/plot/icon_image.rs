@@ -47,6 +47,46 @@ pub fn load_icon(path: &Path) -> Result<IconBitmap, String> {
     }
 }
 
+/// Load an icon from memory. SVG is detected from a leading `<`; everything
+/// else goes through the raster decoder (PNG/JPEG/WebP).
+pub fn load_icon_bytes(bytes: &[u8]) -> Result<IconBitmap, String> {
+    let text = std::str::from_utf8(bytes).ok();
+    if text.is_some_and(|text| text.trim_start().starts_with('<')) {
+        let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default())
+            .map_err(|error| format!("inline SVG: {error}"))?;
+        let size = tree.size();
+        let longest = size.width().max(size.height());
+        if longest <= 0.0 {
+            return Err("inline SVG: empty viewport".to_owned());
+        }
+        let scale = ICON_PX as f32 / longest;
+        let width = (size.width() * scale).round().max(1.0) as u32;
+        let height = (size.height() * scale).round().max(1.0) as u32;
+        let mut pixmap =
+            tiny_skia::Pixmap::new(width, height).ok_or("icon bitmap allocation failed")?;
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        return Ok(IconBitmap {
+            width,
+            height,
+            rgba: pixmap.take(),
+        });
+    }
+    let image = image::load_from_memory(bytes)
+        .map_err(|error| format!("inline raster: {error}"))?
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+    let (width, height, image) = fit(width, height, image);
+    Ok(IconBitmap {
+        width,
+        height,
+        rgba: image.into_raw(),
+    })
+}
+
 fn load_raster(path: &Path) -> Result<IconBitmap, String> {
     let image = image::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let image = image.to_rgba8();
@@ -158,6 +198,32 @@ impl IconLibrary {
         self.sources.push(path.to_path_buf());
         self.uvs.push(uv);
         Ok((self.names.len() - 1) as u16)
+    }
+
+    /// Pack an in-memory PNG/JPEG/WebP or SVG resource.
+    pub fn add_bytes(
+        &mut self,
+        name: String,
+        bytes: &[u8],
+        engine: &mut crate::text::TextEngine,
+    ) -> Result<u16, String> {
+        let bitmap = load_icon_bytes(bytes)?;
+        let uv = engine.insert_icon(bitmap.width, bitmap.height, &bitmap.rgba);
+        if uv.is_none() {
+            return Err(format!("{name}: icon atlas is full; the resource was not added"));
+        }
+        self.names.push(name);
+        self.sources.push(std::path::PathBuf::new());
+        self.uvs.push(uv);
+        Ok((self.names.len() - 1) as u16)
+    }
+
+    /// Index of a resource by name, if already loaded.
+    pub fn index_of(&self, name: &str) -> Option<u16> {
+        self.names
+            .iter()
+            .position(|candidate| candidate == name)
+            .map(|index| index as u16)
     }
 
     /// Load every `.png`/`.jpg`/`.webp`/`.svg` file in `dir`, named by stem.
@@ -283,6 +349,14 @@ mod tests {
             .count();
         assert!(opaque > 100, "the filled circle should cover many texels");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn should_load_inline_svg_bytes() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="10" fill="#00ff00"/></svg>"##;
+        let bitmap = load_icon_bytes(svg).unwrap();
+        assert_eq!(bitmap.width.max(bitmap.height), ICON_PX);
+        assert!(bitmap.rgba.chunks_exact(4).any(|texel| texel[3] > 0));
     }
 
     #[test]

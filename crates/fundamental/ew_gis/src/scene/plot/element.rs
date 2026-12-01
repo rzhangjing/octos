@@ -9,6 +9,56 @@
 use crate::scene::plot::layers::{GroupId, LayerId};
 
 /// Stable element identifier, unique for the life of a document.
+use std::borrow::Borrow;
+use std::sync::Arc;
+
+/// Host-owned identifier used to upsert an element without keeping an
+/// `ElementId` around.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BusinessId(Arc<str>);
+
+impl BusinessId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for BusinessId {
+    fn from(value: &str) -> Self {
+        Self(Arc::from(value))
+    }
+}
+
+impl From<String> for BusinessId {
+    fn from(value: String) -> Self {
+        Self(Arc::from(value))
+    }
+}
+
+impl From<Arc<str>> for BusinessId {
+    fn from(value: Arc<str>) -> Self {
+        Self(value)
+    }
+}
+
+impl AsRef<str> for BusinessId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for BusinessId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for BusinessId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ElementId(pub u64);
 
@@ -17,6 +67,7 @@ pub struct ElementId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ElementKind {
     Area,
+    Sector,
     Line,
     Point,
     Icon,
@@ -24,12 +75,13 @@ pub enum ElementKind {
 }
 
 impl ElementKind {
-    pub const ALL: [Self; 5] = [Self::Area, Self::Line, Self::Point, Self::Icon, Self::Label];
+    pub const ALL: [Self; 6] =
+        [Self::Area, Self::Sector, Self::Line, Self::Point, Self::Icon, Self::Label];
 
     /// Draw phase inside a layer: lower values are drawn first.
     pub fn phase(self) -> u8 {
         match self {
-            Self::Area => 0,
+            Self::Area | Self::Sector => 0,
             Self::Line => 1,
             Self::Point => 2,
             Self::Icon => 3,
@@ -40,6 +92,7 @@ impl ElementKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Area => "area",
+            Self::Sector => "sector",
             Self::Line => "line",
             Self::Point => "point",
             Self::Icon => "icon",
@@ -271,6 +324,8 @@ pub struct LabelSpec {
     pub rows: Vec<LabelRow>,
     pub columns: u32,
     pub offset_px: [f32; 2],
+    /// Higher values win the label declutter pass before lower ones.
+    pub priority: i32,
     pub mode: LabelMode,
     pub visible: bool,
     /// Draw the leader line from the label box to `anchor`.
@@ -305,6 +360,7 @@ impl Default for LabelSpec {
             rows: Vec::new(),
             columns: 1,
             offset_px: [0.0, 0.0],
+            priority: 0,
             mode: LabelMode::Simple,
             visible: true,
             leader: true,
@@ -370,6 +426,8 @@ impl LabelSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElementCommon {
     pub id: ElementId,
+    /// Host-owned upsert key, when the element was created through an upsert.
+    pub business: Option<BusinessId>,
     pub layer: LayerId,
     pub groups: Vec<GroupId>,
     /// Turned on by the caller; a disabled element never draws or picks.
@@ -385,6 +443,7 @@ impl ElementCommon {
     pub fn new(id: ElementId, layer: LayerId) -> Self {
         Self {
             id,
+            business: None,
             layer,
             groups: Vec::new(),
             enabled: true,
@@ -491,5 +550,19 @@ pub trait Element {
         self.common()
             .style
             .emphasised_stroke_px(self.common().emphasis)
+    }
+}
+
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+
+    #[test]
+    fn labels_default_to_zero_priority_and_can_be_ranked() {
+        let mut label = LabelSpec::simple("target");
+        assert_eq!(label.priority, 0);
+        label.priority = 10;
+        assert_eq!(label.priority, 10);
     }
 }

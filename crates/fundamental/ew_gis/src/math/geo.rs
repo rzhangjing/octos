@@ -368,6 +368,50 @@ impl GeoRect {
 /// Target WebMercator zoom for a nadir perspective camera. A 512px layer is
 /// treated as the natural screen size of a tile; clamp keeps the selection
 /// bounded for a 64-layer atlas.
+/// Great-circle distance between two lon/lat points, in metres.
+pub fn distance_m(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let lat1 = a[1].to_radians();
+    let lat2 = b[1].to_radians();
+    let dlat = lat2 - lat1;
+    let dlon = (b[0] - a[0]).to_radians();
+    let h = (dlat * 0.5).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon * 0.5).sin().powi(2);
+    2.0 * EARTH_RADIUS * h.sqrt().clamp(0.0, 1.0).asin()
+}
+
+/// Initial bearing from `a` to `b`, in degrees clockwise from north.
+pub fn bearing_deg(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let lat1 = a[1].to_radians();
+    let lat2 = b[1].to_radians();
+    let dlon = (b[0] - a[0]).to_radians();
+    let y = dlon.sin() * lat2.cos();
+    let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
+    y.atan2(x).to_degrees().rem_euclid(360.0)
+}
+
+/// Approximate area of a lon/lat ring in square metres.
+///
+/// Uses an equirectangular projection around the ring's mean latitude; accurate
+/// enough for situational-display zones at regional scale.
+pub fn area_m2(ring: &[[f64; 2]]) -> f64 {
+    if ring.len() < 3 {
+        return 0.0;
+    }
+    let mean_lat = ring.iter().map(|point| point[1]).sum::<f64>() / ring.len() as f64;
+    let scale_x = EARTH_RADIUS * mean_lat.to_radians().cos();
+    let scale_y = EARTH_RADIUS;
+    let mut twice_area = 0.0;
+    for index in 0..ring.len() {
+        let a = ring[index];
+        let b = ring[(index + 1) % ring.len()];
+        let ax = a[0].to_radians() * scale_x;
+        let ay = a[1].to_radians() * scale_y;
+        let bx = b[0].to_radians() * scale_x;
+        let by = b[1].to_radians() * scale_y;
+        twice_area += ax * by - bx * ay;
+    }
+    twice_area.abs() * 0.5
+}
+
 pub fn zoom_for_height(height_m: f64, viewport_height_px: f64, fov_y_deg: f64) -> u32 {
     let half_fov = (fov_y_deg * DEG_TO_RAD * 0.5).tan();
     let meters_per_pixel = 2.0 * height_m * half_fov / viewport_height_px.max(1.0);
@@ -534,5 +578,22 @@ mod tests {
                 .ray_intersection(camera, [0.0, 0.0, 1.0])
                 .is_none()
         );
+    }
+}
+
+
+#[cfg(test)]
+mod measurement_tests {
+    use super::*;
+
+    #[test]
+    fn should_measure_distance_bearing_and_area() {
+        let a = [116.0, 39.0];
+        let b = [117.0, 40.0];
+        assert!(distance_m(a, b) > 100_000.0);
+        assert!((bearing_deg(a, b) - 40.0).abs() < 20.0);
+        let square = [[116.0, 39.0], [117.0, 39.0], [117.0, 40.0], [116.0, 40.0]];
+        assert!(area_m2(&square) > 8.0e9);
+        assert_eq!(area_m2(&square[..2]), 0.0);
     }
 }
