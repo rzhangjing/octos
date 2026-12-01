@@ -39,6 +39,8 @@ pub struct IconDemo {
     pub instances: Vec<IconInstance>,
     pub buffer: wgpu::Buffer,
     positions: Vec<[f64; 2]>,
+    /// Geographic anchor of each icon, reused by the globe path.
+    lonlats: Vec<[f64; 2]>,
     sizes: Vec<f32>,
 }
 
@@ -99,6 +101,7 @@ impl IconDemo {
         // the map. The icons are intentionally kept small enough that the tile
         // grid and coastlines remain readable underneath.
         let mut positions = Vec::with_capacity(ICON_COUNT);
+        let mut lonlats = Vec::with_capacity(ICON_COUNT);
         let mut sizes = Vec::with_capacity(ICON_COUNT);
         let grid = 32.0f64;
         for index in 0..ICON_COUNT {
@@ -107,6 +110,7 @@ impl IconDemo {
             let lon = 120.0 + (gx - (grid - 1.0) * 0.5) * 2.15;
             let lat = 30.0 + (gy - (grid - 1.0) * 0.5) * 1.25;
             positions.push(lonlat_to_plane(lon, lat));
+            lonlats.push([lon, lat]);
             let wobble = ((index as f32 * 12.9898).sin() * 0.5 + 0.5).abs();
             sizes.push(78_000.0 + wobble * 44_000.0);
         }
@@ -118,6 +122,7 @@ impl IconDemo {
             instances: vec![IconInstance::zeroed(); ICON_COUNT],
             buffer,
             positions,
+            lonlats,
             sizes,
         }
     }
@@ -194,13 +199,11 @@ impl IconDemo {
             / viewport_height.max(1.0);
         let base_scale = (16.0 * mpp) as f32;
 
-        let grid = 32.0f64;
+        let eye = camera.eye_ecef(ellipsoid);
         for (index, instance) in self.instances.iter_mut().enumerate() {
-            let gx = (index % 32) as f64;
-            let gy = (index / 32) as f64;
-            // Spread the demo over the visible hemisphere around the camera.
-            let lon = camera.yaw_deg + (gx - (grid - 1.0) * 0.5) * 3.5;
-            let lat = (camera.pitch_deg + (gy - (grid - 1.0) * 0.5) * 1.8).clamp(-80.0, 80.0);
+            // Geographic anchors are fixed at construction. Deriving them from
+            // the camera yaw/pitch here made the icons orbit with the globe.
+            let [lon, lat] = self.lonlats[index];
 
             let scale =
                 base_scale * (0.72 + 0.5 * ((index as f32 * 12.9898).sin() * 0.5 + 0.5).abs());
@@ -212,6 +215,18 @@ impl IconDemo {
             let east = Vec3::Z.cross(up).normalize_or_zero();
             let north = up.cross(east);
             let tangent = Quat::from_mat3(&Mat3::from_cols(east, north, up));
+
+            // Hide icons on the far side so they cannot show through the globe.
+            let to_eye = [
+                eye[0] - position[0],
+                eye[1] - position[1],
+                eye[2] - position[2],
+            ];
+            if up64[0] * to_eye[0] + up64[1] * to_eye[1] + up64[2] * to_eye[2] <= 0.0 {
+                instance.model = Mat4::from_scale(Vec3::ZERO).to_cols_array_2d();
+                instance.color = [0.0, 0.0, 0.0, 0.0];
+                continue;
+            }
 
             let phase = index as f32;
             let rx = time * 0.58 + phase * 0.137 + (phase * 0.71).sin() * 0.85;
