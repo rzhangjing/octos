@@ -44,7 +44,9 @@ use glam::{Mat4, Vec3};
 
 use crate::gpu::GpuContext;
 use crate::math::camera::{GlobeView, PlaneCamera};
-use crate::math::geo::{EARTH_CIRCUMFERENCE, Ellipsoid, lonlat_to_plane, plane_to_lonlat};
+use crate::math::geo::{
+    EARTH_CIRCUMFERENCE, Ellipsoid, distance_m, lonlat_to_plane, plane_to_lonlat, sphere_offset,
+};
 use crate::scene::SceneMode;
 use crate::scene::icons::demo_altitude;
 
@@ -280,9 +282,11 @@ const LIFT_POINT_M: f64 = 420.0;
 const PLANE_BIAS_MIN: f32 = 2.5e-7;
 const PLANE_BIAS_MAX: f32 = 5.0e-7;
 const PLANE_BIAS_STEP: f32 = 3.0e-7;
-/// 3D clip-space depth bias: the metric lift already separates the layers from
-/// the shell, this only absorbs projection rounding.
-const GLOBE_BIAS: [f32; 3] = [3.0e-7, 6.0e-7, 9.0e-7];
+/// 3D clip-space depth bias for fill / line / point, ordered so each higher
+/// layer wins over the one below it. A constant clip bias scales with distance,
+/// which keeps a 250 m fill lift visible at a 9,000 km eye altitude where one
+/// f32 depth step is kilometres of ground; at close range it is only metres.
+const GLOBE_BIAS: [f32; 3] = [1.0e-3, 2.0e-3, 3.0e-3];
 
 /// One instanced point marker. `center.w` is the marker diameter in pixels,
 /// which keeps it constant on screen at any zoom. `params.x` selects the marker
@@ -566,7 +570,7 @@ impl ShapeData {
             ShapeData::Polygon(polygon) => translate_path(&mut polygon.ring, dlon, dlat),
             ShapeData::Sector(sector) => {
                 sector.lon = normalize_lon(sector.lon + dlon);
-                sector.lat += dlat;
+                sector.lat = (sector.lat + dlat).clamp(-90.0, 90.0);
             }
         }
     }
@@ -2044,6 +2048,23 @@ impl PlotGeometry {
                     if ring.len() < 3 {
                         continue;
                     }
+                    if projector.mode == SceneMode::Globe {
+                        // The local east/north frame is singular at the poles
+                        // and badly distorted around them. Draw globe sectors
+                        // from their geographic ring directly in ECEF instead.
+                        self.push_globe_sector(
+                            projector,
+                            [sector.lon, sector.lat],
+                            &ring,
+                            sector.is_full_circle(),
+                            dim(sector.resolved_fill()),
+                            sector.fill_style,
+                            dim(sector.resolved_stroke()),
+                            sector.resolved_stroke_px(),
+                            sector.dash,
+                        );
+                        continue;
+                    }
                     let center = ring_center(&ring);
                     let local = local_path(projector, &ring, center);
                     self.push_fill_styled(
@@ -2202,7 +2223,6 @@ impl PlotGeometry {
 
         for (index, sector) in shapes.sectors.iter().enumerate() {
             let full = sector.is_full_circle();
-            let ring = sector_ring(sector);
             let center = [sector.lon, sector.lat];
             let highlighted = is_selected(ShapeKind::Sector, index);
             let fill = if highlighted {
@@ -2210,6 +2230,44 @@ impl PlotGeometry {
             } else {
                 sector.fill
             };
+            let geographic = geosector_ring(sector);
+            if projector.mode == SceneMode::Globe {
+                geometry.push_globe_sector_fill(
+                    &projector,
+                    center,
+                    &geographic,
+                    full,
+                    fill,
+                    FillStyle::Solid,
+                );
+                if highlighted {
+                    geometry.push_globe_sector_stroke(
+                        &projector,
+                        &geographic,
+                        sector.width_px + SELECT_GLOW_BONUS_PX,
+                        SELECT_GLOW,
+                        DashStyle::Solid,
+                    );
+                    geometry.push_globe_sector_stroke(
+                        &projector,
+                        &geographic,
+                        sector.width_px + SELECT_WIDTH_BONUS_PX,
+                        SELECT_STROKE,
+                        DashStyle::Solid,
+                    );
+                } else {
+                    geometry.push_globe_sector_stroke(
+                        &projector,
+                        &geographic,
+                        sector.width_px,
+                        sector.stroke,
+                        DashStyle::Solid,
+                    );
+                }
+                continue;
+            }
+
+            let ring = sector_ring(sector);
             geometry.push_fill(&projector, center, &ring, full, fill);
 
             // Outline: closed ring for a disc, arc plus both radii for a sector.
@@ -2398,6 +2456,96 @@ impl PlotGeometry {
         }
     }
 
+    /// Geographic sector/circle on the globe. The ring is already in lon/lat
+    /// and is valid across the poles, so project it directly instead of going
+    /// through a local east/north frame.
+    #[allow(clippy::too_many_arguments)]
+    fn push_globe_sector(
+        &mut self,
+        projector: &Projector,
+        center: [f64; 2],
+        ring: &[[f64; 2]],
+        full: bool,
+        fill: [f32; 4],
+        fill_style: FillStyle,
+        stroke: [f32; 4],
+        stroke_px: f32,
+        dash: DashStyle,
+    ) {
+        self.push_globe_sector_fill(projector, center, ring, full, fill, fill_style);
+        self.push_globe_sector_stroke(projector, ring, stroke_px, stroke, dash);
+    }
+
+    fn push_globe_sector_fill(
+        &mut self,
+        projector: &Projector,
+        center: [f64; 2],
+        ring: &[[f64; 2]],
+        full: bool,
+        fill: [f32; 4],
+        fill_style: FillStyle,
+    ) {
+        let center_xyz = projector.project_lonlat(center[0], center[1], LIFT_FILL_M);
+        let outer = if !full && ring.first().copied() == Some(center) {
+            &ring[1..]
+        } else {
+            ring
+        };
+        if outer.len() < 3 {
+            return;
+        }
+        let params = fill_style.params();
+        let mut points = Vec::with_capacity(outer.len());
+        for [lon, lat] in outer {
+            points.push(projector.project_lonlat(*lon, *lat, LIFT_FILL_M));
+        }
+        for index in 0..points.len() {
+            let next = (index + 1) % points.len();
+            self.push_triangle(center_xyz, points[index], points[next], fill, params);
+        }
+    }
+
+    fn push_globe_sector_stroke(
+        &mut self,
+        projector: &Projector,
+        ring: &[[f64; 2]],
+        stroke_px: f32,
+        stroke: [f32; 4],
+        dash: DashStyle,
+    ) {
+        if ring.len() < 2 {
+            return;
+        }
+        let mut path: Vec<[f64; 2]> = ring.to_vec();
+        path.push(path[0]);
+        let (dash_m, gap_m) = dash.metrics();
+        let mut phase_m = 0.0_f32;
+        for pair in path.windows(2) {
+            let from = pair[0];
+            let to = pair[1];
+            let length_m = distance_m(from, to);
+            let steps = ((length_m / MAX_CHORD_M).ceil() as usize).max(1);
+            let a = projector.project_lonlat(from[0], from[1], LIFT_LINE_M);
+            let b = projector.project_lonlat(to[0], to[1], LIFT_LINE_M);
+            let a = Vec3::from_array(a);
+            let b = Vec3::from_array(b);
+            let radius = (a.length() + b.length()) * 0.5;
+            let mut previous = a;
+            for step in 1..=steps {
+                let t = step as f64 / steps as f64;
+                let current = a.lerp(b, t as f32).normalize() * radius;
+                self.lines.push(PlotLineInstance {
+                    a: [previous.x, previous.y, previous.z, stroke_px * 0.5],
+                    b: [current.x, current.y, current.z, 0.0],
+                    color: stroke,
+                    params: [dash.code(), dash_m, gap_m, phase_m],
+                });
+                previous = current;
+                phase_m += (length_m / steps as f64) as f32;
+            }
+        }
+    }
+
     fn push_triangle(
         &mut self,
         a: [f32; 3],
@@ -2483,6 +2631,26 @@ impl Projector {
     }
 }
 
+impl Projector {
+    /// Render-space position of a geographic point (no local offset).
+    fn project_lonlat(&self, lon: f64, lat: f64, lift_m: f64) -> [f32; 3] {
+        match self.mode {
+            SceneMode::Plane => {
+                let origin = lonlat_to_plane(lon, lat);
+                [
+                    (origin[0] - self.anchor[0]) as f32,
+                    (origin[1] - self.anchor[1]) as f32,
+                    0.0,
+                ]
+            }
+            SceneMode::Globe => {
+                let point = self.ellipsoid.point(lon, lat, lift_m);
+                [point[0] as f32, point[1] as f32, point[2] as f32]
+            }
+        }
+    }
+}
+
 /// The ellipsoid's two local curvature radii at a latitude: (prime vertical,
 /// meridian). They turn metric east/north offsets into lon/lat degrees.
 fn local_radii(ellipsoid: Ellipsoid, lat_deg: f64) -> (f64, f64) {
@@ -2520,6 +2688,23 @@ pub(crate) fn geodetic_offset(
 /// Sampled outline of a circle/sector in local east/north metres: the arc, left
 /// open for a full sweep so the ring can be closed by wrapping. Shared by the
 /// fill tessellation and by CPU picking (which rebuilds it in lon/lat).
+/// Geographic ring for a legacy `GeoSector`: the local arc is lifted back onto
+/// the sphere so it stays valid at the poles (the plane path keeps using
+/// `sector_ring` offsets directly).
+pub(crate) fn geosector_ring(sector: &GeoSector) -> Vec<[f64; 2]> {
+    let full = sector.is_full_circle();
+    let arc = sector_ring(sector);
+    let mut ring = Vec::with_capacity(arc.len() + 1);
+    if !full {
+        ring.push([sector.lon, sector.lat]);
+    }
+    ring.extend(arc.into_iter().map(|[east, north]| {
+        let (lon, lat) = sphere_offset(sector.lon, sector.lat, east, north);
+        [lon, lat]
+    }));
+    ring
+}
+
 pub(crate) fn sector_ring(sector: &GeoSector) -> Vec<[f64; 2]> {
     let full = sector.is_full_circle();
     let sweep = (sector.end_deg - sector.start_deg).abs();
@@ -3196,6 +3381,30 @@ mod tests {
     }
 
     #[test]
+    fn should_render_a_legacy_sector_at_the_pole() {
+        let mut shapes = DemoShapes::empty();
+        shapes.sectors.push(GeoSector {
+            lon: 0.0,
+            lat: -89.95,
+            radius_m: 350_000.0,
+            start_deg: 0.0,
+            end_deg: 360.0,
+            fill: [0.2, 0.9, 0.7, 0.4],
+            stroke: [0.4, 1.0, 0.8, 1.0],
+            width_px: 2.0,
+        });
+        let ring = geosector_ring(&shapes.sectors[0]);
+        assert!(ring.iter().all(|point| point[1] >= -90.0 && point[1] <= 90.0));
+        let geometry = PlotGeometry::from_shapes(&shapes, SceneMode::Globe, Ellipsoid::WGS84);
+        assert!(!geometry.fill.is_empty());
+        assert!(!geometry.lines.is_empty());
+        assert!(geometry
+            .fill
+            .iter()
+            .all(|vertex| vertex.position.iter().all(|value| value.is_finite())));
+    }
+
+    #[test]
     fn should_manage_a_bounded_parent_tree() {
         let mut document = PlotDocument::new(DemoShapes::empty());
         let layer = document.layers().default_layer();
@@ -3657,9 +3866,10 @@ mod tests {
     fn fills_are_tessellated_at_several_depths() {
         let sources = DemoShapes::demo();
         let geometry = PlotGeometry::from_shapes(&sources, SceneMode::Globe, Ellipsoid::WGS84);
-        // Polygon fan + disc + sector, each with concentric rings.
+        // Polygon fan + disc + sector; globe sectors use one geographic ring
+        // fan, so this is lower than the plane path's radial tessellation.
         assert!(
-            geometry.fill.len() / 3 > 300,
+            geometry.fill.len() / 3 > 150,
             "{} triangles",
             geometry.fill.len() / 3
         );

@@ -2677,6 +2677,37 @@ mod tests {
 
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
+    fn headless_viewer_renders_a_polar_sector() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 640,
+            height: 480,
+            mode: SceneMode::Globe,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let layer = viewer.document().layers().default_layer();
+        viewer
+            .document_mut()
+            .add_sector(layer, 0.0, -89.95, 250_000.0, 30.0, 120.0);
+
+        viewer
+            .set_view(ViewState {
+                mode: SceneMode::Globe,
+                center: [0.0, -90.0],
+                altitude_m: 8_000_000.0,
+            })
+            .expect("south pole view");
+        let frame = viewer.render_rgba().expect("polar frame");
+        assert!(frame.bytes.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        let path = std::env::temp_dir().join("ew_gis_polar_sector.png");
+        viewer.capture_png(&path).expect("polar png");
+        eprintln!("polar capture: {}", path.display());
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_renders_sector_and_exports() {
         let Ok(mut viewer) = Viewer::new(ViewerOptions {
             width: 320,

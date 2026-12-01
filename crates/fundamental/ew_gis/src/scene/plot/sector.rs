@@ -5,7 +5,9 @@ use crate::scene::plot::element::{
 };
 use crate::scene::plot::layers::LayerId;
 use crate::scene::plot::line::bounds_of;
-use crate::scene::plot::{GeoSector, plane_offset, sector_ring};
+use crate::math::geo::sphere_offset;
+use crate::scene::plot::normalize_lon;
+use crate::scene::plot::{GeoSector, sector_ring};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SectorElement {
@@ -89,15 +91,15 @@ impl SectorElement {
             ring.push([self.lon, self.lat]);
         }
         ring.extend(arc.into_iter().map(|[east, north]| {
-            let (lon, lat) = plane_offset([self.lon, self.lat], east, north);
+            let (lon, lat) = sphere_offset(self.lon, self.lat, east, north);
             [lon, lat]
         }));
         ring
     }
 
     pub fn translate(&mut self, dlon: f64, dlat: f64) {
-        self.lon += dlon;
-        self.lat += dlat;
+        self.lon = normalize_lon(self.lon + dlon);
+        self.lat = (self.lat + dlat).clamp(-90.0, 90.0);
     }
 
     pub fn bounds(&self) -> Option<[f64; 4]> {
@@ -120,5 +122,29 @@ impl Element for SectorElement {
 
     fn kind(&self) -> ElementKind {
         ElementKind::Sector
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_keep_a_polar_ring_inside_valid_latitudes() {
+        let sector = SectorElement::new(
+            ElementId(1),
+            LayerId(0),
+            0.0,
+            -89.95,
+            350_000.0,
+            0.0,
+            360.0,
+        );
+        let ring = sector.ring();
+        assert!(ring.len() > 16);
+        assert!(ring.iter().all(|point| point[1] >= -90.0 && point[1] <= 90.0));
+        assert!(ring.iter().all(|point| point[1] > -90.0));
+        assert!(ring.iter().any(|point| point[1] > -88.0));
     }
 }

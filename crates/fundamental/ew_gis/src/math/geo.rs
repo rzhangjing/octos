@@ -261,6 +261,37 @@ pub fn plane_to_lonlat(x: f64, y: f64) -> (f64, f64) {
     (x / EARTH_RADIUS * RAD_TO_DEG, y / EARTH_RADIUS * RAD_TO_DEG)
 }
 
+/// Move a lon/lat point by a local east/north offset in metres on a sphere.
+///
+/// Unlike the equirectangular plane mapping, this stays valid at and across
+/// the poles, where an east/north vector has no finite lon/lat derivative.
+pub(crate) fn sphere_offset(lon: f64, lat: f64, east_m: f64, north_m: f64) -> (f64, f64) {
+    let distance = east_m.hypot(north_m);
+    if distance <= 1.0e-9 {
+        return (lon, lat);
+    }
+    let bearing = east_m.atan2(north_m);
+    let angular = distance / EARTH_RADIUS;
+    let lon_rad = lon.to_radians();
+    let lat_rad = lat.to_radians();
+    let (sin_lon, cos_lon) = lon_rad.sin_cos();
+    let (sin_lat, cos_lat) = lat_rad.sin_cos();
+    let up = [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat];
+    let east = [-sin_lon, cos_lon, 0.0];
+    let north = [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat];
+    let direction = [
+        up[0] * angular.cos()
+            + (east[0] * bearing.sin() + north[0] * bearing.cos()) * angular.sin(),
+        up[1] * angular.cos()
+            + (east[1] * bearing.sin() + north[1] * bearing.cos()) * angular.sin(),
+        up[2] * angular.cos()
+            + (east[2] * bearing.sin() + north[2] * bearing.cos()) * angular.sin(),
+    ];
+    let lat_out = direction[2].clamp(-1.0, 1.0).asin().to_degrees();
+    let lon_out = direction[1].atan2(direction[0]).to_degrees();
+    (lon_out, lat_out)
+}
+
 /// WGS84 geodetic coordinates to ECEF metres, in `f64`. Stage 2's globe mesh and
 /// camera use this (via [`Ellipsoid`]) so the sphere is never sampled.
 #[allow(dead_code)] // Public geodesy entry point; the mesh/camera use `Ellipsoid`.
