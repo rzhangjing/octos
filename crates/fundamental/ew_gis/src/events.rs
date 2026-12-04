@@ -1,32 +1,57 @@
-//! Events the host drains after input or an update.
+//! 输入或更新之后由宿主排空的事件。
 //!
-//! The viewer never calls into a host callback: it queues [`ViewerEvent`]s and
-//! the host polls [`crate::viewer::Viewer::drain_events`] once per frame (or on
-//! a timer). That keeps `ew_gis` independent of the UI toolkit and avoids
-//! re-entrant calls from the render loop.
+//! 查看器从不回调宿主：它把 [`ViewerEvent`] 排进队列，宿主每帧（或按定时器）
+//! 轮询 [`crate::viewer::Viewer::drain_events`]。这样 `ew_gis` 与 UI 工具包保持
+//! 独立，渲染循环里也不会出现重入调用（宿主的处理逻辑若再调用 viewer，
+//! 会破坏“单帧单次更新”的不变量）。
 
 use crate::scene::plot::ElementId;
 use crate::viewer::{PointerButton, ViewState};
 
-/// One state change the host may care about.
+/// 宿主可能关心的一次状态变化。
+///
+/// 生命周期：每个事件由 viewer 内部的某条路径生成后立即入队，队列按 FIFO
+/// 顺序保留到宿主调用 `drain_events`；队列有上限（见 `Viewer::push_event`），
+/// 溢出时丢弃最旧的事件，因此宿主应当每帧排空一次，而不是长期积压。
 #[derive(Clone, Debug)]
 pub enum ViewerEvent {
-    /// The element under the cursor changed.
+    /// 光标下的元素发生了变化。
+    ///
+    /// 参数是新的悬停元素；`None` 表示光标离开了所有元素。拖拽期间和按住
+    /// Shift 期间不会产生该事件（此时指针用于拖拽/框选，而非悬停）。
     HoverChanged(Option<ElementId>),
-    /// The selection changed. An empty vector means nothing is selected.
+    /// 选择集发生了变化。空列表表示当前没有任何元素被选中。
+    ///
+    /// 事件携带的是完整集合而不是增量，宿主可直接用它覆盖自己的选中状态。
     SelectionChanged(Vec<ElementId>),
-    /// A completed click, with the geographic position when it could be mapped.
+    /// 一次完整的点击，附带能够映射时得到的地理位置。
     Clicked {
+        /// 点击后被选中（或保持选中）的元素；空处点击为 `None`。
         id: Option<ElementId>,
+        /// 光标位置对应的经纬度（度），无法落到地表（例如指向天空）时为 `None`。
         lonlat: Option<[f64; 2]>,
+        /// 触发这次点击的鼠标键。
         button: PointerButton,
     },
-    /// The camera moved because of input, `set_view`, or a finished flight.
+    /// 相机因输入、`set_view` 或一次飞行结束而移动。
+    ///
+    /// 同一个状态在 `update` 中被去重，所以宿主不会因为“没有变化的帧”而收到
+    /// 重复事件。
     CameraChanged(ViewState),
-    /// Tile pending/resident counts changed.
-    TilesChanged { pending: usize, resident: usize },
-    /// The MVT overlay version changed.
-    MvtChanged { version: u64, settled: bool },
-    /// A non-fatal error the host may want to surface.
+    /// 瓦片的待上传/常驻数量发生变化。
+    TilesChanged {
+        /// 正在请求或等待上传的瓦片数量。
+        pending: usize,
+        /// 已经驻留在图集中的瓦片数量。
+        resident: usize,
+    },
+    /// MVT 叠加层的版本发生变化。
+    MvtChanged {
+        /// 单调递增的叠加层版本号，由 `MvtLayer` 在合并完成后推进。
+        version: u64,
+        /// 该版本是否已经完全稳定（可视瓦片全部到齐，不再有新请求）。
+        settled: bool,
+    },
+    /// 一条非致命错误，宿主可能想提示给用户（例如瓦片请求失败）。
     Error(String),
 }

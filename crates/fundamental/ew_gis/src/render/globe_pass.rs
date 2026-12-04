@@ -1,8 +1,8 @@
-//! Globe pass: one indexed draw for the merged quadtree tile mesh.
+//! 地球通道：对合并后的四叉树瓦片网格发起一次索引绘制。
 //!
-//! The mesh is rebuilt by `GlobeScene::update` only when the LOD set, atlas
-//! layer assignment, or polar caps change; otherwise this pass just reuses the
-//! buffers and the pass rewrites the camera uniform.
+//! 网格只在 LOD 集合、图集层分配或极冠开关变化时由 `GlobeScene::update` 重建；
+//! 其余帧本通道复用已有缓冲，只重写相机 uniform。因此每帧成本与瓦片数量无关，
+//! 只与"是否发生重建"有关。
 
 use crate::gpu::GpuContext;
 use crate::gpu::pipelines::{
@@ -10,13 +10,33 @@ use crate::gpu::pipelines::{
 };
 use crate::scene::globe::GlobeScene;
 
+/// 地球网格渲染通道。
+///
+/// 与瓦片通道共享图集与相机布局，但网格来源完全不同：这里画的是"合并后的四叉树
+/// 网格"，顶点在 ECEF 空间，索引是 `Uint32`。
+///
+/// GPU 生命周期：管线与绑定组在构造时创建一次；顶点/索引缓冲由 `GlobeScene`
+/// 持有并在重建时整体替换，这里只引用其当前的 `slice`。不变量：
+/// `scene.index_count` 与 `scene.index_buffer` 的容量一致，否则
+/// `draw_indexed` 会读越界（由场景构建保证）。
 pub struct GlobePass {
+    /// 地球管线：深度写入、无背面剔除、alpha 混合。
     pipeline: wgpu::RenderPipeline,
+    /// 绑定组 0：相机 uniform + 瓦片纹理数组 + 采样器。
     bind_group: wgpu::BindGroup,
+    /// 相机 uniform 缓冲，复用瓦片通道的 80 字节布局。
+    ///
+    /// 独立于 `TilePass` 的那一块：两个通道的相机不同（地球是 ECEF 轨道相机，
+    /// 平面是局部透视相机），共用一个缓冲会在同一帧里互相覆盖。
     uniform: wgpu::Buffer,
 }
 
 impl GlobePass {
+    /// 创建地球管线与绑定组。
+    ///
+    /// 复用 `tile_bind_group_layout`：地球着色器同样需要 UBO、`D2Array` 纹理和
+    /// 过滤采样器，共享布局可以让瓦片图集同时服务平面与地球两条路径，省去一次
+    /// 图集拷贝。`array_view`/`sampler` 的所有权仍属于 `TileSystem`。
     pub fn new(
         gpu: &GpuContext,
         format: wgpu::TextureFormat,
@@ -57,12 +77,21 @@ impl GlobePass {
         }
     }
 
+    /// 写入本帧的地球相机。
+    ///
+    /// `view_proj` 是 ECEF 空间里 `proj * view` 的 `f32` 结果；绝不要把
+    /// `view` 单独降精度后与巨大的 ECEF 顶点相减——那会在近平面附近丢失数米
+    /// 精度，产生闪烁。
     pub fn set_camera(&self, gpu: &GpuContext, view_proj: glam::Mat4, eye: [f32; 3]) {
         let uniform = CameraUniform::new(view_proj, eye);
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
+    /// 录制地球网格的索引绘制。
+    ///
+    /// 空网格（首帧尚未构建，或整个地球都被剔除）直接返回，避免绑定零长度
+    /// 缓冲。索引格式固定为 `Uint32`：z=16 的合并网格顶点数会超过 65535。
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, scene: &GlobeScene) {
         if scene.index_count == 0 {
             return;
@@ -71,6 +100,7 @@ impl GlobePass {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, scene.vertex_buffer.slice(..));
         pass.set_index_buffer(scene.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+        // 单实例、单范围的索引绘制：所有瓦片已经在场景构建时合并进同一对缓冲。
         pass.draw_indexed(0..scene.index_count, 0, 0..1);
     }
 }

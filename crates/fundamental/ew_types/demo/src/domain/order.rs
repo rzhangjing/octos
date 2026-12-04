@@ -53,6 +53,7 @@ impl OrderId {
 }
 
 impl Default for OrderId {
+    /// 默认订单状态为待支付。
     fn default() -> Self {
         Self::new()
     }

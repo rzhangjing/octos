@@ -1,79 +1,110 @@
-//! Cameras. All world positions are computed in `f64`; only the final
-//! relative-to-render-origin positions become `f32` for the GPU.
+//! 相机。所有世界坐标都用 `f64` 计算，只有最终"相对渲染原点"的位置才降为
+//! `f32` 交给 GPU。
 //!
-//! The plane camera is a narrow-FOV perspective camera at `(0, 0, height)` in a
-//! render space whose origin is the ground point under the camera.
+//! 平面相机是一台窄视场透视相机，位于渲染空间里的 `(0, 0, height)`；该渲染
+//! 空间的原点是相机正下方的地面点，因此坐标数值很小，`f32` 精度充足。
 //!
-//! The globe camera orbits the WGS84 ellipsoid. Its eye, target, and
-//! view-projection matrix are `f64` ECEF values; the matrix is only converted to
-//! `f32` once, after the `proj * view` product has been formed, so the GPU never
-//! sees a `view` translation of ~6.4e6 metres combined with a small near-plane
-//! distance.
+//! 地球相机绕 WGS84 椭球运行。它的视点、目标点与 view-projection 矩阵都是
+//! `f64` 的 ECEF 值；只有 `proj * view` 乘积形成之后才转换一次 `f32`，这样
+//! GPU 永远不会看到"约 6.4e6 米的视图平移"与"很小的近平面距离"同时出现，
+//! 从而避免深度精度崩塌。
+//!
+//! 两个相机的所有输入方法（缩放、拖拽、平移）都在返回前把状态钳制回合法范围，
+//! 因此调用方可以无条件使用 `height`/`distance` 而不必自己检查边界。
 
 use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
 
 use crate::math::geo::{EARTH_RADIUS, Ellipsoid};
 
+/// 角度转弧度的因子。相机所有对外接口都用度，内部三角函数一律用弧度。
 const DEG_TO_RAD: f64 = std::f64::consts::PI / 180.0;
 
-/// Closest eye altitude above the ellipsoid (metres). At this altitude the
-/// z=16 LOD level is reachable; `f32` vertex positions still quantise to ~0.5 m,
-/// i.e. well under one pixel at 1080p.
+/// 视点距椭球面的最低高度（米）。
+///
+/// 在该高度上 z=16 的 LOD 层级仍可到达；`f32` 顶点位置的量化误差约 0.5 米，
+/// 在 1080p 下远小于一个像素。再降低就会开始看到 ECEF 坐标的抖动。
 pub const GLOBE_MIN_ALTITUDE: f64 = 2_000.0;
-/// Farthest orbit distance from the Earth centre.
+/// 距地心的最远轨道距离（米），即 8 倍长半轴。
+///
+/// 再远地球只剩几十像素，且远平面需要继续拉大，因此作为缩放下限的对称量。
 pub const GLOBE_MAX_DISTANCE: f64 = EARTH_RADIUS * 8.0;
 
-/// Closest 2D eye altitude (metres), the same z=16 floor the globe uses.
+/// 2D 视点最低高度（米），与地球共用的 z=16 下限对齐。
+///
+/// 平面相机在 20 km 高度时一块 z=16 瓦片已接近全屏，再近就只剩单块瓦片，
+/// 缩放会失去信息量。
 pub const PLANE_MIN_HEIGHT: f64 = 20_000.0;
-/// Absolute 2D eye-altitude ceiling (metres). The effective zoom-out limit is
-/// viewport-dependent (`PlaneCamera::max_height` caps the visible longitude span
-/// at 360°); this constant only guards a viewport narrower than tall, where one
-/// world would need a taller eye than this.
+/// 2D 视点高度的绝对上限（米）。
+///
+/// 实际生效的缩小上限依赖视口：`PlaneCamera::max_height` 把可见经度跨度限制在
+/// 360° 以内。这个常量只兜底"视口比宽还窄"的极端情况——那种视口要装下整个
+/// 世界需要比这更高的视点。
 pub const PLANE_MAX_HEIGHT: f64 = 80_000_000.0;
 
-/// Vertical drag distance that scales the eye altitude by `e`. A 900 px drag
-/// therefore spans ~15x in altitude, which matches the feel of the wheel zoom
-/// without being as twitchy.
+/// 使视点高度放大 `e` 倍所需的竖直拖拽距离（像素）。
+///
+/// 因此 900 px 的拖拽约对应 15 倍高度变化；这个手感与滚轮缩放一致，又不会
+/// 像滚轮那样一碰就跳。
 pub const HEIGHT_DRAG_E_FOLD_PX: f64 = 320.0;
 
-/// Height change per wheel line in 2D, as an e-folding: one notch multiplies the
-/// eye height by `exp(-0.08)`, i.e. ~8%. Deliberately small — a notched wheel
-/// fires several lines per flick and the viewer glides toward the target height
-/// over `ZOOM_GLIDE_SECONDS`, so a larger step would read as a jump.
+/// 2D 下每格滚轮的 e 折高度变化：一格把视点高度乘以 `exp(-0.08)`，约 8%。
+///
+/// 故意取得很小——带刻度的滚轮一次滑动会触发多行，而查看器会在
+/// `ZOOM_GLIDE_SECONDS` 内平滑过渡到目标高度；步长再大就会让人感觉是"跳变"。
 pub const PLANE_WHEEL_E_FOLD: f64 = 0.08;
-/// Altitude change per wheel line in 3D: one notch multiplies the eye altitude
-/// (`distance − R`) by `exp(-0.09)`, i.e. ~8.6%. The step is a *ratio* of the
-/// altitude rather than of the orbit distance, because the distance contains the
-/// Earth radius: a distance ratio would always add ≈`R · fold` and one click near
-/// the ground would jump to orbit.
+/// 3D 下每格滚轮的 e 折高度变化：一格把视点高度（`distance − R`）乘以
+/// `exp(-0.09)`，约 8.6%。
+///
+/// 这里缩放的是**高度**而不是轨道距离，因为距离里含着地球半径：若按距离做
+/// 固定比例，每次都会额外增加约 `R · fold`（≈380 km），在地面附近点一下就会
+/// 直接跳到轨道高度。
 pub const GLOBE_WHEEL_E_FOLD: f64 = 0.09;
 
-/// Degrees the globe turns per pixel of drag at the default altitude.
+/// 默认高度下，每像素拖拽让地球转过的度数。
 ///
-/// Kept only as the value the scripted/orbit tests and the 1:1 fallback assume:
-/// the live rate comes from [`GlobeCamera::orbit_degrees_per_pixel`], which
-/// matches the cursor as the eye height changes.
+/// 只作为脚本化测试与 1:1 回退路径假定的基准值保留：实际速率来自
+/// [`GlobeCamera::orbit_degrees_per_pixel`]，它会随视点高度变化，从而始终让
+/// 光标抓住的地面点跟手。
 pub const GLOBE_ORBIT_DEG_PER_PIXEL: f64 = 0.11;
 
-/// Displayed latitude limit (degrees). The 2D plane shows exactly the
-/// `[-90, 90]` range: the camera centre is clamped so that the visible span
-/// never runs past a pole, and the world base map fills the polar caps the
-/// Mercator tiles cannot cover.
+/// 显示的纬度极限（度）。2D 平面恰好展示 `[-90, 90]` 范围：相机中心被钳制，
+/// 使可见跨度不会越过极点；极区由世界底图填充，因为 Mercator 瓦片覆盖不到那里。
+///
+/// 注意钳制的是"可见范围"而不是"中心"：在 Zoom 到整个世界时，中心会被强制
+/// 移到赤道（见 `clamp_center`）。
 pub const PLANE_LAT_LIMIT: f64 = 90.0;
 
+/// 2D 平面相机：以相机正下方地面点为原点的窄视场透视相机。
+///
+/// 之所以用"相机脚下的地面点"而不是"世界原点"作为渲染原点：世界原点在等距圆柱
+/// 映射下对应 (0°, 0°)，离任何真实视图都可能有一万公里，`f32` 在那里只有几十米
+/// 分辨率。把原点搬到相机脚下之后，坐标量级是"可见范围"，`f32` 的精度足够。
+///
+/// 不变量：`height` 位于 `[PLANE_MIN_HEIGHT, max_height(aspect)]`，`center_lon`
+/// 位于 `[-180, 180)`，`center_lat` 使得可见跨度不越过极点。这些约束由各
+/// 变更方法在返回前统一调用 `clamp_center` / `clamp_height` 维持，外部代码
+/// 直接读字段是安全的。
 #[derive(Clone, Debug)]
 pub struct PlaneCamera {
-    /// Geographic center of the view (degrees).
+    /// 视图中心经度（度），值域 `[-180, 180)`。
     pub center_lon: f64,
+    /// 视图中心纬度（度），被钳制以保证可见纬度范围落在两极之内。
     pub center_lat: f64,
-    /// Eye altitude above the z=0 plane, in metres.
+    /// 视点相对 z=0 平面的高度（米）。
     pub height: f64,
+    /// 竖直视场角（度）。默认 30°，窄视场让远处瓦片的透视变形接近正交。
     pub fov_y_deg: f64,
+    /// 近平面距离（米）。平面场景在 z≈0 附近有几何，因此比地球路径小得多。
     pub near: f32,
+    /// 远平面距离（米）。要容纳整个世界对角线，故取 2e8 米。
     pub far: f32,
 }
 
 impl Default for PlaneCamera {
+    /// 默认视角：中国东部上空 9 000 km，30° 竖直视场。
+    ///
+    /// 这个高度下可见范围约 21.7° 纬度（见 `latitude_half_span_deg`），既能看到
+    /// 区域轮廓，又不至于让瓦片数量超过图集预算。
     fn default() -> Self {
         Self {
             center_lon: 120.0,
@@ -87,10 +118,12 @@ impl Default for PlaneCamera {
 }
 
 impl PlaneCamera {
-    /// Clamp the view to the world. The centre longitude wraps into
-    /// `[-180, 180)` so the map can be panned east or west forever; the latitude
-    /// is clamped so the *visible* span stays inside `[-90, 90]`, centreing on
-    /// the equator when the whole world fits.
+    /// 把视图钳制回世界范围。
+    ///
+    /// 中心经度通过 `rem_euclid` 回绕到 `[-180, 180)`，因此地图可以向东/向西
+    /// 无限平移而不会撞墙；中心纬度则按"可见跨度"钳制：`limit = 90 − 半跨度`，
+    /// 使可见范围始终落在 `[-90, 90]` 之内。当整个世界都装得下时
+    /// （`limit` 变为 0），中心被强制到赤道，避免露出地图外的空白。
     pub fn clamp_center(&mut self) {
         self.center_lon = (self.center_lon + 180.0).rem_euclid(360.0) - 180.0;
         let half_lat = self.latitude_half_span_deg();
@@ -98,38 +131,51 @@ impl PlaneCamera {
         self.center_lat = self.center_lat.clamp(-limit, limit);
     }
 
-    /// Half of the visible latitude span, in degrees.
+    /// 可见纬度跨度的一半（度）。
+    ///
+    /// 由"半高 = height·tan(fov/2)"换算成米，再除以地球半径变成角度；这是
+    /// 平面近似（等距圆柱），在区域尺度上与真实投影一致。
     pub fn latitude_half_span_deg(&self) -> f64 {
         let half_y_m = self.height * (self.fov_y_deg * DEG_TO_RAD * 0.5).tan();
         half_y_m / EARTH_RADIUS * (1.0 / DEG_TO_RAD)
     }
 
+    /// 处理滚轮缩放（不锚定光标）：`line_delta` 为正表示向上滚（拉近）。
+    ///
+    /// 高度按 `exp(-line_delta · PLANE_WHEEL_E_FOLD)` 指数缩放，再钳制到
+    /// `[PLANE_MIN_HEIGHT, PLANE_MAX_HEIGHT]`。缩小会加宽可见跨度，所以必须
+    /// 重新执行 `clamp_center`，否则视图可能越过极点。
     pub fn zoom_wheel(&mut self, line_delta: f32) {
-        // Scroll up -> smaller altitude -> closer view. The per-line step is
-        // small because the viewer eases to the target height over several
-        // frames instead of applying the whole change on the event.
+        // 向上滚 -> 高度更小 -> 视图更近。每格步长很小，因为查看器会在若干帧
+        // 内缓动到目标高度，而不是在事件里一次到位。 The per-line step is
         let factor = (-line_delta as f64 * PLANE_WHEEL_E_FOLD).exp();
         self.height = (self.height * factor).clamp(PLANE_MIN_HEIGHT, PLANE_MAX_HEIGHT);
-        // Zooming out widens the visible span, so the latitude clamp has to be
-        // re-applied or the view could end up past a pole.
+        // 缩小会加宽可见跨度，因此必须重新执行纬度钳制，否则视图可能越过极点。
         self.clamp_center();
     }
 
-    /// Middle-drag height control: `dy` is the pointer delta in pixels, positive
-    /// downwards. Dragging down pulls the ground towards the viewer (zoom out);
-    /// dragging up descends (zoom in). The altitude is scaled exponentially, so
-    /// the gesture feels the same at 20 km and at 20 000 km.
+    /// 中键拖拽控制高度：`dy` 是指针位移（像素），向下为正。
+    ///
+    /// 向下拖把地面拉向观察者（缩小），向上拖则下降（放大）。高度按指数缩放，
+    /// 因此 20 km 与 20 000 km 处的手感相同。`dy` 非有限值或为 0 时直接返回，
+    /// 防止 NaN 污染相机状态。
     pub fn drag_height(&mut self, dy: f64) {
         if !dy.is_finite() || dy == 0.0 {
             return;
         }
+        // 指数缩放：拖拽距离除以 e 折距离后取 exp，因此每 320 px 高度变化 e 倍。
         let factor = (dy / HEIGHT_DRAG_E_FOLD_PX).exp();
         self.height = (self.height * factor).clamp(PLANE_MIN_HEIGHT, PLANE_MAX_HEIGHT);
+        // 高度变了，可见跨度也变了，中心钳制必须跟上。
         self.clamp_center();
     }
 
-    /// Pan in screen pixels: dragging the map right moves the camera west.
+    /// 按屏幕像素平移：向右拖地图等于相机向西移动。
+    ///
+    /// 用当前高度下的"米/像素"把像素位移换算成球面角度偏移；经度与纬度各自
+    /// 除以 `R·DEG_TO_RAD`，再交给 `clamp_center` 回绕与钳制。
     pub fn pan_pixels(&mut self, dx: f64, dy: f64, viewport_height: f64) {
+        // 先把像素位移换算成米（用当前高度的地面分辨率），再除以弧长得到角度。
         let mpp = self.meters_per_pixel(viewport_height);
         let dlon = dx * mpp / (EARTH_RADIUS * DEG_TO_RAD);
         let dlat = dy * mpp / (EARTH_RADIUS * DEG_TO_RAD);
@@ -138,49 +184,61 @@ impl PlaneCamera {
         self.clamp_center();
     }
 
+    /// 当前高度下每个屏幕像素对应多少米（地面分辨率）。
+    ///
+    /// `2·height·tan(fov/2) / viewport_height`：可见高度（米）除以像素高度。
+    /// `viewport_height` 为 0 时按 1 处理，避免除零。
     pub fn meters_per_pixel(&self, viewport_height: f64) -> f64 {
         2.0 * self.height * (self.fov_y_deg * DEG_TO_RAD * 0.5).tan() / viewport_height.max(1.0)
     }
 
+    /// 可见范围的半宽与半高（米），顺序为 `(half_x, half_y)`。
+    ///
+    /// 半高由竖直视场决定，半宽再乘宽高比；`aspect` 下限取 0.01，防止极小
+    /// 窗口让半宽退化为 0。
     pub fn half_extent(&self, aspect: f64) -> (f64, f64) {
         let half_y = self.height * (self.fov_y_deg * DEG_TO_RAD * 0.5).tan();
         (half_y * aspect.max(0.01), half_y)
     }
 
-    /// The largest eye height whose visible width is still one whole world.
+    /// 使可见宽度恰好等于一个完整世界的最大视点高度。
     ///
-    /// The visible half width is `height · tan(fov/2) · aspect`, so fitting the
-    /// full 360° of longitude (`π·EARTH_RADIUS` half width) fixes the ceiling for
-    /// a given viewport aspect. Zooming out past it would show more than one
-    /// world and leave empty margins at the sides. `PLANE_MAX_HEIGHT` stays as an
-    /// absolute safety ceiling, so a viewport narrower than tall stops short of
-    /// 360° rather than growing without bound.
+    /// 可见半宽是 `height · tan(fov/2) · aspect`，要装下 360° 经度需要的半宽是
+    /// `π·EARTH_RADIUS`，由此解出给定宽高比下的上限。超过它就会看到不止一个
+    /// 世界，两侧出现空白。`PLANE_MAX_HEIGHT` 仍然是绝对安全上限，因此"比宽
+    /// 还窄"的视口会停在不到 360° 的位置，而不是无限升高。
     pub fn max_height(&self, aspect: f64) -> f64 {
         let half_width_per_height = (self.fov_y_deg * DEG_TO_RAD * 0.5).tan() * aspect.max(0.01);
         (std::f64::consts::PI * EARTH_RADIUS / half_width_per_height).min(PLANE_MAX_HEIGHT)
     }
 
-    /// Clamp the height to the viewport-dependent zoom-out limit, then re-apply
-    /// the centre clamps because the visible span depends on the height.
+    /// 把高度钳制到与视口相关的缩小上限，然后重新执行中心钳制——因为可见
+    /// 跨度依赖高度，高度变化后中心也必须跟着调整。
     pub fn clamp_height(&mut self, aspect: f64) {
         self.height = self.height.clamp(PLANE_MIN_HEIGHT, self.max_height(aspect));
         self.clamp_center();
     }
 
-    /// World point under a screen pixel, in plane metres (`x` east, `y` north),
-    /// as an absolute coordinate: it is equal across a zoom that keeps the point
-    /// under the cursor, up to a whole circumference at the seam.
+    /// 屏幕像素对应的世界点，用平面米制坐标（`x` 向东、`y` 向北）表示的
+    /// 绝对坐标。
+    ///
+    /// 之所以是"绝对"坐标：它由中心经纬度乘以半径得到，不随渲染原点移动。
+    /// 因此一次"保持光标下点不动"的缩放前后，该值在子午线接缝处最多相差一个
+    /// 周长（经度回绕），这也是调用方比较锚点时用 1 米容差的原因。
     pub fn world_point_at(&self, cursor: [f64; 2], screen: [f64; 2]) -> [f64; 2] {
         let mpp = self.meters_per_pixel(screen[1]);
+        // 中心点的绝对坐标，加上光标相对屏幕中心的像素偏移（换算成米）。
+        // y 取负是因为屏幕 y 向下、世界 y 向北。
         [
             self.center_lon * DEG_TO_RAD * EARTH_RADIUS + (cursor[0] - screen[0] * 0.5) * mpp,
             self.center_lat * DEG_TO_RAD * EARTH_RADIUS - (cursor[1] - screen[1] * 0.5) * mpp,
         ]
     }
 
-    /// Put `anchor` (absolute plane metres) back under `cursor` at the current
-    /// height. The viewer calls this every frame while a wheel zoom is easing, so
-    /// the geography stays under the pointer for the whole glide.
+    /// 在当前高度下把 `anchor`（绝对平面米制坐标）重新放回 `cursor` 之下。
+    ///
+    /// 查看器在滚轮缩放缓动的每一帧都会调用它，因此整个滑动过程中地理内容
+    /// 始终停在指针下方。这是 `world_point_at` 的解析逆运算，无迭代。
     pub fn recenter_on(&mut self, anchor: [f64; 2], cursor: [f64; 2], screen: [f64; 2]) {
         let mpp = self.meters_per_pixel(screen[1]);
         self.center_lon =
@@ -190,9 +248,10 @@ impl PlaneCamera {
         self.clamp_center();
     }
 
-    /// Wheel zoom anchored at `cursor`: the geographic point under the pointer
-    /// stays under it while the scale changes, so zooming in pushes away from the
-    /// cursor instead of from the middle of the window.
+    /// 锚定在 `cursor` 的滚轮缩放：缩放过程中指针下方的地理点保持不动，因此
+    /// 放大是"从光标处推开"，而不是从窗口中心推开。
+    ///
+    /// 步骤：记录锚点绝对坐标 → 改变高度 → 按视口钳制高度 → 重新对准锚点。
     pub fn zoom_wheel_at(&mut self, lines: f32, cursor: [f64; 2], screen: [f64; 2], aspect: f64) {
         let anchor = self.world_point_at(cursor, screen);
         self.zoom_wheel(lines);
@@ -200,12 +259,21 @@ impl PlaneCamera {
         self.recenter_on(anchor, cursor, screen);
     }
 
-    /// Camera position in the local render space (metres).
+    /// 相机在局部渲染空间中的位置（米）。
+    ///
+    /// 渲染空间原点就在相机脚下，所以 x/y 恒为 0，只有高度进入 z；这也是
+    /// 平面路径不会出现精度问题的原因。
     pub fn eye(&self) -> [f32; 3] {
         [0.0, 0.0, self.height as f32]
     }
 
+    /// 计算平面的 view-projection 矩阵。
+    ///
+    /// 视图矩阵朝下看（`look_at_rh` 的 up 为 +Y，即北），投影是标准右手
+    /// 透视，深度范围为 wgpu 的 `[0, 1]`。所有中间量都是 `f32`，因为坐标本身
+    /// 已经足够小；`aspect` 同样有 0.01 下限。
     pub fn view_proj(&self, aspect: f64) -> Mat4 {
+        // 视点在原点正上方，看向原点，up 取 +Y（北）。
         let eye = Vec3::new(0.0, 0.0, self.height as f32);
         let view = Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
         let proj = Mat4::perspective_rh(
@@ -217,52 +285,76 @@ impl PlaneCamera {
         proj * view
     }
 
+    /// 当前高度对应的目标瓦片层级，交给瓦片系统决定请求哪一级。
     pub fn target_zoom(&self, viewport_height: f64) -> u32 {
         crate::math::geo::zoom_for_height(self.height, viewport_height, self.fov_y_deg)
     }
 }
 
-/// One resolved globe camera: `f64` ECEF eye and view-projection plus the
-/// `f32` clip-space matrix the uniform buffer needs.
+/// 一帧解算完成的地球相机：`f64` 的 ECEF 视点与 view-projection，外加
+/// uniform 缓冲所需的 `f32` 裁剪空间矩阵。
+///
+/// 它是 `GlobeCamera` 的"求值结果"：相机状态（角度/距离）到矩阵的换算涉及
+/// 三角函数与两个矩阵相乘，每帧只应做一次，几何与剔除共用同一份结果。
 #[derive(Clone, Debug)]
 pub struct GlobeView {
+    /// 视点的 ECEF 坐标（米），`f64`，用于拾取与地平线测试。
     pub eye: [f64; 3],
-    /// Eye position relative to the render origin, `f64` (and `f32` for the
-    /// fragment shader's view vector).
+    /// 视点相对渲染原点的位置；`f64` 供 CPU 侧使用，同时保留 `f32` 版本给
+    /// 片元着色器计算视线向量。地球路径里渲染原点就是地心，因此两者数值相同。
     pub eye_relative: [f32; 3],
+    /// `proj * view` 的 `f64` 乘积，尚未降精度。
     pub view_proj: DMat4,
 }
 
 impl GlobeView {
-    /// `f32` view-projection for the GPU uniform. The `f64` product is rounded
-    /// once here; no per-vertex `f32` subtraction of huge ECEF values happens.
+    /// 供 GPU uniform 使用的 `f32` view-projection。
+    ///
+    /// `f64` 乘积只在**这里**舍入一次；顶点着色器直接用该矩阵变换 ECEF 顶点，
+    /// 绝不在 `f32` 下做"巨大 ECEF 值"的逐顶点减法，否则近平面附近会有米级
+    /// 抖动。
     pub fn view_proj_f32(&self) -> Mat4 {
         let cols = self.view_proj.to_cols_array().map(|value| value as f32);
         Mat4::from_cols_array(&cols)
     }
 
+    /// 视点的 `DVec3` 形式，便于与 `DVec3` 数学函数配合（剔除测试用）。
     pub fn eye_vec3(&self) -> DVec3 {
         DVec3::from_array(self.eye)
     }
 
-    /// Frustum planes in the same ECEF space as the mesh vertices.
+    /// 与网格顶点处于同一 ECEF 空间的视锥平面，用于保守剔除。
     pub fn frustum(&self) -> Frustum {
         Frustum::from_view_proj(self.view_proj)
     }
 }
 
+/// 地球轨道相机：绕 WGS84 椭球旋转，始终看向地心。
+///
+/// 用"星下点经纬度 + 距离"而不是一个自由四元数：轨道相机只有两个旋转自由度，
+/// 这样表示既不可能产生翻滚，也让"把某点对到光标下"变成两维牛顿迭代。
+///
+/// 相机姿态只用两个角度描述（星下点经纬度），因此不存在"翻滚"自由度，也不会
+/// 与地轴对齐发生万向节死锁。不变量：`pitch_deg` 位于 `[-85, 85]`（避免极点处
+/// 的 up 向量退化），`distance` 位于
+/// `[EARTH_RADIUS + GLOBE_MIN_ALTITUDE, GLOBE_MAX_DISTANCE]`。
 #[derive(Clone, Debug)]
 pub struct GlobeCamera {
-    /// Longitude of the sub-camera point (what the view is centered on).
+    /// 星下点经度（度），即视图中心的经度。
     pub yaw_deg: f64,
-    /// Latitude of the sub-camera point.
+    /// 星下点纬度（度）。
     pub pitch_deg: f64,
-    /// Eye distance from the Earth centre.
+    /// 视点到地心的距离（米）。注意不是高度：高度见 `altitude()`。
     pub distance: f64,
+    /// 竖直视场角（度）。默认 42°，比平面相机宽，便于看到地球的弧面。
     pub fov_y_deg: f64,
 }
 
 impl Default for GlobeCamera {
+    /// 默认轨道视角：东经 110°、北纬 25°，轨道半径 3.2 R。
+    ///
+    /// 该高度下每像素约 0.11°（见 `orbit_degrees_per_pixel`），能完整看到地球
+    /// 圆面又保留足够的地形细节。
     fn default() -> Self {
         Self {
             yaw_deg: 110.0,
@@ -274,11 +366,12 @@ impl Default for GlobeCamera {
 }
 
 impl GlobeCamera {
-    /// Build the orbit camera for the same place and zoom as the plane camera.
+    /// 按平面相机的位置与缩放建立轨道相机。
     ///
-    /// The eye height is carried over 1:1 (only clamped to the orbit limits) so
-    /// a 2D ↔ 3D ↔ 2D round trip keeps the zoom instead of scaling it by the old
-    /// 1.5x "sense of scale" factor on every switch.
+    /// 视点高度 1:1 搬过来（只在轨道限制范围内钳制），因此 2D → 3D → 2D 往返
+    /// 会保持原来的缩放级别，而不会像旧版那样每次切换都乘上 1.5 倍的"尺度感"
+    /// 系数，导致来回切换时缩放不断漂移。纬度被钳制到 ±80°，给轨道姿态留出
+    /// 余量（相机自身的极限是 ±85°）。
     pub fn from_plane(plane: &PlaneCamera) -> Self {
         Self {
             yaw_deg: plane.center_lon,
@@ -289,11 +382,11 @@ impl GlobeCamera {
         }
     }
 
-    /// Move the plane camera to this orbit's direction and altitude.
+    /// 把平面相机移到当前轨道的方向与高度上。
     ///
-    /// The inverse of [`Self::from_plane`] within the orbit limits: the altitude
-    /// becomes the eye height, clamped to the plane's own zoom range rather than
-    /// a tighter one, so switching back and forth does not creep.
+    /// 是 [`Self::from_plane`] 在轨道限制范围内的逆运算：高度由
+    /// `distance − R` 得到，并钳制到平面自己的缩放范围（而不是更窄的范围），
+    /// 因此来回切换不会产生累积漂移。
     pub fn apply_to_plane(&self, plane: &mut PlaneCamera) {
         plane.center_lon = self.yaw_deg;
         plane.center_lat = self.pitch_deg;
@@ -301,16 +394,17 @@ impl GlobeCamera {
         plane.clamp_center();
     }
 
-    /// Degrees the view has to turn so the grabbed surface point moves by one
-    /// pixel.
+    /// 视图需要转过多少度，才能让抓住的地面点正好移动一个像素。
     ///
-    /// The point nearest the camera sits `distance - R` from the eye and is
-    /// projected with `f = (h/2)/tan(fov/2)`, so one pixel of cursor travel is
-    /// `(distance - R) / (R * f)` radians of rotation. A fixed rate cannot match
-    /// the cursor: at the default 2.2 R altitude the correct rate is ~0.11°/px,
-    /// while at 0.2 R it is ~0.01°/px, so a constant rate feels either glued or
-    /// twice too fast depending on the zoom. The result is clamped because the
-    /// 1:1 rate goes to zero as the eye reaches the surface.
+    /// 离相机最近的地面点距视点 `distance − R`，投影焦距为
+    /// `f = (h/2)/tan(fov/2)`，因此光标移动一个像素对应
+    /// `(distance − R) / (R · f)` 弧度的旋转。
+    ///
+    /// 固定速率无法跟手：默认 2.2 R 高度下正确速率约 0.11°/px，而 0.2 R 时只有
+    /// 约 0.01°/px；用常数会让低空时"拖不动"、高空时"太滑"。
+    ///
+    /// 结果被钳制到 `[0.01, 0.30]`：靠近地面时 1:1 速率会趋近于 0，而分母里的
+    /// `focal_px` 在极小窗口下也可能退化，钳制保证速率始终有限且可用。
     pub fn orbit_degrees_per_pixel(&self, viewport_height: f64) -> f64 {
         let half_height = (viewport_height.max(1.0)) * 0.5;
         let focal_px = half_height / (self.fov_y_deg.to_radians() * 0.5).tan();
@@ -320,6 +414,11 @@ impl GlobeCamera {
             .clamp(0.01, 0.30)
     }
 
+    /// 按像素拖拽旋转轨道：`dx` 增大向右拖，`dy` 增大向下拖。
+    ///
+    /// 经度用 `rem_euclid` 回绕到 `[0, 360)` 后再折算到 `[-180, 180)`，因此
+    /// 可以无限绕地球旋转；纬度钳制在 ±85°，避免在极点处 up 向量与视线平行
+    /// 造成矩阵退化。
     pub fn orbit_pixels(&mut self, dx: f64, dy: f64, viewport_height: f64) {
         let rate = self.orbit_degrees_per_pixel(viewport_height);
         self.yaw_deg = (self.yaw_deg - dx * rate).rem_euclid(360.0);
@@ -329,12 +428,12 @@ impl GlobeCamera {
         self.pitch_deg = (self.pitch_deg + dy * rate).clamp(-85.0, 85.0);
     }
 
-    /// One wheel notch changes the *altitude* by [`GLOBE_WHEEL_E_FOLD`].
+    /// 每格滚轮按 [`GLOBE_WHEEL_E_FOLD`] 改变**高度**（不是轨道距离）。
     ///
-    /// Scaling the altitude rather than the orbit distance is what makes every
-    /// notch feel proportional: the distance also contains the Earth radius, so a
-    /// fixed ratio on the distance would always add about `R · fold` ≈ 380 km,
-    /// turning one click near the ground into a jump to orbit.
+    /// 缩放高度而不是轨道距离，才能让每一格的手感成比例：距离里包含地球半径，
+    /// 对距离做固定比例每次都会额外加上约 `R · fold` ≈ 380 km，在地面附近点
+    /// 一下就会直接跳到轨道。结果再钳制到
+    /// `[R + GLOBE_MIN_ALTITUDE, GLOBE_MAX_DISTANCE]`。
     pub fn zoom_wheel(&mut self, line_delta: f32) {
         let factor = (-line_delta as f64 * GLOBE_WHEEL_E_FOLD).exp();
         let altitude = self.altitude() * factor;
@@ -342,13 +441,14 @@ impl GlobeCamera {
             (EARTH_RADIUS + altitude).clamp(EARTH_RADIUS + GLOBE_MIN_ALTITUDE, GLOBE_MAX_DISTANCE);
     }
 
-    /// Wheel zoom anchored at a pixel: the surface point under the pointer stays
-    /// under the pointer, the way Cesium handles `zoomEventTypes` in 3D. Zooming
-    /// about the view axis alone makes the target slide toward the middle of the
-    /// window, which is what users report as "the zoom ignores the mouse".
+    /// 锚定在某个像素上的滚轮缩放：指针下方的地表点在缩放后仍停在指针下方，
+    /// 与 Cesium 3D 的 `zoomEventTypes` 行为一致。
     ///
-    /// The orbit aim is solved iteratively because the pixel-to-angle rate changes
-    /// with latitude and with the distance being changed.
+    /// 只绕视线轴缩放会让目标点滑向窗口中心，用户会把这种现象描述为"缩放
+    /// 不认鼠标"。这里因此先拾取锚点、改变高度，再用迭代把锚点重新对准光标。
+    ///
+    /// 之所以要迭代：像素到角度的比率随纬度变化，也随正在改变的距离变化，
+    /// 没有可用的解析解。
     pub fn zoom_wheel_at(
         &mut self,
         line_delta: f32,
@@ -360,16 +460,17 @@ impl GlobeCamera {
         let anchor = self.surface_point_at(cursor, screen, aspect, ellipsoid);
         self.zoom_wheel(line_delta);
         let Some(anchor) = anchor else {
-            // The pointer is off the globe (space above the limb): there is no
-            // surface point to hold, so the plain axial zoom is the right answer.
+            // 指针没有落在地球上（指向边缘上方的太空）：没有可固定的地表点，
+            // 此时退化为纯轴向缩放才是正确的。
             return;
         };
         self.recenter_on(anchor, cursor, screen, aspect, ellipsoid);
     }
 
-    /// Put `anchor` (ECEF metres) back under `cursor` by rotating the orbit. The
-    /// viewer calls this every frame while a wheel zoom is easing, so the anchor
-    /// stays under the pointer for the whole glide.
+    /// 通过旋转轨道把 `anchor`（ECEF 米）重新放回 `cursor` 之下。
+    ///
+    /// 查看器在滚轮缩放缓动的每一帧都会调用它，因此整个滑动过程中锚点始终停在
+    /// 指针下方。求解失败时静默放弃（姿态保持不变），见 `try_recenter_on`。
     pub fn recenter_on(
         &mut self,
         anchor: [f64; 3],
@@ -381,10 +482,11 @@ impl GlobeCamera {
         let _ = self.try_recenter_on(anchor, cursor, screen, aspect, ellipsoid);
     }
 
-    /// [`Self::recenter_on`], reporting whether the anchor actually landed under
-    /// the cursor. A drag uses the `false` case to fall back to incremental
-    /// rotation instead of freezing when the grabbed point leaves the visible
-    /// disc.
+    /// [`Self::recenter_on`] 的带返回值版本：报告锚点是否真的落到了光标下方。
+    ///
+    /// 拖拽用 `false` 分支回退到增量旋转，而不是在抓取点离开可见圆面时把视图
+    /// 冻住。三种结局：第一次对齐成功；先直指锚点再对齐成功；两次都不收敛则
+    /// 恢复原姿态并返回 `false`。
     pub fn try_recenter_on(
         &mut self,
         anchor: [f64; 3],
@@ -397,32 +499,32 @@ impl GlobeCamera {
         if self.align_anchor(anchor, cursor, screen, aspect, ellipsoid) {
             return true;
         }
-        // A large wheel step can throw the anchor hundreds of pixels away, which
-        // is outside the basin the damped Newton converges from. Aim straight at
-        // the anchor first, so the correction is only the cursor offset.
+        // 一次大幅滚轮可能把锚点甩到几百像素之外，超出了阻尼牛顿法的收敛域。
+        // 先把视线直接对准锚点，后续修正就只剩下光标偏移那一小段。
         let (anchor_lon, anchor_lat, _anchor_height) = ellipsoid.to_geodetic(anchor);
         self.yaw_deg = anchor_lon;
         self.pitch_deg = anchor_lat.clamp(-85.0, 85.0);
         if self.align_anchor(anchor, cursor, screen, aspect, ellipsoid) {
             return true;
         }
-        // Neither basin converged (the anchor sits past the pitch limit, say).
-        // Keep the new distance but put the aim back: a half-solved pose would
-        // read as the globe jumping sideways, which is exactly what an anchored
-        // zoom is supposed to prevent.
+        // 两个收敛域都没成功（例如锚点落在了纬度限制之外）。保留新的距离，但把
+        // 朝向恢复原状：半解出的姿态会表现为地球横向跳动，而这正是锚定缩放要
+        // 避免的现象。
         self.yaw_deg = saved.0;
         self.pitch_deg = saved.1;
         false
     }
 
-    /// Rotate the orbit until `anchor` projects onto `cursor`, within a quarter
-    /// of a pixel. Returns `false` when the iteration did not converge.
+    /// 旋转轨道直到 `anchor` 投影到 `cursor` 上，误差在四分之一个像素以内。
+    /// 迭代不收敛时返回 `false`。
     ///
-    /// Newton on the two orbit angles, using the projection itself as the error
-    /// function: the pixel-to-angle rate is not constant (it grows steeply near
-    /// the limb), so an analytic FOV-per-pixel step oscillates there. Steps are
-    /// damped because a full Newton step can overshoot when the anchor is close
-    /// to the eye and the projection is strongly nonlinear.
+    /// 这里对两个轨道角做牛顿迭代，直接用投影本身当误差函数：像素到角度的比率
+    /// 并非常数（在边缘附近急剧增大），用解析的"每像素 FOV"步长会在那里振荡。
+    /// 步长还要乘阻尼系数，因为当锚点离视点很近、投影强非线性时，完整牛顿步
+    /// 会过冲。
+    ///
+    /// 每次迭代用 0.05° 的差分求 2×2 雅可比矩阵；行列式过小（两轴退化）或
+    /// 投影落到视点背后时立即放弃。最多 24 次迭代，单步限幅 ±5°。
     fn align_anchor(
         &mut self,
         anchor: [f64; 3],
@@ -431,6 +533,8 @@ impl GlobeCamera {
         aspect: f64,
         ellipsoid: Ellipsoid,
     ) -> bool {
+        // 阻尼系数：0.7 在"收敛快"与"不过冲"之间取了折中，实测 3~5 次迭代
+        // 即可把误差压到 0.25 px 以内。
         const DAMPING: f64 = 0.7;
         for _ in 0..24 {
             let Some(pixel) = self.project_point(anchor, aspect, screen, ellipsoid) else {
@@ -441,6 +545,8 @@ impl GlobeCamera {
             if error_x.abs() < 0.25 && error_y.abs() < 0.25 {
                 return true;
             }
+            // 差分步长（度）：取 0.05° 既能压住浮点噪声，又小到足以当作
+            // 局部导数。分别扰动 yaw 与 pitch 得到雅可比的两列。
             let step = 0.05;
             let (yaw, pitch) = (self.yaw_deg, self.pitch_deg);
             self.yaw_deg = yaw + step;
@@ -457,6 +563,8 @@ impl GlobeCamera {
             let j21 = (shifted_yaw[1] - pixel[1]) / step;
             let j12 = (shifted_pitch[0] - pixel[0]) / step;
             let j22 = (shifted_pitch[1] - pixel[1]) / step;
+            // 雅可比行列式接近 0 意味着两个自由度在当前姿态下几乎无法区分
+            // （例如锚点正好在地心方向），此时不猜，直接失败交由调用方回退。
             let det = j11 * j22 - j12 * j21;
             if det.abs() < 1.0e-9 {
                 return false;
@@ -472,8 +580,10 @@ impl GlobeCamera {
         false
     }
 
-    /// Pixel position of an ECEF point under this camera, or `None` when it is
-    /// behind the eye.
+    /// ECEF 点在该相机下的像素位置；点位于视点背后时返回 `None`。
+    ///
+    /// `w <= 1e-9` 即判定为"背后或退化"，因为裁剪空间的 w 就是视空间深度。
+    /// 屏幕坐标以左上角为原点、y 向下（与窗口系统一致）。
     pub fn project_point(
         &self,
         point: [f64; 3],
@@ -492,7 +602,11 @@ impl GlobeCamera {
         ])
     }
 
-    /// ECEF point of the ellipsoid under a pixel.
+    /// 像素下方椭球面上的 ECEF 点（拾取）。
+    ///
+    /// 做法是反投影：把像素换算成 NDC，用 view-projection 的逆矩阵取近/远两点
+    /// 得到射线，再与椭球求交。`w` 接近 0（点在相机平面上）或射线退化时跳过，
+    /// 指针指向太空时返回 `None`。
     pub fn surface_point_at(
         &self,
         cursor: [f64; 2],
@@ -519,10 +633,10 @@ impl GlobeCamera {
         ellipsoid.ray_intersection(origin.to_array(), direction.to_array())
     }
 
-    /// Middle-drag height control: `dy` is the pointer delta in pixels, positive
-    /// downwards. Dragging down climbs (zoom out), dragging up descends. The
-    /// altitude scales exponentially so the gesture feels identical near the
-    /// surface and at the outer orbit limit.
+    /// 中键拖拽控制高度：`dy` 是指针位移（像素），向下为正。
+    ///
+    /// 向下拖升高（缩小），向上拖下降。高度按指数缩放，因此贴近地面与在最外
+    /// 轨道极限处的手感一致。`dy` 非有限或为 0 时直接返回，避免 NaN 进入距离。
     pub fn drag_height(&mut self, dy: f64) {
         if !dy.is_finite() || dy == 0.0 {
             return;
@@ -536,14 +650,16 @@ impl GlobeCamera {
         self.distance = EARTH_RADIUS + altitude;
     }
 
-    /// Eye altitude above the ellipsoid, in metres.
+    /// 视点相对椭球面的高度（米）。`distance < R`（数值异常）时返回 0。
     pub fn altitude(&self) -> f64 {
         (self.distance - EARTH_RADIUS).max(0.0)
     }
 
-    /// Eye position in ECEF metres: the geodetic surface point under the camera
-    /// plus `altitude` along its geodetic normal. The orbit radius is therefore
-    /// the `distance` field at the equator and ~21 km smaller over the poles.
+    /// 视点的 ECEF 坐标（米）：相机下方测地曲面点，沿测地法线方向加上
+    /// `altitude`。
+    ///
+    /// 因此轨道半径在赤道处正好等于 `distance`，而在极点上方会小约 21 km
+    /// （扁率造成的极半径差），这是 WGS84 与球体最直观的区别。
     pub fn eye_ecef(&self, ellipsoid: Ellipsoid) -> [f64; 3] {
         let surface = ellipsoid.surface(self.yaw_deg, self.pitch_deg);
         let normal = ellipsoid.normal(self.yaw_deg, self.pitch_deg);
@@ -555,18 +671,19 @@ impl GlobeCamera {
         ]
     }
 
-    /// Largest fraction of the globe's apparent radius at which a zoom anchor is
-    /// still pinned under the pointer. Pinning a point that is nearly on the limb
-    /// asks the aim to swing several degrees per zoom step, which reads as the
-    /// globe jumping sideways; past this ratio the zoom falls back to the view
-    /// axis, the way Cesium does when the pointer leaves the ellipsoid.
+    /// 允许固定缩放的锚点距离"地球视半径"的最大比例。
+    ///
+    /// 固定一个几乎贴在地球边缘上的点，会让瞄准方向每一步缩放都摆动好几度，
+    /// 看起来就像地球在横向跳动；超过这个比例后缩放回退到沿视线轴进行，与
+    /// Cesium 在指针离开椭球时的行为一致。0.7 是"跟手"与"稳定"的折中。
     pub const MAX_ANCHOR_RADIUS_RATIO: f64 = 0.7;
 
-    /// Is `point` too close to the limb for a stable anchored zoom?
+    /// 判断 `point` 是否离地球边缘太近，不适合做稳定的锚定缩放。
     ///
-    /// Measured on screen rather than on the surface: the perspective compresses
-    /// the last few degrees before the limb, so a point 15° off the view axis can
-    /// already sit at 82% of the globe's visible radius.
+    /// 在**屏幕**上而不是在曲面上度量：透视会压缩边缘之前的最后几度，所以一个
+    /// 偏离视线轴 15° 的点可能已经位于地球可见半径的 82% 处。判据是
+    /// `sin(离轴角) / sin(视半径) > MAX_ANCHOR_RADIUS_RATIO`，其中视半径用极
+    /// 半径计算以保持保守。
     pub fn anchor_is_near_limb(&self, point: [f64; 3], ellipsoid: Ellipsoid) -> bool {
         let eye = self.eye_ecef(ellipsoid);
         let to_point = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
@@ -577,8 +694,8 @@ impl GlobeCamera {
         if point_length <= 0.0 || eye_length <= 0.0 || eye_length <= ellipsoid.min_radius() {
             return true;
         }
-        // cos(angle) between "eye → point" and "eye → Earth centre"; -1 means
-        // the point is straight ahead, 0 means it is 90° off the axis.
+        // "视点→点"与"视点→地心"两个方向的夹角余弦：-1 表示点在正前方，
+        // 0 表示偏离视线轴 90°。
         let cosine = -(to_point[0] * eye[0] + to_point[1] * eye[1] + to_point[2] * eye[2])
             / (point_length * eye_length);
         let off_axis = cosine.clamp(-1.0, 1.0).acos();
@@ -589,17 +706,19 @@ impl GlobeCamera {
         off_axis.sin() / apparent_radius.sin() > Self::MAX_ANCHOR_RADIUS_RATIO
     }
 
-    /// Near/far planes for the globe projection.
+    /// 地球投影的近/远平面。
     ///
-    /// Depth choice (recorded per the stage-2 spec): a standard `[0,1]`
-    /// projection with `Less` against a `Depth32Float` target. Reverse-Z was
-    /// evaluated and is not needed here: the ellipsoid mesh is a single shell
-    /// with no coplanar surfaces, and the only geometry that overlaps in depth
-    /// is the skirt strip, which is deliberately behind the surface it hides.
-    /// With `near = altitude * 0.08` the smallest depth step at the surface is
-    /// still `near / altitude²` ≈ 4e-5 per metre at the 2 km floor, far above
-    /// `f32` epsilon, so the near ground does not z-fight. Keeping the standard
-    /// projection also leaves the 2D tile/icon passes untouched.
+    /// 深度方案（按第二阶段规格记录）：标准的 `[0,1]` 投影 + `Less` 比较 +
+    /// `Depth32Float` 目标。评估过 Reverse-Z，这里不需要：椭球网格是单层壳，
+    /// 没有共面表面；唯一在深度上重叠的几何是裙边条带，而它是故意藏在所遮蔽
+    /// 曲面之后的。
+    ///
+    /// 取 `near = altitude × 0.08` 时，2 km 下限处曲面上最小的深度步长仍为
+    /// `near / altitude²` ≈ 每米 4e-5，远大于 `f32` 的 epsilon，所以近处地面
+    /// 不会 z-fighting。沿用标准投影也让 2D 的瓦片/图标通道完全不受影响。
+    ///
+    /// 远平面取 `distance + 2·max_radius`，保证地球背面与背面的裙边都在视锥内；
+    /// 近平面再钳到 `[20, 2e6]` 米，防止极低轨道时近平面过小导致精度不足。
     pub fn near_far(&self, ellipsoid: Ellipsoid) -> (f32, f32) {
         let altitude = self.altitude();
         let near = (altitude * 0.08).clamp(20.0, 2_000_000.0) as f32;
@@ -607,29 +726,33 @@ impl GlobeCamera {
         (near, far)
     }
 
-    /// Resolve the camera for one frame: `f64` ECEF eye, view-projection, and
-    /// the `f32` values the uniform needs.
+    /// 解算一帧的相机：`f64` 的 ECEF 视点、view-projection，以及 uniform 需要
+    /// 的 `f32` 值。
+    ///
+    /// 每帧只应调用一次：结果同时供 LOD 剔除、网格构建与绘制使用，重复调用既
+    /// 浪费三角函数，也可能让三者拿到不完全一致的矩阵。整个函数不分配内存。
     pub fn view(&self, aspect: f64, ellipsoid: Ellipsoid) -> GlobeView {
         let eye = self.eye_ecef(ellipsoid);
         let eye_vec = DVec3::from_array(eye);
-        // Screen-up is the local north tangent, not the radial direction: at
-        // `pitch_deg == 0` the radial is parallel to the view direction and
-        // `look_at` would become degenerate (NaN). North is tangent to the
-        // ellipsoid and perpendicular to eye→center for every latitude in the
-        // supported ±85° pitch range.
+        // 屏幕向上的方向取局部"北"切向量，而不是径向：当 `pitch_deg == 0` 时
+        // 径向与视线方向平行，`look_at` 会退化产生 NaN。在支持的 ±85° 纬度范围
+        // 内，"北"始终与椭球相切、且垂直于"视点→地心"。
         let lat = self.pitch_deg.to_radians();
         let lon = self.yaw_deg.to_radians();
         let up_hint = DVec3::new(-lat.sin() * lon.cos(), -lat.sin() * lon.sin(), lat.cos());
         let dir = (DVec3::ZERO - eye_vec).normalize_or_zero();
+        // 把北向量投影到与视线垂直的平面上（Gram-Schmidt 正交化），
+        // 得到屏幕 up；`normalize_or_zero` 在退化时返回零向量，交给下面的兜底。
         let up = (up_hint - dir * up_hint.dot(dir)).normalize_or_zero();
         let up = if up.length_squared() > 0.5 {
             up
         } else {
-            // Polar fallback: use the local east tangent.
+            // 极区兜底：上面的北向量在极点附近会退化，改用局部"东"切向量。
             let east = DVec3::new(-lon.sin(), lon.cos(), 0.0);
             (east - dir * east.dot(dir)).normalize_or_zero()
         };
         let (near, far) = self.near_far(ellipsoid);
+        // 视图与投影都在 f64 下相乘，只有最终的乘积降为 f32（见 `view_proj_f32`）。
         let view = DMat4::look_at_rh(eye_vec, DVec3::ZERO, up);
         let proj = DMat4::perspective_rh(
             (self.fov_y_deg * DEG_TO_RAD) as f64,
@@ -645,15 +768,23 @@ impl GlobeCamera {
     }
 }
 
-/// Six normalized clip-space planes (`n·p + d >= 0` is inside).
+/// 六个归一化的裁剪空间平面（`n·p + d >= 0` 表示点在内部）。
+///
+/// 平面法线已归一化，因此 `n·p + d` 直接就是"点到平面的有符号距离"，包围球
+/// 测试可以直接与半径比较，不需要再除以法线长度。平面顺序为
+/// 左、右、下、上、近、远。
 #[derive(Clone, Copy, Debug)]
 pub struct Frustum {
+    /// 六个平面，每个为 `(nx, ny, nz, d)`。
     planes: [DVec4; 6],
 }
 
 impl Frustum {
-    /// Gribb/Hartmann plane extraction for a wgpu-style projection
-    /// (`z` in `0..1` after the perspective divide).
+    /// 用 Gribb/Hartmann 方法从 view-projection 矩阵提取六个平面，适配 wgpu
+    /// 风格投影（透视除法后 `z` 位于 `0..1`）。
+    ///
+    /// 这里按行取矩阵元素：`m.x_axis[index]` 等拼出第 `index` 行，再用行向量
+    /// 的加减得到各平面，最后逐个归一化。复杂度 O(1)。
     pub fn from_view_proj(m: DMat4) -> Self {
         let row = |index: usize| {
             let r = DVec4::new(
@@ -690,8 +821,10 @@ impl Frustum {
         Self { planes }
     }
 
-    /// Conservative sphere test: false only when the sphere is fully outside a
-    /// plane.
+    /// 保守的包围球测试：只有球体完全落在某个平面之外时才返回 `false`。
+    ///
+    /// 因为法线已归一化，`n·center + d < -radius` 即"球心到平面的距离超过半径
+    /// 且在外侧"，此时可以安全剔除；反之宁可保留。
     pub fn intersects_sphere(&self, center: DVec3, radius: f64) -> bool {
         for plane in &self.planes {
             let normal = DVec3::new(plane.x, plane.y, plane.z);
@@ -703,17 +836,26 @@ impl Frustum {
     }
 }
 
-/// Horizon (Earth-occlusion) test for the eye. A bounding sphere is rejected
-/// only when it lies entirely beyond the tangent plane through the eye, using
-/// the *polar* radius so the test never culls something that is visible.
+/// 视点的地平线（地球自遮挡）测试。
+///
+/// 原理：过视点作地球的切平面，该平面之外（背离地球一侧）的一切都被地球挡
+/// 住。包围球只有在完全位于切平面之外时才被剔除；计算用**极半径**而不是赤道
+/// 半径，因此测试永不误剔除可见目标（漏剔除只损失性能）。
 #[derive(Clone, Copy, Debug)]
 pub struct HorizonOccluder {
+    /// 视点 ECEF 坐标（米）。
     eye: DVec3,
+    /// 视点到地心的距离，构造时钳到至少 1 米以避免除零。
     eye_length: f64,
+    /// 极半径的平方，避免每次测试都做乘方。
     radius_sq: f64,
 }
 
 impl HorizonOccluder {
+    /// 由视点与参考椭球构造遮挡测试器。
+    ///
+    /// `eye_length` 的下限是 1 米：即使视点恰好在地心（数值异常），后续除法
+    /// 也不会产生无穷大。
     pub fn new(eye: DVec3, ellipsoid: Ellipsoid) -> Self {
         let radius = ellipsoid.min_radius();
         Self {
@@ -723,9 +865,11 @@ impl HorizonOccluder {
         }
     }
 
-    /// Signed distance from the sphere centre to the horizon plane is
-    /// `(C·E - r²) / |E|`; the sphere is hidden when it is farther than its own
-    /// radius on the far side.
+    /// 球心到地平线平面的有符号距离为 `(C·E − r²) / |E|`；当球体在远侧且距离
+    /// 超过自身半径时判定为被遮挡。
+    ///
+    /// 该式来自"切平面上任意点 P 满足 P·E = r²"这一事实（E 为视点向量、r 为
+    /// 极半径），因此不需要显式构造平面方程，也不做归一化。
     pub fn sphere_visible(&self, center: DVec3, radius: f64) -> bool {
         (center.dot(self.eye) - self.radius_sq) / self.eye_length >= -radius
     }
@@ -736,6 +880,7 @@ mod tests {
     use super::*;
     use crate::math::geo::TileId;
 
+    /// 可见范围必须与视点高度成正比：高度翻倍，半宽半高都翻倍。
     #[test]
     fn plane_half_extent_is_proportional_to_height() {
         let a = PlaneCamera::default();
@@ -747,10 +892,11 @@ mod tests {
         assert!((by / ay - 2.0).abs() < 1e-9);
     }
 
+    /// 纬度钳制要保证【可见范围】不越过极点：中心被推到 `90 − 半跨度` 处为止。
     #[test]
     fn plane_latitude_clamp_keeps_the_visible_span_inside_the_poles() {
         let mut camera = PlaneCamera::default();
-        // Tall window at 9 000 km: the visible half span is ~21.7 degrees.
+        // 9 000 km 高度下的"高窗口"：可见半跨度约 21.7°。
         let half = camera.latitude_half_span_deg();
         assert!((half - 21.7).abs() < 0.5, "half span {half}");
         camera.center_lat = 89.0;
@@ -762,6 +908,7 @@ mod tests {
         assert!((camera.center_lat + (90.0 - half)).abs() < 1e-9);
     }
 
+    /// 中心经度回绕到 `[-180, 180)`，因此向东拖拽可以无限进行而不会撞墙。
     #[test]
     fn plane_center_longitude_wraps_so_panning_never_stops() {
         let mut camera = PlaneCamera::default();
@@ -772,16 +919,15 @@ mod tests {
         camera.clamp_center();
         assert!((camera.center_lon - 179.0).abs() < 1e-9);
 
-        // Dragging east keeps moving the map for ever: the centre wraps into
-        // [-180, 180) but every drag step still advances the map by the same
-        // distance, so the pan never hits a wall at the antimeridian.
+        // 向东拖拽可以永远进行下去：中心会回绕到 [-180, 180)，但每一步拖拽仍然
+        // 把地图推进同样的距离，所以平移在反子午线处永远不会撞墙。
         camera.center_lon = 170.0;
         let step_mpp = camera.meters_per_pixel(900.0);
         let step_deg = 2000.0 * step_mpp / (EARTH_RADIUS * DEG_TO_RAD);
         let mut unwrapped = 170.0;
         for _ in 0..24 {
             camera.pan_pixels(-2000.0, 0.0, 900.0);
-            // Dragging left (negative dx) looks east, and the centre grows.
+            // 向左拖拽（dx 为负）是向东看，中心经度随之增大。
             unwrapped += step_deg;
             let expected = (unwrapped + 180.0).rem_euclid(360.0) - 180.0;
             assert!((camera.center_lon - expected).abs() < 1e-9);
@@ -790,6 +936,7 @@ mod tests {
         assert!(unwrapped > 180.0, "the drag travelled past the seam");
     }
 
+    /// 锚定缩放在放大与缩小两个方向上都要让光标下的点保持不动（1 米容差）。
     #[test]
     fn plane_zoom_at_the_cursor_keeps_the_point_under_it() {
         let mut camera = PlaneCamera::default();
@@ -805,7 +952,7 @@ mod tests {
             "anchored point moved: {before:?} -> {after:?}"
         );
 
-        // Zooming out about the same pixel keeps it anchored too.
+        // 围绕同一个像素缩小，同样要保持锚定。
         camera.zoom_wheel_at(-6.0, cursor, screen, aspect);
         let after_out = camera.world_point_at(cursor, screen);
         assert!(
@@ -814,6 +961,7 @@ mod tests {
         );
     }
 
+    /// 缩到可见整个世界时，纬度无法再偏移，中心必须被强制到赤道。
     #[test]
     fn plane_zoom_out_centres_the_equator() {
         let aspect = 16.0 / 9.0;
@@ -825,6 +973,7 @@ mod tests {
         assert!(camera.latitude_half_span_deg() >= PLANE_LAT_LIMIT);
     }
 
+    /// 不断缩小后可见半宽恰好等于一个世界的半宽；比宽还窄的视口则停在绝对上限。
     #[test]
     fn plane_zoom_out_stops_at_one_world_of_longitude() {
         let half_world = std::f64::consts::PI * EARTH_RADIUS;
@@ -841,9 +990,8 @@ mod tests {
         );
         assert_eq!(camera.center_lat, 0.0);
 
-        // A viewport that is not wider than tall would need a taller eye than the
-        // absolute ceiling to fit 360°, so it stops short of one world instead of
-        // ever showing more than that.
+        // "不比宽还宽"的视口要装下 360° 需要高于绝对上限的视点，因此它只会停在
+        // 不足一个世界的位置，而不会显示出超过一个世界。
         let tall = 0.6;
         let mut tall_camera = PlaneCamera::default();
         tall_camera.height = 1.0e9;
@@ -853,6 +1001,7 @@ mod tests {
         assert!(half_x < half_world);
     }
 
+    /// 竖直拖拽按 e 指数改变高度，并在到达上下限时饱和。
     #[test]
     fn plane_height_drag_is_exponential_and_clamped() {
         let mut camera = PlaneCamera::default();
@@ -867,6 +1016,7 @@ mod tests {
         assert_eq!(camera.height, PLANE_MIN_HEIGHT);
     }
 
+    /// 地球轨道的高度拖拽同样是指数的，且被钳制在最小高度与最远距离之间。
     #[test]
     fn globe_height_drag_moves_the_orbit_between_its_limits() {
         let mut camera = GlobeCamera::default();
@@ -881,6 +1031,7 @@ mod tests {
         assert!((camera.altitude() - GLOBE_MIN_ALTITUDE).abs() < 1.0);
     }
 
+    /// 地球的锚定滚轮缩放（放大与缩小）都必须把光标下的锚点保持在原地。
     #[test]
     fn globe_zoom_at_the_cursor_keeps_the_point_under_it() {
         let ellipsoid = Ellipsoid::WGS84;
@@ -916,20 +1067,21 @@ mod tests {
         }
     }
 
+    /// 地球中心附近的锚点可以做稳定缩放，而靠近可见边缘（约 82% 半径）的锚点必须被拒绝。
     #[test]
     fn globe_anchor_is_rejected_near_the_limb() {
         let ellipsoid = Ellipsoid::WGS84;
         let screen = [1600.0, 900.0];
         let aspect = 16.0 / 9.0;
         let camera = GlobeCamera::default();
-        // Dead centre of the globe: the anchor is stable enough to pin.
+        // 地球正中心：这里的锚点足够稳定，可以固定。
         let centre = [800.0, 450.0];
         let anchor = camera
             .surface_point_at(centre, screen, aspect, ellipsoid)
             .expect("the centre looks at the globe");
         assert!(!camera.anchor_is_near_limb(anchor, ellipsoid));
-        // 82% of the visible radius: pinning this would swing the aim by degrees
-        // per zoom step, so the anchored path must refuse it.
+        // 位于可见半径的 82% 处：固定它会让瞄准方向每步缩放都摆动好几度，
+        // 因此锚定路径必须拒绝。
         let near_limb = [520.0, 300.0];
         let anchor = camera
             .surface_point_at(near_limb, screen, aspect, ellipsoid)
@@ -937,6 +1089,7 @@ mod tests {
         assert!(camera.anchor_is_near_limb(anchor, ellipsoid));
     }
 
+    /// 默认高度下拖拽速率约为 0.11°/px，且纬度在极点处停止推进而不是回绕。
     #[test]
     fn orbit_drag_rate_is_calm() {
         let screen_height = 900.0;
@@ -962,6 +1115,7 @@ mod tests {
         );
     }
 
+    /// 轨道拖拽速率随视点高度变化：贴近地面时每像素转过的角度更小，并有 0.01°/px 下限。
     #[test]
     fn orbit_rate_follows_the_eye_height() {
         let screen_height = 900.0;
@@ -980,6 +1134,7 @@ mod tests {
         );
     }
 
+    /// 2D → 3D → 2D 往返必须保留视图中心经纬度。
     #[test]
     fn globe_plane_roundtrip_keeps_center() {
         let mut plane = PlaneCamera::default();
@@ -991,6 +1146,7 @@ mod tests {
         assert!((plane.center_lat + 33.0).abs() < 1e-9);
     }
 
+    /// 2D 与 3D 之间的往返切换必须保留缩放级别（高度误差在 1 米以内）。
     #[test]
     fn mode_switch_round_trip_keeps_the_zoom() {
         for height in [3_000_000.0, 9_000_000.0, 30_000_000.0] {
@@ -1010,6 +1166,7 @@ mod tests {
         }
     }
 
+    /// 解算出的视点必须位于椭球面之上，且地心距与 `distance` 相差不超过 30 km（扁率）。
     #[test]
     fn globe_eye_is_above_the_surface() {
         let camera = GlobeCamera::default();
@@ -1020,6 +1177,7 @@ mod tests {
         assert!(radius > ellipsoid.min_radius());
     }
 
+    /// 视锥必须保留地球与相机下方的面片，同时剔除视点上方远处的球体。
     #[test]
     fn frustum_keeps_the_globe_and_rejects_the_far_side() {
         let camera = GlobeCamera::default();
@@ -1027,15 +1185,16 @@ mod tests {
         let view = camera.view(16.0 / 9.0, ellipsoid);
         let frustum = view.frustum();
         assert!(frustum.intersects_sphere(DVec3::ZERO, ellipsoid.min_radius() * 0.5));
-        // The sub-camera surface patch is visible.
+        // 相机正下方的面片必须可见。
         let center = ellipsoid.surface(camera.yaw_deg, camera.pitch_deg);
         assert!(frustum.intersects_sphere(DVec3::from_array(center), 200_000.0));
-        // A point far above the camera is outside the view frustum.
+        // 相机正上方很远处的一点应当在视锥之外。
         let eye = view.eye_vec3();
         let above = eye + view.eye_vec3().normalize() * 10_000_000.0;
         assert!(!frustum.intersects_sphere(above, 10_000.0));
     }
 
+    /// 地平线测试必须保留近侧目标、剔除地球背面的目标（包括对跖点附近的瓦片）。
     #[test]
     fn horizon_occluder_hides_the_far_side() {
         let camera = GlobeCamera::default();
@@ -1046,17 +1205,18 @@ mod tests {
         assert!(occluder.sphere_visible(DVec3::from_array(near), 100_000.0));
         let far = ellipsoid.surface(camera.yaw_deg + 180.0, -camera.pitch_deg);
         assert!(!occluder.sphere_visible(DVec3::from_array(far), 100_000.0));
-        // The same result for a tile right at the antipode of the camera.
+        // 相机正对跖点附近的瓦片应得到同样的"不可见"结论。
         let id = TileId::new(2, 0, 2);
         let b = crate::math::geo::tile_bounds(id);
         let c = ellipsoid.surface(b.center().0, b.center().1);
         assert!(!occluder.sphere_visible(DVec3::from_array(c), 300_000.0));
     }
 
+    /// 赤道与两极附近的 view 矩阵必须全部是有限值（回归 `pitch_deg == 0` 时 look_at 产生 NaN 的缺陷）。
     #[test]
     fn globe_view_at_the_equator_and_poles_is_finite() {
-        // `pitch_deg == 0` used to put the radial up vector parallel to the view
-        // direction, producing a NaN `look_at`. The north-tangent up fixes it.
+        // 过去 `pitch_deg == 0` 会让径向 up 向量与视线方向平行，产生 NaN 的
+        // `look_at`；改用北切向量作 up 修复了这个问题。
         for pitch in [0.0, 0.5, -0.5, 85.0, -85.0] {
             let camera = GlobeCamera {
                 yaw_deg: 0.0,

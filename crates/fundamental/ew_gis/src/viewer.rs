@@ -1,32 +1,109 @@
-//! The windowless EW GIS viewer: scene state, input, and frame rendering.
+//! 无窗口 EW GIS 查看器：场景状态、输入处理与逐帧渲染。
 //!
-//! A [`Viewer`] owns everything the standalone `winit` binary and the embedded
-//! Zed GPUI window both need:
+//! [`Viewer`] 持有独立 `winit` 程序与嵌入式 Zed GPUI 窗口都需要的全部东西：
 //!
-//! * a GPU device — headless, with no swapchain surface
-//!   ([`GpuContext::new_headless`]);
-//! * the tile atlas, the 2D plane, the 3D globe, the icon overlay, the vector
-//!   plot and the optional MVT overlay;
-//! * the renderer, one offscreen color target and the depth buffer;
-//! * the 2D/3D cameras and the current [`SceneMode`].
+//! * 一个 GPU 设备——无头、没有交换链 surface（[`GpuContext::new_headless`]）；
+//! * 瓦片图集、2D 平面、3D 地球、图标叠加层、矢量标绘与可选的 MVT 叠加层；
+//! * 渲染器、一张离屏颜色目标与深度缓冲；
+//! * 2D/3D 两台相机与当前 [`SceneMode`]。
 //!
-//! It renders in one of two ways:
+//! 它有两种渲染方式：
 //!
-//! * [`Viewer::render_to_view`] records a frame into a caller-supplied color
-//!   view — the standalone window's swapchain texture — without reading it
-//!   back;
-//! * [`Viewer::render_rgba`] renders into the owned offscreen target and copies
-//!   the pixels to the CPU, which is how a host that has no surface of its own
-//!   (the Zed window) gets its frames.
+//! * [`Viewer::render_to_view`] 把一帧录进调用方给出的颜色视图——独立窗口的
+//!   交换链纹理——但不回读；
+//! * [`Viewer::render_rgba`] 渲染进自己持有的离屏目标并把像素拷回 CPU，这是
+//!   没有自己 surface 的宿主（Zed 窗口）获得帧的方式。
 //!
-//! [`Viewer::update`] is the single per-frame scene update both paths call, so
-//! the standalone binary and the embedded window cannot drift apart. Input
-//! methods ([`Viewer::mouse_move`], [`Viewer::mouse_down`], [`Viewer::wheel`],
-//! [`Viewer::key_down`]) are the same ones the `winit` host forwards to.
+//! [`Viewer::update`] 是两条路径都调用的唯一逐帧场景更新入口，因此独立程序与
+//! 嵌入式窗口不会产生行为分叉。输入方法（[`Viewer::mouse_move`]、
+//! [`Viewer::mouse_down`]、[`Viewer::wheel`]、[`Viewer::key_down`]）也正是
+//! `winit` 宿主转发过来的那几个。
 //!
-//! Nothing here starts `winit` or creates a window; the `winit` dependency is
-//! reachable through [`crate::gpu::GpuContext::new`] only, which a host that
-//! embeds the viewer never calls.
+//! 本模块不启动 `winit`、不创建窗口；`winit` 依赖只能通过
+//! [`crate::gpu::GpuContext::new`] 到达，而嵌入式宿主从不调用它。
+//!
+//! # 状态机总览
+//!
+//! ```text
+//! 相机： 空闲 ──左键拖拽──► 平移/环绕 ──松开──► 惯性(可选) ──► 空闲
+//!        空闲 ──中键拖拽──► 视点高度 ──松开──► 惯性(可选) ──► 空闲
+//!        空闲 ──滚轮──────► 缓动缩放（按时钟结束，不占用 drag_button）
+//!        空闲 ──fly_to────► 飞行（插值到目标，可取消）
+//!
+//! 标绘： 空闲 ──左键命中控制柄/顶点/图形──► 编辑拖拽（一个撤销事务）
+//!        空闲 ──Shift+左键───────────────► 框选
+//!        空闲 ──左键空白────────────────► 清空选择
+//! ```
+//!
+//! # 关键不变量
+//!
+//! * `drag_button` 同时只有一个值，决定当前手势属于谁；
+//! * 相机状态只通过 `apply_view_state` 落地，约束（高度/纬度/俯仰）在那一处
+//!   统一钳制，因此输入、飞行、缓动、`set_view` 的行为一致；
+//! * 世界→像素的映射每帧由 `projection()` 现算，不缓存，避免相机更新与拾取
+//!   之间出现“用的还是上一帧矩阵”的错位；
+//! * 事件走队列（`events`），`update` 负责去重，宿主排空后不应再回写状态。
+//!
+//! # 坐标与单位约定
+//!
+//! 查看器内部同时存在四套坐标，混用是这类代码最常见的 bug 来源：
+//!
+//! | 名称 | 单位 | 用途 |
+//! | ---- | ---- | ---- |
+//! | 地理坐标 | 度 `(lon, lat)` | 文档、业务数据、拾取结果 |
+//! | 平面坐标 | 米 `(x, y)` | 2D 世界，接缝两侧有 ±周长拷贝 |
+//! | ECEF | 米 `[x, y, z]` | 3D 地表点、抓地锚点、反解环绕角 |
+//! | 屏幕坐标 | 物理像素 `[x, y]` | 输入事件、控制柄、选框 |
+//!
+//! 所有对外 API 的屏幕坐标都是**物理像素**（与 `winit` 一致），不做 DPI 换算；
+//! 高度一律是“地表以上米数”，地球相机的 `distance` 才是地心距离，两者的换算
+//! 只在 `apply_view_state` 与 `advance_zoom_ease` 两处进行。
+//!
+//! # 线程模型
+//!
+//! `Viewer` 不是 `Sync`：所有输入与更新都在同一线程（宿主的事件线程或后台
+//! 渲染线程）。唯一必须注意的约束是 [`Viewer::new`] 与
+//! [`Viewer::render_rgba`] 会阻塞在设备/回读上，因此只能从工作线程调用。
+//! 瓦片抓取在后台线程池里进行，它们只通过通道把结果交给 `update`，不触碰
+//! `Viewer` 的其它状态。
+//!
+//! # 性能预算
+//!
+//! 每帧的固定成本包括：瓦片上传、LOD 遍历、地球/平面网格重建（仅在变化时）、
+//! 标绘批次重建（仅在文档脏时）、标签排版（每帧都做，但图集上传只在脏时）、
+//! 以及若干 uniform 写入。验收关注的是“稳定后每帧重建耗时应接近 0”，因此
+//! 任何让 `geometry_changed` 常真的改动都会被日志立刻暴露。
+//!
+//! # 已知限制
+//!
+//! * **单线程状态**：`Viewer` 不实现 `Sync`，宿主必须把输入与渲染放在同一线程；
+//!   多窗口共享一个 viewer 需要外部加锁。
+//! * **无 GPU 即失败**：`new` 在无适配器的机器上返回错误而不是软件回退，宿主
+//!   需要自己决定如何提示。
+//! * **离屏回读同步**：`render_rgba` 会等待 GPU 完成，连续调用会串行化；
+//!   持续渲染的宿主应使用 `render_to_view` + 自己的合成路径。
+//! * **接缝取景**：2D 的 360° 缩放上限由视口宽高比决定，极宽窗口下可能无法
+//!   一次看到整圈；这是刻意保留的约束，避免把世界重复画成两圈。
+//! * **3D 边缘锚定**：靠近地平线的滚轮/拖拽不做“精确跟手”，因为反解在边缘
+//!   不稳定；表现为那里缩放以视口为中心而不是以光标为中心。
+//! * **MVT 文档重建**：可见瓦片集变化会重置选择与撤销历史；这是当前设计的
+//!   取舍（叠加层不是可编辑文档），宿主若需要保留选择必须自行恢复。
+//! * **标签拖拽不写撤销历史**：标签位置属于展示属性，目前不进入元素事务。
+//!
+//! # 术语表
+//!
+//! | 术语 | 含义 |
+//! | ---- | ---- |
+//! | 视点高度 / eye | 相机到地表的相对高度，米 |
+//! | 视点距离 / distance | 地球相机到地心的距离，米（= 半径 + 高度） |
+//! | 锚点 / anchor | 缩放或拖拽时必须保持不动的那个地理点 |
+//! | 世界拷贝 / copy | 2D 平面在接缝两侧重复绘制的同一份几何 |
+//! | 抓地 / grab | 3D 下按住时锁定的地表点，用于精确跟随 |
+//! | 缓动 / ease | 由时钟驱动、逐渐逼近目标值的插值 |
+//! | 飞行 / flight | 相机在两份 `ViewState` 之间按缓动曲线过渡 |
+//! | 强调 / emphasis | 元素的绘制层级：无、悬停、选中 |
+//! | 拾取 / pick | 由屏幕坐标反查元素 |
+//! | 事务 / transaction | 一次可撤销的文档编辑，提交或取消二选一 |
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -55,57 +132,69 @@ use crate::text::TextEngine;
 use crate::tiles::TileSystem;
 use crate::tiles::provider::{ImageryOptions, ProviderConfig, TileSource};
 
+/// HUD/窗口标题前缀。查看器不直接改标题，而是把带前缀的字符串交给宿主，
+/// 这样独立窗口与嵌入式宿主可以用同一份状态文本。
 const TITLE_PREFIX: &str = "EW GIS";
 
-/// How a [`Viewer`] is built.
+/// [`Viewer`] 的构造参数。
 ///
-/// The defaults are the embedded window's: a 1280x720 2D plane with the
-/// built-in demo shapes. The standalone host fills every field from its
-/// [`crate::app::Config`], so the command line and the environment keep working
-/// there.
+/// 默认值是嵌入式窗口用的：1280x720 的 2D 平面 + 内置演示图形。独立宿主会从
+/// 自己的 [`crate::app::Config`] 填满每个字段，从而让命令行与环境变量在那里
+/// 继续生效。
+///
+/// 构造完成后这些值不再变化（`Viewer` 只读），运行期改变行为的入口是
+/// `set_mode`/`set_view`/`set_mvt_style` 等方法。
 #[derive(Clone, Debug)]
 pub struct ViewerOptions {
+    /// 视口宽度（像素）；小于 1 时按 1 处理。
     pub width: u32,
+    /// 视口高度（像素）；小于 1 时按 1 处理。
     pub height: u32,
+    /// 初始场景模式。
     pub mode: SceneMode,
-    /// Include the built-in demo shapes (`--no-demo` clears this).
+    /// 是否加入内置演示图形（`--no-demo` 会清掉）。
     pub demo: bool,
-    /// Imagery overrides from the command line; environment values are applied
-    /// first by `ProviderConfig::from_env`.
+    /// 命令行的影像覆盖项；环境变量的值先由 `ProviderConfig::from_env` 应用，
+    /// 再被这里的值覆盖。
     pub imagery: ImageryOptions,
+    /// 瓦片来源的网络策略；`None` 表示沿用提供方配置。
     pub tile_source: Option<TileSource>,
-    /// HTTP proxy override (`--proxy`); `None` keeps the detected one.
+    /// HTTP 代理覆盖（`--proxy`）；`None` 保留探测到的代理。
     pub proxy: Option<String>,
-    /// Shapefiles imported at startup.
+    /// 启动时导入的 Shapefile。
     pub shapefiles: Vec<PathBuf>,
-    /// GeoJSON files imported at startup.
+    /// 启动时导入的 GeoJSON 文件。
     pub geojson: Vec<PathBuf>,
-    /// MVT vector tile URL template.
+    /// MVT 矢量瓦片 URL 模板。
     pub mvt_url: Option<String>,
-    /// MVT local tile root.
+    /// MVT 本地瓦片根目录。
     pub mvt_dir: Option<PathBuf>,
+    /// MVT 常驻/可见瓦片上限。
     pub mvt_max_tiles: usize,
-    /// Per-source-layer MVT style/filter set.
+    /// 按源图层设置的 MVT 样式/过滤集合。
     pub mvt_style: crate::scene::mvt_layer::MvtStyle,
-    /// Scripted wheel zoom applied before the first frame, in wheel lines.
+    /// 首帧之前应用的脚本化滚轮缩放，单位为滚轮格数。
     pub zoom: i32,
-    /// Backends the headless GPU context may use.
+    /// 无头 GPU 上下文允许使用的后端。
     ///
-    /// `None` keeps the historical `PRIMARY` set. A host that composites the
-    /// frame through a shared texture asks for `DX12` explicitly, because
-    /// sharing needs a D3D12 resource.
+    /// `None` 保持历史的 `PRIMARY` 集合。通过共享纹理合成画面的宿主会显式要求
+    /// `DX12`，因为共享需要一个 D3D12 资源。
     pub backends: Option<wgpu::Backends>,
-    /// Pixel the scripted zoom is anchored at (`None` = viewport centre).
+    /// 脚本化缩放的锚点像素（`None` 表示视口中心）。
     pub zoom_at: Option<[f64; 2]>,
-    /// Scripted initial camera centre, in degrees (lon, lat).
+    /// 脚本化的初始相机中心，单位为度（经度、纬度）。
     pub center: Option<[f64; 2]>,
-    /// Icon resources given as `--icon NAME=PATH`, in load order.
+    /// 以 `--icon NAME=PATH` 给出的图标资源，按加载顺序排列。
     pub icons: Vec<(String, String)>,
-    /// Directory of `.png`/`.svg` icons loaded by stem name (`--icon-dir`).
+    /// 按文件名主干加载 `.png`/`.svg` 图标的目录（`--icon-dir`）。
     pub icon_dir: Option<String>,
 }
 
 impl Default for ViewerOptions {
+    /// 嵌入式窗口的默认值：1280x720、2D、演示图形开启、无任何导入/MVT/图标。
+    ///
+    /// 这些默认值让“不传任何选项”也能得到一个可渲染的场景；独立宿主会覆盖
+    /// 其中大部分字段，因此这里的取值只影响嵌入式宿主。
     fn default() -> Self {
         Self {
             width: 1280,
@@ -131,67 +220,109 @@ impl Default for ViewerOptions {
     }
 }
 
-/// A key the viewer understands. The host translates its own key events into
-/// these; only the bindings the standalone window documents are here.
+/// 查看器认识的按键。宿主把自己的按键事件翻译成这些值；这里只列出独立窗口
+/// 文档里写明的绑定。
+///
+/// 设计上故意不包含字符键：查看器不做文本输入，字符级绑定会迫使它依赖键盘
+/// 布局，从而与 `winit` 解耦的目标冲突。
+///
+/// 语义对照：
+///
+/// | 键 | 行为 | 是否总是消费 |
+/// | -- | ---- | ------------ |
+/// | Tab | 2D↔3D | 是 |
+/// | 1/2 | 直接切平面/地球 | 是 |
+/// | Delete/Backspace | 删除选择 | 是（无选择时也返回 true） |
+/// | Ctrl+Z | 撤销 | 是（无可撤销时也返回 true） |
+/// | Esc | 清选择 | 仅当确有选择可清时 |
+///
+/// “总是消费”意味着宿主不会看到 `false`；只有 Esc 会把决定权交回宿主。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewerKey {
-    /// Toggle 2D/3D.
+    /// 在 2D/3D 之间切换。
     Tab,
-    /// Switch to the 2D plane (no-op when already there).
+    /// 切到 2D 平面（已在该模式时为空操作）。
     Plane,
-    /// Switch to the 3D globe (no-op when already there).
+    /// 切到 3D 地球（已在该模式时为空操作）。
     Globe,
-    /// Delete/Backspace: delete the selected plot shape.
+    /// Delete/Backspace：删除选中的标绘图形。
     Delete,
-    /// Ctrl+Z: undo the most recent plot edit.
+    /// Ctrl+Z：撤销最近一次标绘编辑。
     Undo,
-    /// Esc: clear the plot selection.
+    /// Esc：清除标绘选择（宿主在没有选择可清时才退出）。
     Escape,
 }
 
-/// A pointer button the viewer treats as a gesture. The host maps its own
-/// button enum onto this so the viewer stays independent of `winit`.
+/// 查看器当作手势处理的鼠标键。宿主把自己的按键枚举映射到它，于是查看器
+/// 不必依赖 `winit`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerButton {
-    /// Orbit (3D) / pan (2D), or grab a plot shape when one is under the cursor.
+    /// 环绕（3D）/平移（2D）；光标下有标绘图形时改为抓住该图形。
     Left,
-    /// Change the eye height: drag down climbs, drag up descends.
+    /// 改变视点高度：向下拖动升高视点，向上拖动降低视点。
     Middle,
-    /// Reserved for future bindings; it never moves the camera today.
+    /// 预留给将来的绑定；目前从不移动相机。
     Right,
 }
 
-/// A complete camera state: mode, geographic centre and eye altitude.
+/// 一份完整的相机状态：模式、地理中心与视点高度。
 ///
-/// For the globe, `center` is the sub-camera longitude/latitude (yaw/pitch).
-/// The struct deliberately contains no GPU or window state, so a host can keep
-/// one around and reapply it after a resize or a mode switch.
+/// 对地球而言，`center` 就是相机的经纬度（yaw/pitch）。该结构刻意不包含任何
+/// GPU 或窗口状态，因此宿主可以长期保存一份，并在改变尺寸或切换模式后重新
+/// 应用它。
+///
+/// 约束：`center[1]` 必须在 `-90..=90`，`altitude_m` 必须为正；不满足时
+/// `set_view` 返回 [`ViewError`]，而 `fly_to` 会直接忽略该目标。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewState {
+    /// 这份状态属于哪个场景模式。
     pub mode: SceneMode,
+    /// 地理中心：`[经度, 纬度]`，单位为度。
     pub center: [f64; 2],
+    /// 视点距地表的相对高度，单位米（2D 的相机高度、3D 的地表以上高度）。
     pub altitude_m: f64,
 }
 
-/// Why a [`ViewState`] could not be applied.
+/// [`ViewState`] 无法被应用的原因。
+///
+/// 三种错误在语义上互斥：中心非法（非有限值/纬度越界）、高度非法（非有限值或
+/// 非正）、包围盒非法（`fit_bounds` 收到空/反转/非有限的经纬度矩形）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewError {
+    /// 中心含 NaN/inf，或纬度超出 `-90..=90`。
     InvalidCenter,
+    /// 高度非有限或 `<= 0`。
     InvalidAltitude,
+    /// 经纬度矩形为空、反转或含非有限值。
     InvalidBounds,
 }
 
-/// Easing curve for [`Viewer::fly_to_with`].
+/// [`Viewer::fly_to_with`] 使用的缓动曲线。
+///
+/// 所有曲线都满足 `apply(0) == 0`、`apply(1) == 1`，输入会被钳到 `0..=1`；
+/// 具体形状见各变体说明。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Easing {
+    /// 匀速：进度与时间成正比。
     Linear,
+    /// 三次方加速：起步慢、结束快。
     EaseIn,
+    /// 三次方减速：起步快、结束慢。
     EaseOut,
+    /// 前半段加速、后半段减速（默认值），飞行时观感最自然。
     #[default]
     EaseInOut,
 }
 
 impl Easing {
+    /// 把归一化时间 `t` 映射成归一化进度。
+    ///
+    /// 参数 `t` 是 `0..=1` 的时间进度（超出范围会被钳制，因此调用方不必自己
+    /// 夹紧）。返回 `0..=1` 的进度；端点精确为 0 和 1，保证飞行结束时能落到
+    /// 精确的目标状态而不是“差一点”。
+    ///
+    /// 四条曲线的实现都是三次多项式：计算量恒定、无分支（除 InOut 的分段），
+    /// 每帧调用一次不会有可测开销。
     pub fn apply(self, t: f64) -> f64 {
         let t = t.clamp(0.0, 1.0);
         match self {
@@ -209,18 +340,32 @@ impl Easing {
     }
 }
 
-/// Bounds applied to every camera state, including flights and input.
+/// 施加到每一份相机状态上的边界，飞行与输入都要遵守。
+///
+/// 这些边界在 `apply_view_state` 里统一钳制，所以任何输入路径都不会把相机送到
+/// 地面以下或极点之外。`fit_bounds` 计算目标高度时用的是同一组上下限。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraConstraints {
+    /// 允许的最低视点高度（米），必须为正。
     pub min_altitude_m: f64,
+    /// 允许的最高视点高度（米）。
     pub max_altitude_m: f64,
+    /// 地球相机允许的最小俯仰角（度，负值表示低头看向南半球）。
     pub min_pitch_deg: f64,
+    /// 地球相机允许的最大俯仰角（度）。
     pub max_pitch_deg: f64,
+    /// 允许的最小纬度（度），用于把中心限制在可行区域内。
     pub min_lat: f64,
+    /// 允许的最大纬度（度）。
     pub max_lat: f64,
 }
 
 impl Default for CameraConstraints {
+    /// 默认边界：高度取地球相机的最小高度到最大距离对应的地表高度，俯仰
+    /// `±85°`（避免正好在极点导致朝向退化），纬度覆盖整个 `±90°`。
+    ///
+    /// 为什么俯仰不到 90°：在极点处 yaw 方向退化，`lonlat_to_unit` 仍可计算但
+    /// 视图矩阵的 up 向量会变得任意；留 5° 余量能让环绕手感保持可预测。
     fn default() -> Self {
         Self {
             min_altitude_m: crate::math::camera::GLOBE_MIN_ALTITUDE,
@@ -233,16 +378,19 @@ impl Default for CameraConstraints {
     }
 }
 
-/// Optional camera motion after the mouse is released.
+/// 鼠标松开之后的相机运动选项。
+///
+/// 默认关闭惯性：嵌入式宿主通常希望“松手即停”，而独立窗口可以按需打开。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraAnimationOptions {
-    /// Continue pan/orbit/height motion after release, decaying to a stop.
+    /// 松开后是否继续平移/环绕/改变高度，并逐渐衰减到停止。
     pub inertia: bool,
-    /// How long the inertia tail lasts, in seconds.
+    /// 惯性尾巴持续多久，单位秒。
     pub inertia_seconds: f64,
 }
 
 impl Default for CameraAnimationOptions {
+    /// 默认不启用惯性；`inertia_seconds` 取 0.45 秒，与常见地图手势手感接近。
     fn default() -> Self {
         Self {
             inertia: false,
@@ -251,177 +399,267 @@ impl Default for CameraAnimationOptions {
     }
 }
 
+/// 松开鼠标后仍在进行的惯性滑动。
+///
+/// 生命周期：松开时若启用了惯性且没有抓住图形，就按当时的指针速度创建；每次
+/// `update` 推进一帧并衰减；到达 `duration` 或下一帧速度归零后被丢弃。期间任何
+/// 新的按下都会先消耗掉这个状态（`advance_inertia` 用 `take` 取走）。
 struct Inertia {
+    /// 触发惯性的按键，决定要延续哪种相机运动。
     button: PointerButton,
+    /// 松开瞬间的指针速度，单位像素/秒。
     velocity_px: [f64; 2],
+    /// 惯性开始的时刻，用于计算总进度。
     started: Instant,
+    /// 上一帧的时刻，用于求增量时间（`dt`）。
     last: Instant,
+    /// 惯性总时长；最短会被钳到 50 ms，避免除零。
     duration: Duration,
 }
 
-/// An in-flight camera animation started by [`Viewer::fly_to`].
+/// 一次由 [`Viewer::fly_to`] 启动的相机飞行动画。
+///
+/// 飞行把 `start` 到 `target` 的经纬度/高度按缓动曲线插值；经度差值按最短弧
+/// 取（跨接缝时不会绕地球一整圈）。飞行期间用户输入仍可生效（输入会改写相机，
+/// 但不会取消飞行——除非宿主显式调用 `cancel_flight`）。
 struct Flight {
+    /// 起飞时的相机状态。
     start: ViewState,
+    /// 目标相机状态；飞行结束时精确落在它上面。
     target: ViewState,
+    /// 起飞时刻。
     started: Instant,
+    /// 总时长；为零时等价于直接 `set_view`。
     duration: Duration,
+    /// 进度曲线。
     easing: Easing,
 }
 
-/// The windowless EW GIS scene.
+/// 缩放/旋转控制柄拖拽的类型。
+///
+/// 目前只区分“按比例缩放”和“绕中心旋转”，两者共用同一套拖拽状态
+/// （[`TransformDrag`]），由 `kind` 决定作用于顶点的方式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TransformKind {
+    /// 角点控制柄：按到中心的距离比例缩放选中集。
     Scale,
+    /// 旋转控制柄：按角度差绕中心旋转选中集。
     Rotate,
 }
 
+/// 选中元素的屏幕包围盒，用于摆放缩放/旋转控制柄。
+///
+/// `min`/`max` 是所有已选元素顶点投影后的像素包围盒；`center` 是它的中心。
+/// 没有任何顶点能投影到屏幕（全在背面/视锥外）时，调用方拿到的是 `None`。
 #[derive(Clone, Debug)]
 struct TransformFrame {
+    /// 左上角像素坐标。
     min: [f32; 2],
+    /// 右下角像素坐标。
     max: [f32; 2],
+    /// 包围盒中心的像素坐标。
     center: [f32; 2],
 }
 
+/// 一次进行中的缩放/旋转拖拽。
+///
+/// 不变量：`originals` 保存按下瞬间每个元素的顶点快照，拖拽过程中始终以快照为
+/// 基准重新计算（而不是在上一帧结果上累加），因此来回拖动不会累积误差。
+/// `transaction` 表示文档层已经开启了编辑事务，松开时按 `moved` 决定提交还是
+/// 取消——一次拖拽因此恰好对应一个撤销步骤。
 #[derive(Clone, Debug)]
 struct TransformDrag {
+    /// 本次拖拽是缩放还是旋转。
     kind: TransformKind,
+    /// 按下的瞬间各元素的顶点快照（含元素 id）。
     originals: Vec<(ElementId, Vec<[f64; 2]>)>,
+    /// 所有选中顶点的经纬度质心，变换围绕它进行。
     center_lonlat: [f64; 2],
+    /// 质心对应的屏幕像素（拖拽回中时使用）。
     center_px: [f32; 2],
+    /// 按下时的指针像素位置，用于求初始半径/角度。
     start_px: [f32; 2],
+    /// 是否已开启文档编辑事务（决定松开时提交还是取消）。
     transaction: bool,
+    /// 拖拽期间是否真的产生过位移（未移动就不产生撤销步骤）。
     moved: bool,
 }
 
+/// 一次进行中的顶点拖拽。
+///
+/// 与 [`TransformDrag`] 一样以“一次拖拽 = 一个撤销事务”为不变量；`index` 是
+/// 该元素顶点列表里的下标，`moved` 用来区分“点了一下控制柄”和“真的拖动了”。
 #[derive(Clone, Copy, Debug)]
 struct VertexDrag {
+    /// 被拖拽的元素。
     id: ElementId,
+    /// 顶点在元素顶点列表里的下标。
     index: usize,
+    /// 是否已经产生过有效移动。
     moved: bool,
+    /// 是否已开启文档编辑事务。
     transaction: bool,
 }
 
+/// 无窗口的 EW GIS 场景。
+///
+/// 字段分四组：GPU 与渲染资源（`gpu`/`renderer`/`target`/`text`）、场景数据
+/// （`tiles`/`plane`/`globe`/`plot`/`icons`/`mvt`）、相机（`plane_camera`/
+/// `globe_camera`/`mode`/约束/动画）、交互状态（光标、拖拽、选择、悬停、选框、
+/// 缓动与飞行、事件队列、统计计数）。
+///
+/// 生命周期：`new`/`with_gpu` 构建后由宿主持有，`update` + `render_*` 每帧调用，
+/// `drain_events` 排空事件。所有交互状态在模式切换时会被清理到一致状态
+/// （见 `set_mode`），避免把平面上的拖拽带到地球上。
+///
+/// 通用不变量（改动本类型时必须维持）：
+///
+/// * 相机约束只在 `apply_view_state` 里钳制，其它写路径不重复实现；
+/// * `selected` 恒为 `selected_ids` 的成员或 `None`；
+/// * 任何 `*_drag` 字段非空时，`drag_button` 也非空，且松开时必定收尾；
+/// * `zoom_ease`、`flight`、`inertia` 三者可以同时存在，但相机写入顺序固定为
+///   惯性 → 飞行 → 缓动（见 `update`），后写者生效；
+/// * `events` 是唯一的对外通知通道，任何宿主可见的状态变化都必须入队。
 pub struct Viewer {
+    /// GPU 设备、队列与（可选的）交换链 surface。
     pub gpu: GpuContext,
+    /// 瓦片系统：请求、上传队列与图集页管理。
     pub tiles: TileSystem,
+    /// 2D 平面的场景数据与统计。
     pub plane: PlaneScene,
+    /// 3D 地球的场景数据、四叉树与统计。
     pub globe: GlobeScene,
+    /// 矢量标绘场景（几何批次、文档与相机 uniform）。
     pub plot: PlotScene,
+    /// 演示用图标叠加层。
     pub icons: IconDemo,
+    /// 可选的 MVT 矢量瓦片叠加层；未配置时为 `None`。
     pub mvt: Option<MvtLayer>,
+    /// 各渲染 pass 的管线与缓冲。
     pub renderer: Renderer,
-    /// Offscreen target: the color attachment for [`Viewer::render_rgba`] and
-    /// the depth attachment for both render paths.
+    /// 离屏目标：[`Viewer::render_rgba`] 的颜色附件，同时也是两条渲染路径共用
+    /// 的深度附件。
     pub target: OffscreenTarget,
+    /// 2D 相机（中心经纬度、高度、俯仰/朝向）。
     pub plane_camera: PlaneCamera,
+    /// 3D 地球相机（yaw/pitch、距离）。
     pub globe_camera: GlobeCamera,
+    /// 当前场景模式，决定用哪台相机与哪套管线。
     pub mode: SceneMode,
-    /// Static plot shapes (demo + imports) the MVT overlay is merged into.
+    /// MVT 叠加层合并所基于的静态标绘图形（演示 + 导入）。
     pub base_shapes: DemoShapes,
-    /// Last cursor position, in the viewer's own pixel coordinates.
+    /// 最后一次光标位置，使用查看器自己的像素坐标系。
     cursor: Option<[f32; 2]>,
-    /// Button currently held. Left pans/orbits (unless a shape is grabbed);
-    /// middle changes the eye height.
+    /// 当前按住的按键。左键平移/环绕（除非抓住了图形），中键改变视点高度。
     drag_button: Option<PointerButton>,
-    /// Surface point (ECEF metres) grabbed by a left-press in 3D. While set, the
-    /// drag solves the orbit angles that keep this point under the cursor, so the
-    /// ground follows the mouse exactly instead of at a guessed rate.
+    /// 3D 下左键按下时抓住的地表点（ECEF 米）。为 `Some` 期间，拖拽会反解出让
+    /// 该点始终留在光标下的环绕角度，地面因此精确跟随鼠标，而不是按猜测的速率
+    /// 旋转。点离开可见圆盘（转到地平线后/超过俯仰限制）时会被清空并退回角速度
+    /// 环绕。
     globe_grab: Option<[f64; 3]>,
-    /// Label shaping, glyph atlas and screen-space placement.
+    /// 标签排版、字形图集与屏幕空间摆放。
     pub text: TextEngine,
-    /// Label rectangles from the last layout; the left button grabs a label
-    /// before the plot gets a chance to pick a shape.
+    /// 上一次排版得到的标签矩形；左键会先尝试抓标签，再让标绘层去拾取图形。
     label_boxes: Vec<LabelBox>,
-    /// Label being dragged: its element id and the cursor at grab time.
+    /// 正在拖拽的标签：元素 id 与抓取时的光标位置。
     label_drag: Option<(ElementId, [f32; 2])>,
-    /// Vertex handle being dragged, if any.
+    /// 正在拖拽的顶点控制柄（若有）。
     vertex_drag: Option<VertexDrag>,
-    /// Bounding-box scale/rotate handle being dragged.
+    /// 正在拖拽的包围盒缩放/旋转控制柄。
     transform_drag: Option<TransformDrag>,
-    /// Element picked by the last click (draw emphasis `Selected`).
+    /// 最近一次点击选中的元素（绘制强调 `Selected`）。
     selected: Option<ElementId>,
-    /// Full multi-selection set; `selected` is the anchor/first id for legacy
-    /// callers and drag handling.
+    /// 完整的多选集；`selected` 是给旧调用方与拖拽处理用的锚点/首个 id。
     selected_ids: HashSet<ElementId>,
-    /// Element under the cursor (draw emphasis `Hover`).
+    /// 光标下的元素（绘制强调 `Hover`）。
     hovered: Option<ElementId>,
-    /// Screen rectangle of an in-progress shift box selection.
+    /// 进行中的 Shift 框选矩形（屏幕坐标）。
     selection_box: Option<[f32; 4]>,
-    /// Press position that started the box selection.
+    /// 启动框选时的按下位置。
     box_anchor: Option<[f32; 2]>,
-    /// Whether shift is held: a left drag then selects instead of panning.
+    /// Shift 是否按住：按住时左键拖拽是框选而不是平移。
     shift: bool,
-    /// Keep the marquee on screen after the box selection finishes (scripted
-    /// acceptance runs photograph the rectangle).
+    /// 框选结束后是否把选框留在屏幕上（脚本化验收要拍到矩形本身）。
     hold_selection_box: bool,
-    /// World copies of the plot geometry drawn this frame (1..=PLOT_COPY_SLOTS).
+    /// 本帧绘制的标绘几何世界拷贝数（1..=PLOT_COPY_SLOTS）。
     plot_copies: usize,
-    /// PNG/SVG icon resources packed into the label atlas.
+    /// 打包进标签图集的 PNG/SVG 图标资源。
     icon_library: crate::scene::plot::icon_image::IconLibrary,
-    /// Wheel zoom in flight: the target eye distance plus the world anchor that
-    /// must stay under the cursor while the eye eases toward it.
+    /// 进行中的滚轮缩放：目标视点距离，以及缓动期间必须留在光标下的世界锚点。
     zoom_ease: Option<ZoomEase>,
-    /// Camera animation started by `fly_to`.
+    /// 由 `fly_to` 启动的相机动画。
     flight: Option<Flight>,
-    /// Bounds applied to every camera state.
+    /// 施加到每一份相机状态上的边界。
     constraints: CameraConstraints,
-    /// Optional inertia after pointer release.
+    /// 指针松开后的可选惯性。
     animation: CameraAnimationOptions,
+    /// 进行中的惯性滑动。
     inertia: Option<Inertia>,
+    /// 最近一次移动的指针速度（像素/秒），松开时用于启动惯性。
     pointer_velocity: [f64; 2],
+    /// 上一次指针事件的时刻，用于把位移换算成速度。
     last_pointer_at: Option<Instant>,
-    /// Events waiting for the host's next `drain_events`.
+    /// 等待宿主下一次 `drain_events` 的事件。
     events: VecDeque<ViewerEvent>,
-    /// Camera state at the last event emission, for dedupe in `update`.
+    /// 上一次发出相机事件时的状态，用于在 `update` 里去重。
     last_event_view: ViewState,
-    /// Last tile counts seen by `update`, for `TilesChanged`.
+    /// `update` 上次看到的瓦片计数，用于 `TilesChanged`。
     last_tile_counts: (usize, usize),
-    /// Last MVT version/settled state seen by `update`, for `MvtChanged`.
+    /// `update` 上次看到的 MVT 版本/稳定状态，用于 `MvtChanged`。
     last_mvt_state: Option<(u64, bool)>,
+    /// 查看器启动时刻，用于给 `update(time)` 提供动画时间。
     started: Instant,
+    /// 已经过 `update` 的帧数（`render_rgba` 也会推进它）。
     frames: u64,
 }
 
-/// How long one wheel glide lasts, in seconds. Every event restarts the clock,
-/// so scrolling stops the picture within this window instead of creeping on for
-/// as long as the exponential tail would.
+/// 一次滚轮缓动持续多久，单位秒。每个事件都会重启这个时钟，所以停止滚动后
+/// 画面会在该窗口内停住，而不是按指数尾巴慢慢爬很久。
 const ZOOM_GLIDE_SECONDS: f32 = 0.12;
 
-/// Label text size in pixels. The atlas is sized for this scale; the detail
-/// table reuses it so a simple and a table label sit on the same baseline grid.
+/// 标签文字大小（像素）。图集按这个比例分配，明细表复用同一字号，从而让普通
+/// 标签与表格标签落在同一条基线网格上。
 const LABEL_FONT_PX: f32 = 13.0;
 
-/// Font file for labels: `EW_GIS_FONT` when set, otherwise the system YaHei
-/// that [`TextEngine`] loads by default.
+/// 标签使用的字体文件：设置了 `EW_GIS_FONT` 时用它，否则用 [`TextEngine`]
+/// 默认加载的系统雅黑。
+///
+/// 返回 `None` 表示“交给 TextEngine 的默认查找逻辑”，而不是“没有字体”——
+/// 返回值只表达用户是否显式指定。
 fn font_path() -> Option<PathBuf> {
     std::env::var_os("EW_GIS_FONT").map(PathBuf::from)
 }
 
-/// Largest number of notches a single wheel event may contribute. Windows
-/// drivers sometimes report a whole burst for one detent; clamping keeps that
-/// from turning one click into a multi-step jump.
+/// 单个滚轮事件最多贡献的格数。Windows 驱动有时会为一次“咔哒”上报一整串
+/// 事件；钳制可以避免一次点击变成多级跳变（快速滚动仍然通过多个事件累积）。
 const MAX_WHEEL_LINES_PER_EVENT: f32 = 1.0;
 
-/// Wheel lines that one event contributes, after the burst clamp.
+/// 一个滚轮事件在突发钳制之后实际贡献的格数。
+///
+/// 参数 `lines` 是宿主上报的格数（可能是一个很大的驱动突发）。返回被钳到
+/// `±MAX_WHEEL_LINES_PER_EVENT` 的值；精确滚轮（例如触控板）的小数部分会被
+/// 保留，因为钳制只限制幅度、不取整。
 fn wheel_notches(lines: f32) -> f32 {
     lines.clamp(-MAX_WHEEL_LINES_PER_EVENT, MAX_WHEEL_LINES_PER_EVENT)
 }
 
-/// Eased-out progress of a wheel glide: 0 at the event, 1 after
-/// `ZOOM_GLIDE_SECONDS`. Finishing on a clock is what makes the picture stop
-/// when the wheel stops; an exponential approach would keep creeping for as long
-/// as the frame budget allows.
+/// 滚轮缓动的缓出进度：事件时刻为 0，`ZOOM_GLIDE_SECONDS` 之后为 1。
+///
+/// 用固定时钟结束（而不是指数逼近）才能让“停止滚动后画面立刻停住”；指数逼近
+/// 会在帧预算允许的范围内持续蠕动。
 fn glide_progress(elapsed_seconds: f32) -> f32 {
     let clamped = (elapsed_seconds / ZOOM_GLIDE_SECONDS).clamp(0.0, 1.0);
     1.0 - (1.0 - clamped).powi(3)
 }
 
-/// Eye distance at `progress` of a glide from `start` to `target`.
+/// 缓动从 `start` 到 `target`、进度为 `progress` 时的视点距离。
 ///
-/// Geometric interpolation (`start * (target / start)^progress`): each frame
-/// changes the eye height by the same *ratio*, so one notch feels the same at
-/// 20 Mm and at 20 m. A linear step in metres would crawl at orbit range and
-/// overshoot near the ground.
+/// 采用几何插值（`start * (target / start)^progress`）：每帧按相同**比例**改变
+/// 视点高度，所以一格滚轮在 20 Mm 和 20 m 处的手感一致。若按米线性插值，轨道
+/// 高度处几乎不动、近地面又会过冲。
+///
+/// 边界条件：非有限值或非正的输入直接返回 `target`（宁可跳到目标也不产生 NaN）；
+/// `progress >= 1` 返回 `target`，`<= 0` 返回 `start`，保证端点精确。
 fn glide_value(start: f64, target: f64, progress: f32) -> f64 {
     if !start.is_finite() || !target.is_finite() || start <= 0.0 || target <= 0.0 {
         return target;
@@ -435,22 +673,56 @@ fn glide_value(start: f64, target: f64, progress: f32) -> f64 {
     start * (target / start).powf(progress as f64)
 }
 
-/// One wheel zoom in flight. The anchor is captured when the wheel event arrives
-/// and re-applied every frame, so the geography under the pointer stays put for
-/// the whole glide instead of only at the end.
+/// 一次进行中的滚轮缩放。
+///
+/// 锚点在滚轮事件到达时捕获，之后每帧重新应用，所以指针下的地理内容在整个
+/// 缓动过程中都保持不动，而不是只在结束时对齐。`plane_*` 与 `globe_*` 两组
+/// 字段按当前模式二选一，另一组为 `None`——这既是模式标记，也避免跨模式残留
+/// 的锚点被误用。
 struct ZoomEase {
+    /// 锚定的光标像素位置。
     cursor: [f32; 2],
+    /// 本次缓动的起始时刻；每个新事件都会重置它。
     started: Instant,
+    /// 2D 缓动的起始视点高度。
     plane_start: Option<f64>,
+    /// 3D 缓动的起始相机距离。
     globe_start: Option<f64>,
+    /// 2D 下要保持不动的平面坐标锚点。
     plane_anchor: Option<[f64; 2]>,
+    /// 3D 下要保持不动的地表点（ECEF 米）。
     globe_anchor: Option<[f64; 3]>,
+    /// 2D 缓动的目标视点高度。
     plane_height: Option<f64>,
+    /// 3D 缓动的目标相机距离。
     globe_distance: Option<f64>,
 }
 
+/// [`Viewer`] 的公开 API 按职责分五组，本 `impl` 里按同样顺序排列：
+///
+/// 1. **相机**：`view_state`/`set_view`/`set_center`/`set_altitude`/
+///    `fit_bounds`/`fly_to*`/约束与动画选项；
+/// 2. **文档与图标**：`document*`/`add_icon*`/`upsert_icon_at`/导出；
+/// 3. **事件**：`drain_events`；
+/// 4. **构造与尺寸**：`new`/`with_gpu`/`resize`；
+/// 5. **输入与选择**：模式切换、投影、拾取、拖拽、滚轮、按键；
+/// 6. **每帧更新与渲染**：`update`/`render_to_view`/`render_rgba`；
+/// 7. **HUD 片段与内部编辑辅助**。
+///
+/// 线程与阻塞约束：只有 `new`（创建设备）与 `render_rgba`（回读等待）会阻塞，
+/// 其余方法都是纯状态修改或命令缓冲区录制，可在 UI 线程安全调用。
+///
+/// API 稳定性约定：公开方法一旦被嵌入式宿主使用就不再改名或改语义；
+/// 新增能力优先加新方法。返回 `Option`/`Result` 的方法不再改成 panic——
+/// 宿主据此决定降级还是报错。
 impl Viewer {
-    /// The current camera state.
+    /// 当前相机状态。
+    ///
+    /// 把两台相机各自的结构统一成 [`ViewState`]：平面用中心经纬度 + 视点高度，
+    /// 地球用 yaw/pitch + 地表以上高度。返回值可直接交给 `set_view` 还原（模式
+    /// 也包含在内），因此宿主可以把它当作可序列化的书签。
+    ///
+    /// 不变量：`center[1]` 已被相机钳制在合法范围内，`altitude_m > 0`。
     pub fn view_state(&self) -> ViewState {
         match self.mode {
             SceneMode::Plane => ViewState {
@@ -466,8 +738,18 @@ impl Viewer {
         }
     }
 
-    /// Apply a state without validating or emitting an event.
+    /// 应用一份相机状态，但不做校验也不发事件。
+    ///
+    /// 这是所有相机修改的唯一落地路径：输入、飞行、缓动、`set_view` 最终都走到
+    /// 这里，因此高度/纬度/俯仰的钳制规则只有一份。调用方负责先通过
+    /// [`validate_view`] 或自行检查有限性。
+    ///
+    /// 边界条件：`lat` 同时受 [`CameraConstraints`] 与地球相机的俯仰限制约束，
+    /// 高度再被地球相机的距离范围二次钳制；因此传入超出范围的值不会产生非法
+    /// 相机，只会被夹到合法边界。
     fn apply_view_state(&mut self, view: ViewState) {
+        // 模式不同要先切过去：`set_mode` 会把相机状态在两套相机之间搬运，
+        // 之后下面的写入才有意义。
         if self.mode != view.mode {
             self.set_mode(view.mode);
         }
@@ -476,11 +758,14 @@ impl Viewer {
             self.constraints.max_altitude_m,
         );
         let lat = view.center[1].clamp(self.constraints.min_lat, self.constraints.max_lat);
+        // 平面相机：直接写入，再由它自己的 clamp 处理经度环绕与按宽高比可变的
+        // 最低高度。
         self.plane_camera.center_lon = view.center[0];
         self.plane_camera.center_lat = lat;
         self.plane_camera.height = altitude;
         self.plane_camera.clamp_center();
         self.plane_camera.clamp_height(self.gpu.aspect());
+        // 地球相机：用同一份经纬度驱动 yaw/pitch，高度换算成“地心距离”。
         self.globe_camera.yaw_deg = view.center[0];
         self.globe_camera.pitch_deg = lat.clamp(
             self.constraints.min_pitch_deg,
@@ -492,7 +777,17 @@ impl Viewer {
         );
     }
 
-    /// Set the whole camera state and notify the host.
+    /// 设置完整相机状态并通知宿主。
+    ///
+    /// 参数 `view` 先经 [`validate_view`] 校验（中心有限、纬度合法、高度为正）；
+    /// 不合法时返回 [`ViewError`] 且不改变任何状态。
+    ///
+    /// 副作用：取消进行中的飞行（`flight` 置空），因为“设定相机”与“正在飞向
+    /// 某处”互相矛盾；成功后把实际生效的状态写进 `last_event_view` 并推送一条
+    /// [`ViewerEvent::CameraChanged`]，保证宿主看到的是钳制后的真实状态。
+    ///
+    /// 返回 `Ok(())` 表示已应用；相机的具体数值可能因约束而与请求不同（例如
+    /// 高度被钳到上限），以事件里的值为准。
     pub fn set_view(&mut self, view: ViewState) -> Result<(), ViewError> {
         validate_view(&view)?;
         self.flight = None;
@@ -503,6 +798,11 @@ impl Viewer {
         Ok(())
     }
 
+    /// 只改相机中心（经纬度，单位度），保留当前模式与视点高度。
+    ///
+    /// 参数非法（非有限值或纬度越界）时返回 [`ViewError::InvalidCenter`]；
+    /// 合法值仍会经过 [`CameraConstraints`] 的钳制，因此事件里的中心可能与
+    /// 传入值不同。
     pub fn set_center(&mut self, lon: f64, lat: f64) -> Result<(), ViewError> {
         if !lon.is_finite() || !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
             return Err(ViewError::InvalidCenter);
@@ -512,6 +812,10 @@ impl Viewer {
         self.set_view(view)
     }
 
+    /// 只改视点高度（米），保留模式与中心。
+    ///
+    /// 高度必须为有限正数，否则返回 [`ViewError::InvalidAltitude`]；合法值仍会
+    /// 被钳制到 [`CameraConstraints`] 的范围内。
     pub fn set_altitude(&mut self, altitude_m: f64) -> Result<(), ViewError> {
         if !altitude_m.is_finite() || altitude_m <= 0.0 {
             return Err(ViewError::InvalidAltitude);
@@ -521,7 +825,20 @@ impl Viewer {
         self.set_view(view)
     }
 
-    /// Frame a geographic rectangle, leaving a pixel margin.
+    /// 取景一个地理矩形，并留出像素边距。
+    ///
+    /// 参数：
+    /// * `bounds`：经纬度矩形；必须非空且未反转，否则返回
+    ///   [`ViewError::InvalidBounds`]；
+    /// * `padding_px`：四周额外留白（像素，负值按 0 处理），换算成相对高度的
+    ///   放大系数。
+    ///
+    /// 实现分模式：
+    /// * 2D 用半宽/半高与 `tan(fov/2)` 求“刚好装下矩形”的高度，再按宽高比取
+    ///   两者较大值，保证两个方向都不裁切；
+    /// * 3D 把矩形四角与中心的方向夹角取最大值作为包围圆半径，求让该圆落在
+    ///   较窄半视场角内所需的高度；夹角超过半视场时退回最大距离（矩形跨过
+    ///   地平线时无法完整取景）。
     pub fn fit_bounds(&mut self, bounds: GeoRect, padding_px: f32) -> Result<(), ViewError> {
         let values = [
             bounds.lon_min,
@@ -573,7 +890,7 @@ impl Viewer {
                 }
                 let half_fov = self.globe_camera.fov_y_deg.to_radians() * 0.5;
                 let half_fov = half_fov.min((half_fov.tan() * aspect).atan());
-                // Keep the bounding circle inside the narrower half-FOV.
+                // 让包围圆落在较窄的那个半视场角内。
                 let altitude = if half_fov > theta + 1e-4 {
                     EARTH_RADIUS * (1.0 / (half_fov - theta).sin() - 1.0)
                 } else {
@@ -589,7 +906,12 @@ impl Viewer {
         self.set_view(view)
     }
 
-    /// Animate to `target` over `duration`. A zero duration applies immediately.
+    /// 在 `duration` 内动画到 `target`；时长为零则立即应用。
+    ///
+    /// 参数非法（[`validate_view`] 失败）时静默忽略：飞行是“锦上添花”的动作，
+    /// 非法目标不应打断宿主，也不应改变当前相机。零时长走 `set_view`，因此会
+    /// 发出一条相机事件；非零时长则只登记飞行，真正的推进发生在下一帧的
+    /// `update` 里（`advance_flight`），结束时才发事件。
     pub fn fly_to(&mut self, target: ViewState, duration: Duration) {
         if duration.is_zero() {
             let _ = self.set_view(target);
@@ -601,12 +923,20 @@ impl Viewer {
         self.fly_to_with(target, duration, Easing::EaseInOut);
     }
 
-    /// The current camera bounds.
+    /// 当前相机边界。
+    ///
+    /// 返回的是副本；修改它不会生效，必须走 [`Viewer::set_camera_constraints`]。
     pub fn camera_constraints(&self) -> CameraConstraints {
         self.constraints
     }
 
-    /// Replace the camera bounds and re-apply them to the current view.
+    /// 替换相机边界，并立刻把当前视图重新钳制一遍。
+    ///
+    /// 校验：高度上下限必须有限且 `min <= max`（最小值还需为正）、俯仰与纬度
+    /// 的下限不能大于上限，否则返回 [`ViewError::InvalidBounds`] 且不改变状态。
+    ///
+    /// 为什么立即重新应用：新的上限可能低于当前视点高度；如果不重算，相机会
+    /// 停留在非法状态直到下一次输入，渲染与拾取都会用错值。
     pub fn set_camera_constraints(
         &mut self,
         constraints: CameraConstraints,
@@ -626,10 +956,15 @@ impl Viewer {
         Ok(())
     }
 
+    /// 当前的松手后动画选项。
     pub fn camera_animation_options(&self) -> CameraAnimationOptions {
         self.animation
     }
 
+    /// 替换松手后动画选项；关闭惯性时会立刻丢弃进行中的惯性滑动。
+    ///
+    /// 只丢弃、不“补完”：关闭惯性意味着用户不希望松手后画面继续动，因此正在
+    /// 滑动的相机应立即停住，而不是继续衰减到结束。
     pub fn set_camera_animation_options(&mut self, options: CameraAnimationOptions) {
         self.animation = options;
         if !self.animation.inertia {
@@ -637,7 +972,13 @@ impl Viewer {
         }
     }
 
-    /// Fly with an explicit easing curve.
+    /// 用显式缓动曲线飞行。
+    ///
+    /// 与 [`Viewer::fly_to`] 相同，但允许指定 [`Easing`]。时长零等价于
+    /// `set_view`；非法目标静默忽略（不覆盖进行中的飞行之外的任何状态）。
+    ///
+    /// 起飞时记录当前状态作为起点，因此连续调用会从“当前所在位置”重新起飞，
+    /// 而不是叠加。
     pub fn fly_to_with(&mut self, target: ViewState, duration: Duration, easing: Easing) {
         if duration.is_zero() {
             let _ = self.set_view(target);
@@ -656,15 +997,32 @@ impl Viewer {
         });
     }
 
+    /// 是否有飞行正在进行。
+    ///
+    /// 仅供宿主做 UI 反馈；飞行结束的那一帧会自行清除。
     pub fn is_flying(&self) -> bool {
         self.flight.is_some()
     }
 
+    /// 取消进行中的飞行，相机停在当前插值位置。
+    ///
+    /// 不会回退到起点，也不会跳到目标：这是用户输入打断飞行时的期望行为。
     pub fn cancel_flight(&mut self) {
         self.flight = None;
     }
 
+    /// 推进惯性滑动一帧。
+    ///
+    /// 参数 `now` 是当前时刻（由 `update` 传入，保证同一帧内多个子系统看到的
+    /// 时间一致）。
+    ///
+    /// 行为：进度超过总时长就丢弃惯性（直接返回，不再写回）；否则按二次衰减
+    /// 计算本帧位移并应用到当前模式的相机上。`dt` 被钳到 50 ms——窗口被拖动或
+    /// 系统挂起后，一帧可能间隔很久，不钳制会让画面瞬移。
+    ///
+    /// 中键惯性只改高度；右键没有绑定，所以什么也不做但仍会继续衰减。
     fn advance_inertia(&mut self, now: Instant) {
+        // `take` 取出状态：若本帧不需要再继续，直接不写回就等于停止惯性。
         let Some(mut inertia) = self.inertia.take() else {
             return;
         };
@@ -675,6 +1033,7 @@ impl Viewer {
         let dt = now.duration_since(inertia.last).as_secs_f64().min(0.05);
         inertia.last = now;
         let progress = elapsed.as_secs_f64() / inertia.duration.as_secs_f64();
+        // 二次衰减：开始接近匀速，末尾快速归零，观感比线性更自然。
         let decay = (1.0 - progress).powi(2);
         let dx = inertia.velocity_px[0] * decay * dt;
         let dy = inertia.velocity_px[1] * decay * dt;
@@ -682,6 +1041,8 @@ impl Viewer {
             PointerButton::Left => match self.mode {
                 SceneMode::Plane => {
                     self.plane_camera.pan_pixels(dx, dy, self.gpu.height as f64);
+                    // 平移可能把中心推出经度范围，必须每帧钳制，否则惯性会
+                    // 把地图滚到非法坐标。
                     self.plane_camera.clamp_center();
                 }
                 SceneMode::Globe => {
@@ -701,7 +1062,17 @@ impl Viewer {
         self.inertia = Some(inertia);
     }
 
-    /// Advance an in-flight camera animation. Called from `update`.
+    /// 推进进行中的相机飞行。由 `update` 调用。
+    ///
+    /// 时间进度 `t` 由已过时间除以总时长得到并钳到 `0..=1`；`t >= 1` 时直接应用
+    /// 目标状态、发一条相机事件并清除飞行。未结束时按缓动曲线插值：
+    ///
+    /// * 经度差值先归一化到 `-180..180`，取最短弧——否则从 170° 飞到 -170° 会
+    ///   绕地球一整圈；
+    /// * 纬度与高度线性插值（它们没有环绕问题）。
+    ///
+    /// 每帧都会发一次相机事件吗？不会：这里只写 `last_event_view`，真正的
+    /// 去重与推送由 `update` 末尾统一完成。
     fn advance_flight(&mut self) {
         let Some(flight) = self.flight.take() else {
             return;
@@ -732,18 +1103,30 @@ impl Viewer {
         self.flight = Some(flight);
     }
 
-    /// The authored plot document, for business-id upserts and direct layer
-    /// edits. Mutations mark the document dirty through its own methods.
+    /// 已创作的标绘文档（只读），用于按业务 id upsert 与直接编辑图层。
+    ///
+    /// 文档的修改方法自己负责把文档标记为脏；拿到只读引用无法改状态。
     pub fn document(&self) -> &crate::scene::plot::PlotDocument {
         self.plot.document()
     }
 
+    /// 可变的标绘文档，供宿主直接增删元素。
+    ///
+    /// 注意：直接修改不会自动开启撤销事务，也不会推进渲染批次；几何重建发生在
+    /// 下一次 `update`（`plot.update`）里。需要可撤销的编辑请用文档自己的
+    /// `begin_element_edit`/`commit_element_edit` 事务接口。
     pub fn document_mut(&mut self) -> &mut crate::scene::plot::PlotDocument {
         self.plot.document_mut()
     }
 
-    /// Replace the MVT style/filter set. Returns false when no MVT layer is
-    /// configured. The next `update` rebuilds the overlay.
+    /// 替换 MVT 样式/过滤集合。没有配置 MVT 图层时返回 false；下一次 `update`
+    /// 会重建叠加层。
+    ///
+    /// 返回 `true` 表示样式已接收，但重建是延迟的：宿主应在下一帧之后再去读
+    /// `mvt` 的统计/版本，而不是立刻假设画面已更新。
+    ///
+    /// 这里只调用图层的 `set_style`：它内部把版本号加一并标记“需要重建”，
+    /// 真正的合并发生在下一次 `update` 的 `mvt.update(...)` 里。
     pub fn set_mvt_style(&mut self, style: crate::scene::mvt_layer::MvtStyle) -> bool {
         match self.mvt.as_mut() {
             Some(layer) => {
@@ -754,11 +1137,25 @@ impl Viewer {
         }
     }
 
+    /// 当前 MVT 样式/过滤集合；没有 MVT 图层时为 `None`。
+    ///
+    /// 返回借用，宿主只能读取；修改必须走 [`Viewer::set_mvt_style`]，因为样式
+    /// 变更需要让图层知道“需要重建”。
+    ///
+    /// 该借用会一直持有 `self` 的不可变引用，因此宿主不要在同一个表达式里再
+    /// 调用需要 `&mut self` 的方法。
     pub fn mvt_style(&self) -> Option<&crate::scene::mvt_layer::MvtStyle> {
         self.mvt.as_ref().map(|layer| layer.style())
     }
 
-    /// Register a PNG/JPEG/WebP/SVG icon at runtime.
+    /// 运行期注册一个 PNG/JPEG/WebP/SVG 图标资源。
+    ///
+    /// 返回资源索引（`0..`），后续 `add_icon_at`/`upsert_icon_at` 用它绑定元素。
+    /// 同名重复注册会覆盖索引但不回收旧图集页；加载失败时返回错误字符串，且
+    /// 不改动已有资源。
+    ///
+    /// 副作用：把文档标记为脏，让下一帧重建标签/图标实例（新资源可能被现有
+    /// 图标元素引用）。
     pub fn add_icon_file(&mut self, name: &str, path: &Path) -> Result<u16, String> {
         let index = self
             .icon_library
@@ -767,7 +1164,10 @@ impl Viewer {
         Ok(index)
     }
 
-    /// Register an in-memory icon at runtime. SVG is detected by a leading `<`.
+    /// 运行期注册一个内存中的图标资源；以 `<` 开头的内容按 SVG 解析。
+    ///
+    /// 参数 `bytes` 是文件内容本身（例如内嵌资源）。返回资源索引；解析失败时
+    /// 返回错误字符串且不登记资源。
     pub fn add_icon_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<u16, String> {
         let index = self
             .icon_library
@@ -776,15 +1176,21 @@ impl Viewer {
         Ok(index)
     }
 
+    /// 按名字查图标资源索引；未注册时为 `None`。
     pub fn icon_index(&self, name: &str) -> Option<u16> {
         self.icon_library.index_of(name)
     }
 
+    /// 按索引查图标资源名；索引越界时为 `None`。
     pub fn icon_name(&self, index: u16) -> Option<&str> {
         self.icon_library.name(index)
     }
 
-    /// Add an icon element bound to a registered resource name.
+    /// 新增一个绑定到已注册资源名的图标元素。
+    ///
+    /// 参数：`layer` 目标图层、`lon`/`lat` 地理位置（度）、`size_px` 屏幕尺寸、
+    /// `name` 资源名。资源名未注册时返回 `None` 且不创建元素——这样调用方能
+    /// 区分“位置非法”和“图标不存在”。
     pub fn add_icon_at(
         &mut self,
         layer: crate::scene::plot::LayerId,
@@ -798,6 +1204,8 @@ impl Viewer {
             .plot
             .document_mut()
             .add_icon(layer, lon, lat, size_px, 0);
+        // 图标元素创建后再绑定资源：文档层的 `add_icon` 只负责几何与业务字段，
+        // 图集索引属于渲染侧，晚绑定可以避免它依赖图标库。
         if let Some(crate::scene::plot::PlotElement::Icon(icon)) =
             self.plot.document_mut().element_mut(id)
         {
@@ -807,7 +1215,12 @@ impl Viewer {
         Some(id)
     }
 
-    /// Upsert an icon element by business id and bind it to a resource name.
+    /// 按业务 id upsert 一个图标元素，并绑定到资源名。
+    ///
+    /// 与 [`Viewer::add_icon_at`] 的差别：同一个 `business` id 重复调用会更新
+    /// 已有元素（位置/尺寸/资源）而不是新增，适合外部数据源的增量刷新。
+    ///
+    /// 资源名未注册时返回 `None`；元素创建/更新成功后返回其 id。
     pub fn upsert_icon_at(
         &mut self,
         business: impl Into<crate::scene::plot::BusinessId>,
@@ -831,24 +1244,45 @@ impl Viewer {
         Some(id)
     }
 
-    /// Render the current frame and write it to `path` as PNG.
+    /// 渲染当前帧并作为 PNG 写入 `path`。
+    ///
+    /// 内部走 [`Viewer::render_rgba`]（会先推进一帧 `update`），因此这是一次
+    /// 阻塞的 GPU 回读，不能在 UI 执行器线程上调用。返回值为 `()` 或带路径的
+    /// 错误字符串；父目录不会被自动创建，调用方需自己保证目录存在。
+    ///
+    /// 与独立窗口的 `--screenshot` 不同，这里不做“等瓦片就绪”的门控：调用方
+    /// 已经在合适的时机调用，重复门控只会让宿主难以控制。
     pub fn capture_png(&mut self, path: &Path) -> Result<(), String> {
         let frame = self.render_rgba()?;
         let bytes = frame.to_png()?;
         std::fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
     }
 
-    /// Export the authored plot document as GeoJSON.
+    /// 把已创作的标绘文档导出为 GeoJSON 文本并写入 `path`。
+    ///
+    /// 导出的是文档模型（含业务 id、图层与样式），而不是渲染后的几何；因此导入
+    /// 回来能还原编辑语义。序列化失败或写文件失败都返回带路径的错误字符串。
+    ///
+    /// 与 `capture_png` 的区别：导出不触碰 GPU、不推进帧，因此可以在任意线程
+    /// 调用（只要拿得到 `&self`）。
     pub fn export_geojson(&self, path: &Path) -> Result<(), String> {
         let text = crate::export::document_geojson(self.plot.document())?;
         std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
     }
 
-    /// Drain the events queued since the last call.
+    /// 排空自上次调用以来排队的事件，并按入队顺序返回。
+    ///
+    /// 宿主应每帧调用一次；队列有上限（见 [`Viewer::push_event`]），长期不排空
+    /// 会丢弃最旧的事件而不是无限增长。
     pub fn drain_events(&mut self) -> Vec<ViewerEvent> {
         self.events.drain(..).collect()
     }
 
+    /// 把事件压入队列；超过上限时丢弃队首。
+    ///
+    /// 上限 256 是防泄漏阈值：宿主若长时间不排空（例如暂停渲染），队列也不会
+    /// 无限增长。代价是极端情况下会丢失较早的事件，因此事件流不保证“完整历史”，
+    /// 只保证“最新状态可见”。
     fn push_event(&mut self, event: ViewerEvent) {
         const MAX_EVENTS: usize = 256;
         if self.events.len() >= MAX_EVENTS {
@@ -856,12 +1290,16 @@ impl Viewer {
         }
         self.events.push_back(event);
     }
-    /// Build a headless viewer: no window, no swapchain surface. This is the
-    /// constructor an embedding host uses, and the only one allowed to run on a
-    /// worker thread.
+
+    /// 构建无头查看器：没有窗口、没有交换链 surface。
     ///
-    /// Blocking: this creates a wgpu adapter/device and cannot run on a UI
-    /// executor thread.
+    /// 这是嵌入式宿主使用的构造函数，也是唯一允许在工作线程上运行的构造函数。
+    ///
+    /// 阻塞：它会创建 wgpu 适配器/设备，因此不能跑在 UI 执行器线程上。失败时
+    /// 返回错误字符串（没有可用适配器、后端不支持等），而不是 panic——嵌入式
+    /// 窗口会把错误显示出来而不是崩溃。
+    ///
+    /// 参数 `options` 见 [`ViewerOptions`]；`width`/`height` 为 0 时按 1 处理。
     pub fn new(options: ViewerOptions) -> Result<Self, String> {
         let gpu = match options.backends {
             Some(backends) => {
@@ -873,31 +1311,42 @@ impl Viewer {
         Self::with_gpu(gpu, options)
     }
 
-    /// Build a viewer around an existing GPU context. The standalone `winit`
-    /// host creates a surface-backed context first and hands it over, so the
-    /// scene setup is shared with [`Viewer::new`] instead of duplicated.
+    /// 在既有 GPU 上下文之上构建查看器。
+    ///
+    /// 独立 `winit` 宿主先创建带 surface 的上下文再交给这里，于是场景搭建与
+    /// [`Viewer::new`] 共用同一条路径而不是各写一份。
+    ///
+    /// 参数：
+    /// * `gpu`：已初始化的上下文（尺寸/格式/后端由它决定）；
+    /// * `options`：影像、导入数据、MVT、图标、初始相机等。
+    ///
+    /// 返回 `Err` 表示瓦片/标绘/渲染器初始化失败（例如着色器或缓冲创建失败）。
+    ///
+    /// 构建顺序是有依赖的：提供方配置 → 瓦片系统 → 地球（提供椭球）→ 标绘
+    /// （需要椭球与文档）→ MVT → 渲染器（需要瓦片/图标）→ 离屏目标 → 文本与
+    /// 图标库（需要标绘文档）。任何一步反过来都会拿不到所需输入。
     pub fn with_gpu(gpu: GpuContext, options: ViewerOptions) -> Result<Self, String> {
         let width = gpu.width.max(1);
         let height = gpu.height.max(1);
 
         let mut provider_config = ProviderConfig::from_env();
-        // CLI imagery options apply on top of the environment, then an explicit
-        // `--online/--offline/--procedural` chooses the network policy.
+        // 命令行影像选项叠加在环境变量之上，然后由显式的
+        // `--online/--offline/--procedural` 决定网络策略。
         options.imagery.apply(&mut provider_config);
         provider_config = provider_config.with_proxy(options.proxy.clone());
         if let Some(source) = options.tile_source {
             provider_config = provider_config.with_source(source);
         }
-        // Validate the merged env + CLI imagery only now: a CLI flag may have
-        // supplied the URL/layers the environment omitted.
+        // 合并完环境变量与命令行之后才校验影像配置：命令行可能补上了环境变量
+        // 缺少的 URL/图层，过早校验会误报。
         provider_config.resolve_imagery();
 
         let tiles = TileSystem::new(&gpu, provider_config);
         let icons = IconDemo::new(&gpu);
         let globe = GlobeScene::new(&gpu);
 
-        // MVT: the URL template and/or the local tile root. Both are optional
-        // and an unset pair leaves the layer off entirely.
+        // MVT：URL 模板和/或本地瓦片根目录，两者都是可选的；都没有配置时
+        // 整个叠加层关闭（`filter` 会把未配置的源丢掉）。
         let mvt_source = Some(MvtSource::new(
             options.mvt_url.clone().unwrap_or_default(),
             options.mvt_dir.clone().unwrap_or_default(),
@@ -906,10 +1355,9 @@ impl Viewer {
 
         let base_shapes = load_plot_shapes(&options);
         let has_imports = !options.geojson.is_empty() || !options.shapefiles.is_empty();
-        // A live MVT overlay needs a document the viewer can replace per tile
-        // change, so it takes the explicit-document path even with no imports.
-        // With the layer model enabled the legacy shape lists become elements on
-        // an "imported" layer, so one authoring model owns every shape.
+        // 活跃的 MVT 叠加层需要一份“每个瓦片集变化都能整体替换”的文档，所以
+        // 即使没有导入数据也走显式文档路径。启用图层模型时，旧式的图形列表会
+        // 变成 “imported” 图层上的元素，于是所有图形归同一套创作模型管理。
         let layers_on = plot_layers_enabled();
         let mut document = PlotDocument::new(if layers_on {
             DemoShapes::empty()
@@ -924,7 +1372,7 @@ impl Viewer {
         let mut plot = if has_imports || !options.demo || mvt_source.is_some() || has_layers {
             PlotScene::with_document(&gpu, document, options.mode, globe.ellipsoid())
         } else {
-            // Default run: the built-in demo document, unchanged.
+            // 默认运行：沿用内置演示文档，行为与历史版本完全一致。
             PlotScene::new(&gpu, options.mode, globe.ellipsoid())
         };
         let mvt = mvt_source.map(|source| {
@@ -945,8 +1393,8 @@ impl Viewer {
         let target = OffscreenTarget::new(&gpu.device, width, height, gpu.format);
         let mut text = TextEngine::new(font_path().as_deref(), LABEL_FONT_PX);
 
-        // Icon resources are packed after the font so glyph and icon shelves do
-        // not interleave; the library then binds itself to the document icons.
+        // 图标资源排在字体之后打包，避免字形与图标的图集“货架”交错；随后把
+        // 图标库绑定到文档里已有的图标元素（按资源名匹配）。
         let mut icon_library = crate::scene::plot::icon_image::IconLibrary::new();
         for (name, path) in &options.icons {
             match icon_library.add_file(name.clone(), std::path::Path::new(path), &mut text) {
@@ -975,6 +1423,8 @@ impl Viewer {
             renderer,
             target,
             text,
+            // 交互状态全部从“干净”开始：没有光标、没有拖拽、没有选择，
+            // 保证第一帧与后续帧使用同一套不变量。
             label_boxes: Vec::new(),
             label_drag: None,
             vertex_drag: None,
@@ -1003,6 +1453,9 @@ impl Viewer {
             pointer_velocity: [0.0; 2],
             last_pointer_at: None,
             events: VecDeque::new(),
+            // 初始状态取一个“远离真实相机”的哨兵值：这样构建过程中发生的
+            // 任何相机改动都会在第一次 `update` 里产生一条 CameraChanged，
+            // 而不是被去重逻辑吞掉。真实值在函数末尾用 `view_state()` 覆盖。
             last_event_view: ViewState {
                 mode: options.mode,
                 center: [120.0, 30.0],
@@ -1015,10 +1468,9 @@ impl Viewer {
         };
 
         if let Some([lon, lat]) = options.center {
-            // Scripted initial centre, so acceptance runs can frame the
-            // antimeridian seam or a pole without mouse input. Only the
-            // direction is carried across modes: the globe camera keeps its own
-            // distance, so `--center` never changes the eye height.
+            // 脚本化初始中心：让验收运行无需鼠标就能对准跨日期变更线的接缝或
+            // 极区。跨模式只搬运“方向”：地球相机保留自己的距离，因此
+            // `--center` 永远不会改变视点高度。
             viewer.plane_camera.center_lon = lon;
             viewer.plane_camera.center_lat = lat;
             viewer.plane_camera.clamp_center();
@@ -1032,29 +1484,30 @@ impl Viewer {
         }
 
         if options.zoom != 0 {
-            // Scripted wheel zoom for acceptance runs, applied before the first
-            // frame so the screenshot and the picks share one camera state.
+            // 验收用的脚本化滚轮缩放：在第一帧之前应用，让截图与拾取共享同一份
+            // 相机状态（否则首帧可能先渲染“未缩放”的画面）。
             let steps = options.zoom as f32;
             let screen = [viewer.gpu.width as f64, viewer.gpu.height as f64];
             let cursor = options
                 .zoom_at
                 .unwrap_or([screen[0] * 0.5, screen[1] * 0.5]);
+            // 缩小时仍要遵守 360° 经度限制，因此先记下光标下的世界坐标，缩放
+            // 之后再读一次做对比日志。
             let before = match viewer.mode {
                 SceneMode::Plane => Some(viewer.plane_camera.world_point_at(cursor, screen)),
                 SceneMode::Globe => None,
             };
             match viewer.mode {
                 SceneMode::Plane => {
-                    // A zoomed-out scripted run still obeys the 360° longitude
-                    // limit, so the screenshot shows what a user would see.
+                    // 缩小的脚本运行同样遵守 360° 经度限制，因此截图展示的是
+                    // 用户真会看到的画面。
                     viewer
                         .plane_camera
                         .zoom_wheel_at(steps, cursor, screen, viewer.gpu.aspect());
                 }
                 SceneMode::Globe => {
-                    // Pick the surface point under the pointer before the zoom,
-                    // zoom anchored there, then report where that same point
-                    // lands afterwards: the two pixels must agree.
+                    // 先拾取光标下的地表点，以它为锚点缩放，再报告同一个点在
+                    // 缩放后落到的像素：两个像素必须一致，日志即断言。
                     let ellipsoid = viewer.globe.ellipsoid();
                     let aspect = viewer.gpu.aspect();
                     let anchor = viewer
@@ -1093,9 +1546,8 @@ impl Viewer {
             }
             if let Some(before) = before {
                 let after = viewer.plane_camera.world_point_at(cursor, screen);
-                // The anchor is an absolute plane coordinate, so it is equal
-                // modulo one circumference when the seam sits between the two
-                // readings; compare it that way or the log looks wrong.
+                // 锚点是绝对平面坐标，当接缝落在两次读数之间时，两者只相差
+                // 一个周长；必须按模周长比较，否则日志看起来像“锚点跑了”。
                 let wrap = |x: f64| {
                     let wrapped = x.rem_euclid(EARTH_CIRCUMFERENCE);
                     if wrapped > EARTH_CIRCUMFERENCE * 0.5 {
@@ -1147,8 +1599,12 @@ impl Viewer {
         Ok(viewer)
     }
 
-    /// Resize the GPU context (surface-sized when there is a surface) and
-    /// reallocate the offscreen target.
+    /// 调整 GPU 上下文尺寸（有 surface 时同步 surface），并重新分配离屏目标。
+    ///
+    /// 尺寸会被抬到至少 1：wgpu 不接受 0 尺寸纹理，而窗口最小化确实会传 0。
+    /// 四个尺寸都相等时直接返回——重复重配 surface 会丢帧且没有意义。
+    ///
+    /// 调用后深度缓冲也随目标一起重建，因此不需要单独处理深度尺寸。
     pub fn resize(&mut self, width: u32, height: u32) {
         let width = width.max(1);
         let height = height.max(1);
@@ -1163,21 +1619,29 @@ impl Viewer {
         self.target = OffscreenTarget::new(&self.gpu.device, width, height, self.gpu.format);
     }
 
-    /// Switch to `mode`. A no-op when it is already active; the camera state is
-    /// carried across so Tab feels like a viewpoint change, not a reset.
+    /// 切换到 `mode`。已在该模式时为空操作；相机状态会被搬运过去，让 Tab 像
+    /// “换个视角”而不是“重置”。
+    ///
+    /// 副作用（顺序有意义）：
+    ///
+    /// 1. 提交进行中的图形拖拽——它属于旧模式的交互，必须成为一个完整的撤销
+    ///    步骤，而不是被丢弃；
+    /// 2. 丢弃滚轮缓动——缓动锚点属于旧相机；
+    /// 3. 在两台相机之间搬运中心/高度；
+    /// 4. 清空 3D 抓地锚点（地表点在平面模式下没有意义）。
     pub fn set_mode(&mut self, mode: SceneMode) {
         if self.mode == mode {
             return;
         }
-        // A mode switch cancels the zoom/pan feel of an in-flight shape drag;
-        // commit whatever moved so it still becomes exactly one undo step.
+        // 模式切换会中断图形拖拽的缩放/平移手感；把已经发生的位移提交掉，
+        // 这样它仍然恰好是一个撤销步骤。
         if let Some(id) = self.plot.end_drag() {
             log::info!(
                 "plot: drag of shape {} committed by the mode switch",
                 id.raw()
             );
         }
-        // An eased zoom belongs to the old camera, which is about to be replaced.
+        // 缓动缩放属于即将被替换的旧相机。
         self.zoom_ease = None;
         match mode {
             SceneMode::Globe => {
@@ -1202,16 +1666,23 @@ impl Viewer {
         );
     }
 
+    /// 在 2D/3D 之间切换（按 [`SceneMode::next`] 的顺序）。
     pub fn toggle_mode(&mut self) {
         self.set_mode(self.mode.next());
     }
 
+    /// 当前场景模式。
     pub fn mode(&self) -> SceneMode {
         self.mode
     }
 
-    /// The world → pixel mapping for the active mode, using exactly the camera
-    /// state the next frame will render with.
+    /// 当前模式下的世界→像素映射，使用的正是下一帧将要渲染的那份相机状态。
+    ///
+    /// 返回 `Option` 是为了向前兼容“没有屏幕”的场景；当前实现总是 `Some`，
+    /// 因此调用方可以 `expect`，但脚本路径仍按 `Option` 处理以免未来退化。
+    ///
+    /// 2D 使用标绘锚点平面 + 平面相机，3D 使用地球相机 + 椭球；两者都考虑了
+    /// 视口宽高比，所以拾取与绘制使用同一套投影。
     pub fn projection(&self) -> Option<ScreenProjection> {
         let ellipsoid = self.globe.ellipsoid();
         let screen = [self.gpu.width as f32, self.gpu.height as f32];
@@ -1228,6 +1699,11 @@ impl Viewer {
         })
     }
 
+    /// 选中集在屏幕上的包围盒，用于摆放缩放/旋转控制柄。
+    ///
+    /// 遍历所有选中元素的顶点并投影，取像素最小/最大值；没有任何顶点能投影到
+    /// 屏幕（全在背面、视锥外）时返回 `None`，此时不显示控制柄也不响应控制柄
+    /// 拖拽——避免用空包围盒去算出一个除零的缩放比例。
     fn selected_transform_frame(&self) -> Option<TransformFrame> {
         let projection = self.projection()?;
         let mut min = [f32::INFINITY; 2];
@@ -1258,6 +1734,13 @@ impl Viewer {
         })
     }
 
+    /// 缩放/旋转控制柄的屏幕图形（复用文本实例管线画纯色方块）。
+    ///
+    /// 组成：包围盒四条边（1 px 细条）、一条指向旋转柄的连杆、四角各一枚 9 px
+    /// 深色底 + 5 px 浅色芯的缩放柄、顶部一枚旋转柄。颜色用半透明，避免盖住
+    /// 图形本身。
+    ///
+    /// 没有包围盒时返回空列表（见 `selected_transform_frame`）。
     fn transform_handle_instances(&self) -> Vec<TextInstance> {
         let Some(frame) = self.selected_transform_frame() else {
             return Vec::new();
@@ -1322,6 +1805,10 @@ impl Viewer {
         instances
     }
 
+    /// 判断点是否落在某个控制柄上，返回控制柄类型。
+    ///
+    /// 命中半径固定 10 px（比图形本身大，便于点击）。旋转柄优先于四角缩放柄：
+    /// 它们在包围盒顶部可能重叠，而旋转是更“危险”的操作，靠前判断能避免误缩放。
     fn transform_handle_at(&self, point: [f32; 2]) -> Option<TransformKind> {
         let frame = self.selected_transform_frame()?;
         let rotation = [frame.center[0], frame.min[1] - 24.0];
@@ -1344,6 +1831,18 @@ impl Viewer {
         None
     }
 
+    /// 开始一次缩放/旋转拖拽：快照所有选中顶点并开启文档编辑事务。
+    ///
+    /// 参数 `point` 是按下位置（像素），`kind` 决定后续按距离还是角度计算。
+    ///
+    /// 返回 `false` 表示无法开始：没有包围盒，或选中集里没有任何顶点。这样
+    /// 调用方会退回普通相机拖拽，而不是进入一个空的事务。
+    ///
+    /// 不变量：`transaction` 为真时，`mouse_up_button` 必定会提交或取消它；
+    /// 中途切换模式则由 `set_mode` 提交（`plot.end_drag`）。
+    ///
+    /// 质心用所有顶点的算术平均，而不是包围盒中心：对 L 形或环状多边形，顶点
+    /// 质心更接近用户直觉中的“图形中心”，缩放/旋转时视觉漂移更小。
     fn begin_transform_drag(&mut self, point: [f32; 2], kind: TransformKind) -> bool {
         let Some(frame) = self.selected_transform_frame() else {
             return false;
@@ -1383,6 +1882,17 @@ impl Viewer {
         true
     }
 
+    /// 按当前指针位置重算并应用缩放/旋转变换。
+    ///
+    /// 计算基准始终是按下时的顶点快照（`drag.originals`），因此来回拖动不会
+    /// 累积误差。缩放比例 = 当前距离 / 起始距离，钳到 `0.05..=50`，避免把图形
+    /// 缩成一个点或放大到坐标溢出。旋转角 = 当前极角 − 起始极角。
+    ///
+    /// 经度按最短弧处理（先减去 360 的整数倍），纬度钳到 `±90`；因此跨越接缝
+    /// 的图形不会突然横穿整个世界。
+    ///
+    /// 无论本次是否产生可见位移，都会把 `moved` 置真——`apply_transform_drag`
+    /// 只在指针移动事件里被调用，能走到这里就说明用户确实拖了。
     fn apply_transform_drag(&mut self, point: [f32; 2]) {
         let Some(mut drag) = self.transform_drag.take() else {
             return;
@@ -1429,7 +1939,10 @@ impl Viewer {
         self.transform_drag = Some(drag);
     }
 
-    /// One square per visible vertex of every selected line/area.
+    /// 选中元素每个可见顶点的小方块控制柄（文本实例）。
+    ///
+    /// 只有选中集的顶点才会显示，避免图形一多就满屏方块。落不到屏幕上的顶点
+    /// （背面/视锥外）直接跳过，因此地球转到背面时控制柄会自然消失。
     fn vertex_control_instances(&self) -> Vec<TextInstance> {
         let Some(projection) = self.projection() else {
             return Vec::new();
@@ -1461,6 +1974,10 @@ impl Viewer {
         instances
     }
 
+    /// 查找点附近的顶点控制柄，返回 `(元素, 顶点下标)`。
+    ///
+    /// 命中半径 9 px；多个候选时取最近的，因此重叠的顶点也能准确选中。只考虑
+    /// 当前选中集的顶点——未选中的图形没有可见控制柄，不应被命中。
     fn vertex_at(&self, point: [f32; 2]) -> Option<(ElementId, usize)> {
         let projection = self.projection()?;
         let mut best: Option<(f32, ElementId, usize)> = None;
@@ -1482,8 +1999,21 @@ impl Viewer {
         best.map(|(_, id, index)| (id, index))
     }
 
-    /// Lay out this frame's labels, upload the atlas when it changed, and keep
-    /// the label rectangles for hit-testing.
+    /// 排版本帧的标签，图集变化时上传，并保留标签矩形供命中测试。
+    ///
+    /// 三件事按顺序完成：
+    /// 1. 文字标签与图标标签分别排版（图标走单独的 `layout_icons`，因为它按
+    ///    图集资源绘制而不是字形）；
+    /// 2. 只有 `atlas_dirty` 时才上传图集——每帧上传会浪费带宽并增加同步点；
+    /// 3. 把选框、顶点控制柄、缩放/旋转控制柄追加进同一批文本实例，然后一次性
+    ///    上传，保证它们与标签的绘制顺序/深度一致。
+    ///
+    /// 参数：`camera` 是当前模式的标绘相机，`copies` 是 2D 世界拷贝偏移，
+    /// `screen` 是视口像素尺寸。`label_boxes` 在函数返回时与本次排版一致，
+    /// 因此下一次 `mouse_down` 能按屏幕位置抓到标签。
+    ///
+    /// 排版每帧都做，但文本形状按字符串缓存、图集只在脏时上传，所以稳定画面下
+    /// 的每帧成本主要是遍历可见元素。
     fn refresh_labels(&mut self, camera: &PlotCamera, copies: &[f64], screen: [f32; 2]) {
         let mut frame = labels::layout(
             self.plot.document(),
@@ -1529,7 +2059,10 @@ impl Viewer {
         self.renderer.text.upload(&self.gpu, &frame.instances);
     }
 
-    /// Four border quads plus a translucent fill for the box selection.
+    /// 框选矩形的四个边框四边形加一层半透明填充。
+    ///
+    /// 宽高都取 `max(1.0)`：拖拽刚开始时矩形的宽/高可能为 0，0 尺寸的四边形
+    /// 在光栅化下不可见，取 1 才能让用户看到“已经从这点开始拖了”。
     fn selection_box_instances(&self) -> Vec<TextInstance> {
         let Some(rect) = self.selection_box else {
             return Vec::new();
@@ -1561,7 +2094,10 @@ impl Viewer {
         instances
     }
 
-    /// Topmost label whose rectangle contains `point`, if any.
+    /// 包含 `point` 的最上层标签，返回它的元素 id。
+    ///
+    /// 反向遍历（`rev`）：`label_boxes` 按绘制顺序排列，后绘制的在上层，所以
+    /// 从尾部开始找才符合“点到了看得见的那个”。
     fn label_at(&self, point: [f32; 2]) -> Option<ElementId> {
         self.label_boxes
             .iter()
@@ -1575,27 +2111,41 @@ impl Viewer {
             .map(|label| label.id)
     }
 
-    /// Element under the cursor from the last hover pass.
+    /// 上一次悬停扫描得到的元素（光标下的元素）。
+    ///
+    /// 只在按住 Shift 或正在拖拽之外更新；因此拖拽期间它保持进入拖拽前的值，
+    /// 宿主不应把它当作“实时位置”。
     pub fn hovered(&self) -> Option<ElementId> {
         self.hovered
     }
 
-    /// Element picked by the last click.
+    /// 最近一次点击选中的元素（单选锚点）。
+    ///
+    /// 多选时返回锚点/首个 id；完整集合用 [`Viewer::selected_elements`]。
     pub fn selected(&self) -> Option<ElementId> {
         self.selected
     }
 
-    /// Shift state, forwarded from the window's modifier events.
+    /// 设置 Shift 状态，由窗口的修饰键事件转发。
+    ///
+    /// Shift 决定左键拖拽是“框选”还是“平移”，因此必须在按下之前同步；改变
+    /// 它不会立即重绘，只影响下一次按下。
     pub fn set_shift(&mut self, shift: bool) {
         self.shift = shift;
     }
 
-    /// Keep the selection marquee visible after the drag (scripted captures).
+    /// 框选结束后是否保留选框（脚本化截图需要拍到矩形本身）。
+    ///
+    /// 默认 `false`（正常交互：松手即隐藏）；验收脚本会临时打开它。
     pub fn hold_selection_box(&mut self, hold: bool) {
         self.hold_selection_box = hold;
     }
 
-    /// Plot camera for the current mode, rebuilt from the live scene cameras.
+    /// 当前模式的标绘相机，由实时场景相机重建。
+    ///
+    /// 每次都重算而不是缓存：拾取与移动必须使用“下一帧要渲染的那份”矩阵，
+    /// 否则同一帧里先缩放再点击会命中错误位置。构造过程只做少量矩阵乘法，
+    /// 相比一次拾取的遍历开销可以忽略。
     fn current_plot_camera(&self) -> PlotCamera {
         let screen = [self.gpu.width as f32, self.gpu.height as f32];
         let aspect = self.gpu.aspect();
@@ -1608,7 +2158,18 @@ impl Viewer {
         }
     }
 
-    /// Project a lon/lat to pixels for picking, trying each world copy in 2D.
+    /// 把经纬度投影成像素，用于拾取；2D 会依次尝试每个世界拷贝。
+    ///
+    /// 2D 地图在接缝附近同时存在 −1/0/+1 三个拷贝，图形可能画在相邻拷贝里，
+    /// 因此命中测试必须把三个偏移都试一遍（`find_map` 取第一个落在屏幕内的）。
+    /// 3D 只有一份，偏移恒为零。
+    ///
+    /// 边界条件：`w <= 1e-6` 表示点在相机后方，返回 `None`；投影结果非有限或
+    /// 落在屏幕外同样返回 `None`——宁可判“不可见”，也不要产生坐标溢出后的
+    /// 错误命中。
+    ///
+    /// 为什么不用 `ScreenProjection::project_lonlat`：拾取需要“三拷贝”语义，
+    /// 而屏幕投影是单拷贝的；这里显式展开矩阵乘法正是为了能逐拷贝判定可见性。
     fn project_lonlat(&self, lonlat: [f64; 2], camera: &PlotCamera) -> Option<[f32; 2]> {
         let screen = camera.screen;
         let world = match self.mode {
@@ -1650,7 +2211,11 @@ impl Viewer {
         })
     }
 
-    /// Topmost element (label box first) under `point`, if any.
+    /// `point` 下最上层的元素（先看标签框，再看图形）。
+    ///
+    /// 标签优先：标签是用户能直接看见并点击的“把手”，它通常盖在图形上；先查
+    /// 图形会导致点击标签却选中下面的图形。图形拾取交给文档层，投影函数按需
+    /// 现算。
     fn element_at(&self, point: [f32; 2], camera: &PlotCamera) -> Option<ElementId> {
         if let Some(id) = self.label_at(point) {
             return Some(id);
@@ -1660,8 +2225,15 @@ impl Viewer {
             .pick_element(point, |lonlat| self.project_lonlat(lonlat, camera))
     }
 
-    /// Re-derive emphasis from the current selection and hover.
+    /// 根据当前选择集与悬停状态重新推导每个元素的强调层级。
+    ///
+    /// 优先级：选中 > 悬停 > 无。遍历整个文档是必要的，因为上一次的强调需要被
+    /// 清除；文档规模在验收范围内（数万级）可以接受，且只在状态变化时调用。
+    ///
+    /// 强调结果写回文档，渲染批次在下一帧重建时读取它。
     fn apply_emphasis(&mut self) {
+        // 先收集 id 再逐个写入：直接在 `elements()` 的迭代里可变借用文档会与
+        // 不可变借用冲突。
         let ids: Vec<ElementId> = self
             .plot
             .document()
@@ -1681,25 +2253,45 @@ impl Viewer {
         }
     }
 
-    /// Select the topmost element at `point`, clearing hover and the previous
-    /// selection. Returns the picked id.
+    /// 选中 `point` 下最上层的元素，同时清空悬停并替换旧选择；返回命中的 id。
+    ///
+    /// 三种分支：
+    /// * 命中 + Shift：切换该元素的选中状态（反选）；
+    /// * 命中 + 无 Shift：选择集收缩为这一个元素；
+    /// * 未命中 + 无 Shift：清空选择；未命中 + Shift：保持不变。
+    ///
+    /// 返回的是“这次点到了什么”，不一定等于新的选择锚点（Shift 反选可能把它
+    /// 移除）。只有选择集真的变化时才推送 [`ViewerEvent::SelectionChanged`]，
+    /// 避免重复点击同一元素刷出事件。
+    ///
+    /// 选择模型说明：
+    ///
+    /// * `selected_ids` 是权威的多选集；
+    /// * `selected` 是锚点（首个元素），给旧调用方与拖拽逻辑用；
+    /// * 二者由 `apply_emphasis` 与事件保持一致，任何写路径都必须同时维护。
     pub fn select_at(&mut self, point: [f32; 2]) -> Option<ElementId> {
         let camera = self.current_plot_camera();
         let previous: Vec<ElementId> = self.selected_ids.iter().copied().collect();
         let id = self.element_at(point, &camera);
         match id {
+            // Shift+点击：切换单个元素的选中状态（已选则移除，未选则加入）。
             Some(id) if self.shift => {
                 if !self.selected_ids.remove(&id) {
                     self.selected_ids.insert(id);
                 }
             }
+            // 普通点击：选择集收缩为这一个。
             Some(id) => {
                 self.selected_ids.clear();
                 self.selected_ids.insert(id);
             }
+            // 点击空白：没有 Shift 时清空；按住 Shift 时保留（用户可能只是想
+            // 取消框选而不是丢选择）。
             None if !self.shift => self.selected_ids.clear(),
             None => {}
         }
+        // 锚点选择：优先用本次点中的元素（若它仍在集合里），否则取集合里的任一
+        // 元素——反选把锚点移除后，拖拽仍需要一个“代表”。
         self.selected = id
             .filter(|id| self.selected_ids.contains(id))
             .or_else(|| self.selected_ids.iter().next().copied());
@@ -1714,11 +2306,20 @@ impl Viewer {
         id
     }
 
+    /// 当前多选集，顺序未定义（来自 `HashSet`）。
+    ///
+    /// 需要稳定顺序的调用方（例如 UI 列表）应自行排序；本方法只保证“集合内容
+    /// 与内部选择状态一致”。
     pub fn selected_elements(&self) -> Vec<ElementId> {
         self.selected_ids.iter().copied().collect()
     }
 
-    /// Replace the multi-selection with `ids` and refresh emphasis.
+    /// 用 `ids` 替换多选集并刷新强调。
+    ///
+    /// 与 [`Viewer::select_at`] 不同，这里不做拾取、不读 Shift：调用方给什么就是
+    /// 什么，适合宿主自己的列表/搜索面板驱动选择。总是推送一条
+    /// [`ViewerEvent::SelectionChanged`]（即使内容相同），因为调用方通常需要
+    /// 在同一帧里收到确认。
     pub fn select_elements(&mut self, ids: impl IntoIterator<Item = ElementId>) {
         self.selected_ids.clear();
         self.selected_ids.extend(ids);
@@ -1730,8 +2331,10 @@ impl Viewer {
         ));
     }
 
-    /// Delete every selected element (cascading through the document's
-    /// parent/child rule) and clear the selection.
+    /// 删除所有选中元素（按文档的父子级联规则），并清空选择；返回删除数量。
+    ///
+    /// 空选择直接返回 0 且不发事件，避免无意义的状态广播。删除是文档层的一次
+    /// 撤销事务，因此随后一次 `undo` 能整体恢复。
     pub fn delete_selected_elements(&mut self) -> usize {
         if self.selected_ids.is_empty() {
             return 0;
@@ -1744,7 +2347,12 @@ impl Viewer {
         removed
     }
 
-    /// Clear the selection (all elements drop to `Emphasis::None`).
+    /// 清空选择（所有元素回到 `Emphasis::None`）。
+    ///
+    /// 只有确实有选择时才推送事件；悬停状态也一并清掉，因为清选择的典型场景是
+    /// 点击空白处——此时光标下本来就没有元素。
+    ///
+    /// 清选择不走文档事务：选择不是文档内容，撤销历史里不应该出现“清空选择”。
     pub fn clear_selection(&mut self) {
         let had = !self.selected_ids.is_empty();
         self.selected_ids.clear();
@@ -1756,12 +2364,23 @@ impl Viewer {
         }
     }
 
-    /// Select every element intersecting a screen rectangle (shift drag).
+    /// 选中与屏幕矩形相交的所有元素（Shift 拖拽框选），返回选中集合。
+    ///
+    /// 实现：把矩形四角反投影成经纬度，取经纬度包围盒，再交给文档层的
+    /// `box_select`。这是近似——矩形在 3D 下是曲面上的四边形，用包围盒会把
+    /// 一些“角落在框外但整体相交”的图形也算进来；对框选这种粗粒度操作可以
+    /// 接受，换来实现简单与可预测。
+    ///
+    /// 边界条件：投影不可用（无屏幕）或四角都落不到地表时返回空列表并记录日志，
+    /// 不改变现有选择集（而不是清空它）——用户拖了一个地图外的框不应丢掉选择。
     pub fn select_in_box(&mut self, rect: [f32; 4]) -> Vec<ElementId> {
+        // 先要有屏幕投影；没有的话整个框选无意义。
         let Some(projection) = self.projection() else {
             log::warn!("box select needs a screen projection; ignored");
             return Vec::new();
         };
+        // 四个角分别反投影；任一角落不到地表时会被 `flatten` 跳过，剩下的角
+        // 仍然构成一个（可能偏小的）包围盒。
         let corners = [
             projection.pixel_to_lonlat([rect[0], rect[1]]),
             projection.pixel_to_lonlat([rect[2], rect[1]]),
@@ -1814,11 +2433,28 @@ impl Viewer {
         selected
     }
 
-    /// Cursor motion: a grabbed shape follows the pointer, otherwise the held
-    /// button decides between pan/orbit (left) and eye-height drag (middle).
+    /// 光标移动：被抓住的图形跟随指针；否则由按住的按键决定是平移/环绕（左键）
+    /// 还是改变视点高度（中键）。
+    ///
+    /// 优先级（顺序即行为）：
+    /// 1. 标签拖拽——标签压在图形上，一旦抓住就只拖标签；
+    /// 2. 缩放/旋转控制柄拖拽；
+    /// 3. 顶点控制柄拖拽；
+    /// 4. 框选——更新选框矩形，不做命中；
+    /// 5. 空闲移动——更新悬停强调；
+    /// 6. 图形拖拽（文档层有 `drag_anchor`）——按经纬度增量移动；
+    /// 7. 相机拖拽——按像素增量平移/环绕/改高度。
+    ///
+    /// 参数 `x`/`y` 是物理像素坐标，与窗口事件一致。3D 环绕优先用“抓住地表点”
+    /// 求解角度（`try_recenter_on`），求解失败才退回固定角速度。
+    ///
+    /// 末尾会更新指针速度（用于松手后的惯性）；`dt` 太小（< 0.1 ms）时跳过，
+    /// 避免除零放大噪声。
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         let previous_cursor = self.cursor;
         if let Some((id, previous)) = self.label_drag {
+            // 标签拖拽：按增量调用文档层移动标签锚点，并记下新的光标位置。
+            // 零位移直接跳过，避免每帧都标记文档为脏。
             let dx = x - previous[0];
             let dy = y - previous[1];
             if dx != 0.0 || dy != 0.0 {
@@ -1829,11 +2465,15 @@ impl Viewer {
             return;
         }
         if self.transform_drag.is_some() {
+            // 缩放/旋转优先于其它一切：它已经开启了文档事务，中途改走别的分支
+            // 会让事务永远无法提交。
             self.apply_transform_drag([x, y]);
             self.cursor = Some([x, y]);
             return;
         }
         if let Some(mut drag) = self.vertex_drag {
+            // 顶点拖拽：把光标反投影成经纬度直接写入该顶点。投影失败（光标在地图
+            // 外）时保持顶点不动，这样拖出地图边界不会把顶点甩到非法坐标。
             let Some(projection) = self.projection() else {
                 return;
             };
@@ -1852,6 +2492,7 @@ impl Viewer {
             return;
         }
         if let Some(anchor) = self.box_anchor {
+            // 框选进行中：只更新矩形（保持左上/右下有序），不做悬停或相机移动。
             self.selection_box = Some([
                 anchor[0].min(x),
                 anchor[1].min(y),
@@ -1862,6 +2503,8 @@ impl Viewer {
             return;
         }
         if self.drag_button.is_none() && !self.shift {
+            // 空闲悬停：只有真的换了元素才刷新强调并推事件，避免每次微动都
+            // 全量重设强调（那会遍历整个文档）。
             let camera = self.current_plot_camera();
             let hovered = self.element_at([x, y], &camera);
             if hovered != self.hovered {
@@ -1873,6 +2516,8 @@ impl Viewer {
         let cursor = [x, y];
         let anchor = self.plot.document().drag_anchor();
         if let Some(anchor) = anchor {
+            // 图形拖拽：文档层给出锚点（经纬度），用“锚点 → 当前光标”的经纬度
+            // 增量移动图形。求不出增量（光标离开地表）时保持原位。
             let delta = self
                 .projection()
                 .and_then(|projection| projection.drag_delta_from(anchor, cursor));
@@ -1884,9 +2529,8 @@ impl Viewer {
         {
             let dx = (x - previous[0]) as f64;
             let dy = (y - previous[1]) as f64;
-            // A drag takes over from a wheel glide: the user is now steering the
-            // camera directly, so the pending target is dropped instead of
-            // fighting the drag.
+            // 拖拽接管正在进行的滚轮缓动：用户已经在直接操控相机，挂起的目标
+            // 必须丢弃，否则两套相机修改会互相“抢方向盘”。
             self.zoom_ease = None;
             match button {
                 PointerButton::Left => match self.mode {
@@ -1900,14 +2544,13 @@ impl Viewer {
                         );
                     }
                     SceneMode::Globe => {
-                        // Drag the grabbed surface point with the cursor. A fixed
-                        // degrees-per-pixel rate cannot match, because the
-                        // projection scale changes with the eye height and with
-                        // the distance from the disc centre; solving for the
-                        // anchor keeps the terrain under the mouse. Rotating by
-                        // the projected rate is the fallback for when the anchor
-                        // leaves the visible disc (behind the horizon, past the
-                        // pitch limit).
+                        // 用光标“拖动地表点”。固定的“度/像素”速率不可能准确，
+                        // 因为投影比例会随视点高度与离圆盘中心的距离变化；解算
+                        // 锚点才能让地形真正跟着鼠标。锚点离开可见圆盘（转到
+                        // 地平线后、超过俯仰限制）时退回按投影速率旋转。
+                        //
+                        // 每次求解失败都会清空 `globe_grab`，所以后续移动不会再
+                        // 尝试“追一个已经不可见的点”，而是稳定地按角速度环绕。
                         let screen = [self.gpu.width as f64, self.gpu.height as f64];
                         let cursor64 = [x as f64, y as f64];
                         let recentered = self.globe_grab.is_some_and(|anchor| {
@@ -1948,6 +2591,8 @@ impl Viewer {
             && self.plot.document().drag_anchor().is_none()
             && let (Some(previous), Some(previous_at)) = (previous_cursor, self.last_pointer_at)
         {
+            // 只对“相机手势”估速：图形/标签拖拽松手后不应该有惯性。`dt` 太小
+            // 会把抖动放大成巨大速度，因此低于 0.1 ms 的间隔直接不更新。
             let dt = now.duration_since(previous_at).as_secs_f64();
             if dt > 1e-4 {
                 self.pointer_velocity =
@@ -1958,25 +2603,43 @@ impl Viewer {
         self.cursor = Some(cursor);
     }
 
-    /// Left button down at `(x, y)`: pick a shape and start dragging it;
-    /// otherwise behave exactly like the camera drag.
+    /// 在 `(x, y)` 处按下左键：拾取一个图形并开始拖拽它；否则与相机拖拽完全
+    /// 相同。
+    ///
+    /// 这是 [`Viewer::mouse_down_button`] 的便捷封装，保留是为了让只关心左键的
+    /// 调用方（以及历史上的测试）不必写出按键参数。
     pub fn mouse_down(&mut self, x: f32, y: f32) {
         self.mouse_down_button(x, y, PointerButton::Left);
     }
 
-    /// Button down at `(x, y)`. The position is resolved first so a press that
-    /// arrives before any `CursorMoved` still picks the right shape.
+    /// 在 `(x, y)` 处按下某个键。先解析位置，因此“先于任何 `CursorMoved` 到达的
+    /// 按下”依然能命中正确的图形。
+    ///
+    /// 左键的命中优先级：标签 → 缩放/旋转控制柄 → 顶点控制柄 → 框选（Shift）→
+    /// 图形拾取。每一层命中后立即返回，保证一次按下只启动一种手势。
+    ///
+    /// 3D 下按下时还会尝试“抓住”光标下的地表点（`globe_grab`），用于后续精确
+    /// 跟随；靠近边缘/地平线时放弃抓取（`anchor_is_near_limb`），因为那里反解
+    /// 不稳定。
+    ///
+    /// 无论命中与否，最后都会设置 `drag_button`：没命中的左键按下会变成相机
+    /// 拖拽，这是地图的默认行为。
+    ///
+    /// 中键与右键不参与任何拾取：它们要么只改视点高度，要么暂无绑定，因此不会
+    /// 改变选择或文档。
     pub fn mouse_down_button(&mut self, x: f32, y: f32, button: PointerButton) {
         self.mouse_move(x, y);
         if button == PointerButton::Left {
-            // A label sits above the shapes it annotates: grabbing one drags the
-            // label, not the camera or the shape underneath.
+            // 标签压在它所标注的图形之上：抓住标签就只拖标签，既不拖相机也不拖
+            // 下面的图形。
             if let Some(id) = self.label_at([x, y]) {
                 self.label_drag = Some((id, [x, y]));
                 self.drag_button = Some(button);
                 log::debug!("label {id:?} grabbed at ({x:.0},{y:.0})");
                 return;
             }
+            // 控制柄优先于图形本体：否则点击角上的缩放柄会被当成“选中图形并
+            // 开始整体拖拽”，从而无法缩放。
             if let Some(kind) = self.transform_handle_at([x, y]) {
                 if self.begin_transform_drag([x, y], kind) {
                     self.drag_button = Some(button);
@@ -1984,6 +2647,8 @@ impl Viewer {
                 }
             }
             if let Some((id, index)) = self.vertex_at([x, y]) {
+                // 顶点拖拽同样是一次独立事务：开始编辑就记下事务是否成功，
+                // 松开时据此决定提交还是取消。
                 let transaction = self.plot.document_mut().begin_element_edit([id]) > 0;
                 self.vertex_drag = Some(VertexDrag {
                     id,
@@ -1996,17 +2661,19 @@ impl Viewer {
                 return;
             }
             if self.shift {
-                // Shift drag rubber-bands a selection instead of panning.
+                // Shift 拖拽拉出选框而不是平移地图；起始矩形退化为一个点，
+                // 随后的 `mouse_move` 会撑开它。
                 self.box_anchor = Some([x, y]);
                 self.selection_box = Some([x, y, x, y]);
                 self.drag_button = Some(button);
                 return;
             }
+            // 普通左键：先拾取/选择，再交给标绘层决定是否开始拖图形。
             self.select_at([x, y]);
             self.press_plot([x, y]);
             if self.mode == SceneMode::Globe {
-                // Grab the terrain under the press so the drag can carry it with
-                // the cursor instead of spinning at a guessed rate.
+                // 抓住按下处的地表，让拖拽能带着它跟随光标，而不是按猜测的
+                // 角速度旋转。靠近边缘时放弃抓取（反解会不稳定）。
                 let ellipsoid = self.globe.ellipsoid();
                 let screen = [self.gpu.width as f64, self.gpu.height as f64];
                 self.globe_grab = self
@@ -2015,15 +2682,22 @@ impl Viewer {
                     .filter(|point| !self.globe_camera.anchor_is_near_limb(*point, ellipsoid));
             }
         }
+        // 兜底：没有命中任何控制柄时，这次按下就是一次相机拖拽。
         self.drag_button = Some(button);
     }
 
-    /// Left button up: finish a shape drag, committing one undo step when it
-    /// actually moved.
+    /// 松开左键：结束图形拖拽，确实移动过时提交为一个撤销步骤。
+    ///
+    /// [`Viewer::mouse_up_button`] 的便捷封装，语义完全相同。
     pub fn mouse_up(&mut self) {
         self.mouse_up_button(PointerButton::Left);
     }
 
+    /// 发出一次“点击完成”事件。
+    ///
+    /// 位置取当前光标；`lonlat` 由投影反算，光标落不到地表（指向天空/屏幕外）
+    /// 时为 `None`。`id` 是当前选择锚点——点击空白处时它是 `None`，宿主可以
+    /// 据此关闭上下文菜单。
     fn push_click(&mut self, button: PointerButton) {
         let cursor = self.cursor;
         let lonlat = cursor.and_then(|cursor| {
@@ -2037,13 +2711,31 @@ impl Viewer {
         });
     }
 
-    /// Button up: ends the gesture only when it is the button that started it,
-    /// so releasing a stray right click cannot cancel a middle-button drag.
+    /// 松开某个键：只有“它就是启动当前手势的那个键”时才结束手势，
+    /// 因此误按/误放的右键不会取消一个正在进行的左键或中键拖拽。
+    ///
+    /// 结束顺序（每种手势互斥）：
+    /// 1. 缩放/旋转拖拽：有事务则按 `moved` 提交或取消；
+    /// 2. 顶点拖拽：同上；
+    /// 3. 框选：生成矩形，面积大于 2x2 像素才算框选，否则按点击处理；
+    /// 4. 标签拖拽：只记日志；
+    /// 5. 图形拖拽：提交（`release_plot`）；
+    /// 6. 相机手势：记录 2D/3D 的最终视点高度。
+    ///
+    /// 之后若启用惯性且没有抓住图形，会按最后的指针速度启动衰减滑动；最后统一
+    /// 推送一次 [`ViewerEvent::Clicked`]。
+    ///
+    /// 为什么用 2 像素阈值区分“框选”和“点击”：抖动也会产生微小矩形，按框选
+    /// 处理会把选择清空，体验上等于“点一下却丢了选择”。
     pub fn mouse_up_button(&mut self, button: PointerButton) {
+        // 守卫：松开的是别的键时直接忽略。缺了它，一次误放的右键就会把状态
+        // 清成“没有手势”，正在进行的左键拖拽会静默丢失。
         if self.drag_button != Some(button) {
             return;
         }
         if let Some(drag) = self.transform_drag.take() {
+            // 有事务时：移动过就提交（形成一步撤销），没移动就取消（不留下
+            // 空步骤）。无事务说明文档拒绝了编辑，同样什么都不做。
             if drag.transaction {
                 if drag.moved {
                     self.plot.document_mut().commit_element_edit();
@@ -2055,6 +2747,7 @@ impl Viewer {
             return;
         }
         if let Some(drag) = self.vertex_drag.take() {
+            // 与变换拖拽同样的提交/取消规则。
             if drag.transaction {
                 if drag.moved {
                     self.plot.document_mut().commit_element_edit();
@@ -2067,6 +2760,7 @@ impl Viewer {
         }
         if button == PointerButton::Left {
             if let Some(anchor) = self.box_anchor.take() {
+                // 框选收尾：先规范化矩形（左上/右下），再决定保留还是隐藏。
                 let cursor = self.cursor.unwrap_or(anchor);
                 let rect = [
                     anchor[0].min(cursor[0]),
@@ -2080,6 +2774,8 @@ impl Viewer {
                     None
                 };
                 self.drag_button = None;
+                // 大于 2x2 像素才算真正的框选；否则是抖动，按点击处理（保留
+                // 用户“点了一下”的预期）。
                 if (rect[2] - rect[0]) > 2.0 && (rect[3] - rect[1]) > 2.0 {
                     self.select_in_box(rect);
                 } else {
@@ -2089,12 +2785,16 @@ impl Viewer {
                 return;
             }
             if let Some((id, _)) = self.label_drag.take() {
+                // 标签拖拽结束：标签位置已由移动事件写入，这里只需收尾。
                 log::debug!("label {id:?} released");
                 self.drag_button = None;
                 self.push_click(button);
                 return;
             }
+            // 图形拖拽收尾（没有图形在拖时是空操作）。
             self.release_plot();
+            // 3D 抓地拖拽结束：记录锚点最终落到的像素，便于对照“地面是否真的
+            // 跟着光标走”。
             if let (Some(anchor), Some(cursor)) = (self.globe_grab, self.cursor) {
                 let screen = [self.gpu.width as f64, self.gpu.height as f64];
                 if let Some(pixel) = self.globe_camera.project_point(
@@ -2114,7 +2814,7 @@ impl Viewer {
             }
             self.globe_grab = None;
         } else if button == PointerButton::Middle {
-            // Logged so a scripted drag can be checked from the console.
+            // 记录一条日志，便于脚本化中键拖拽在控制台核对最终视点高度。
             match self.mode {
                 SceneMode::Plane => {
                     log::info!(
@@ -2134,6 +2834,11 @@ impl Viewer {
             && matches!(button, PointerButton::Left | PointerButton::Middle)
             && self.plot.document().drag_anchor().is_none()
         {
+            // 只有相机手势才启动惯性：图形拖拽松手必须立刻停住，否则图形会
+            // 继续漂移，用户会以为“没抓住”。
+            //
+            // 时长下限 50 ms：配置成 0 会让惯性在下一帧就被丢弃，等价于关闭，
+            // 但没有必要为此走一遍创建/销毁路径。
             let now = Instant::now();
             self.inertia = Some(Inertia {
                 button,
@@ -2147,25 +2852,37 @@ impl Viewer {
         self.push_click(button);
     }
 
-    /// Wheel scroll, in lines; positive zooms in. The zoom is anchored at
-    /// `cursor` and glided over `ZOOM_GLIDE_SECONDS` instead of applied in one
-    /// step, so a notched wheel glides rather than jumps. The glide interpolates
-    /// the eye *geometrically* — every frame is the same ratio, not the same
-    /// number of metres — and consecutive events accumulate into a farther
-    /// target while restarting the clock, so the picture stops shortly after the
-    /// wheel does.
+    /// 滚轮滚动，单位为“行”；正数放大。缩放锚定在 `cursor`，并在
+    /// `ZOOM_GLIDE_SECONDS` 内缓动完成而不是一步到位，所以带刻度的滚轮是“滑”
+    /// 而不是“跳”。
+    ///
+    /// 缓动对视点距离做**几何**插值——每帧变化的是同一比例，而不是同一米数；
+    /// 连续事件会累积成更远的目标并重启计时器，于是滚轮停下后画面很快停住。
+    ///
+    /// 参数：
+    /// * `lines`：滚轮格数，先经 [`wheel_notches`] 做突发钳制；
+    /// * `cursor`：锚点像素；2D 保住该点下的地理坐标，3D 尽力而为（锚点不可解
+    ///   或在边缘时退化为纯缩放）。
+    ///
+    /// 若已有一个缓动在进行，新的目标基于**上一个目标**（`ease.plane_height` /
+    /// `ease.globe_distance`）而不是当前视点，这样快速连续滚动不会因为缓动滞后
+    /// 而“吃掉”格数。
+    ///
+    /// 与 [`Viewer::wheel`] 的区别只是锚点来源；`lines` 的符号决定放大/缩小，
+    /// 绝对值（经突发钳制后）决定这一事件的强度。连续事件会累积到同一个缓动
+    /// 目标上，因此“快速滚很多格”等价于“一步跳到更远的目标”。
     pub fn wheel_at(&mut self, lines: f32, cursor: [f32; 2]) {
-        // Some Windows drivers report a whole burst (three lines) for one
-        // detent. Applying that verbatim would jump 3 × the step in a single
-        // event, which is what makes it hard to stop at a wanted zoom level, so
-        // one event counts as at most one notch; a fast scroll arrives as many
-        // events and still accumulates through the eased target.
+        // 某些 Windows 驱动会为一次“咔哒”上报一整串（三行）。照单全收会让
+        // 一次事件跳过 3 倍步长，很难停在想要的层级，因此单次事件最多算一格；
+        // 快速滚动会以多个事件到达，仍能通过缓动目标累积。
         let lines = wheel_notches(lines);
         let screen = [self.gpu.width as f64, self.gpu.height as f64];
         let cursor64 = [cursor[0] as f64, cursor[1] as f64];
         let aspect = self.gpu.aspect();
         match self.mode {
             SceneMode::Plane => {
+                // 2D：记录锚点的平面坐标与目标高度。`probe` 是一台“试算相机”，
+                // 只在副本上滚一格以得到目标高度，不污染真实相机。
                 let anchor = self.plane_camera.world_point_at(cursor64, screen);
                 let base = self
                     .zoom_ease
@@ -2189,6 +2906,8 @@ impl Viewer {
                 });
             }
             SceneMode::Globe => {
+                // 3D：锚点只在“离地平线足够远”时成立；边缘处反解不稳定，宁可
+                // 放弃锚定只做缩放。
                 let anchor = self
                     .globe_camera
                     .surface_point_at(cursor64, screen, aspect, self.globe.ellipsoid())
@@ -2231,14 +2950,20 @@ impl Viewer {
         }
     }
 
-    /// Advance the wheel-zoom glide to `now` and clear it once the clock runs
-    /// out.
+    /// 把滚轮缓动推进到 `now`，时钟走完后清除它。
     ///
-    /// The glide is driven by elapsed time, not by a per-frame fraction: with a
-    /// frame-based tail the picture kept moving for as long as the remaining
-    /// distance took to decay, which reads as "still zooming after I stopped".
-    /// Here every event restarts a `ZOOM_GLIDE_SECONDS` clock, so the motion
-    /// always ends that long after the last notch.
+    /// 缓动由“已过时间”驱动，而不是每帧的固定比例：按帧推进的尾巴会在剩余
+    /// 距离衰减完之前一直动，用户会觉得“我停了它还在缩放”。这里每个事件重启
+    /// 一个 `ZOOM_GLIDE_SECONDS` 时钟，运动总在最后一次滚轮之后固定时长结束。
+    ///
+    /// 每帧做两件事：按几何插值写回视点高度/距离，再用锚点把光标下的地理点
+    /// 重新对回光标位置（`recenter_on`）。后者是“锚定缩放”的关键——只改高度
+    /// 会让画面整体向外扩，锚点会漂移。
+    ///
+    /// 3D 分支插值的是“视点高度”而不是相机距离：距离里含地球半径，按距离做
+    /// 等比插值会让每帧都分到约 R 倍的比例份额，近地面时步长失真。
+    ///
+    /// 参数 `now` 由调用方传入，保证同一帧内各子系统看到同一时刻。
     fn advance_zoom_ease(&mut self, now: Instant) {
         let Some(ease) = self.zoom_ease.take() else {
             return;
@@ -2277,9 +3002,9 @@ impl Viewer {
                         self.globe_camera.yaw_deg,
                         self.globe_camera.pitch_deg,
                     );
-                    // Interpolate the altitude, not the orbit distance: the
-                    // distance contains the Earth radius, so a distance ratio
-                    // would give every frame a constant ~R·fold share.
+                    // 插值“视点高度”而不是“轨道距离”：距离里含地球半径，
+                    // 按距离做等比插值会让每帧都分到约 R 倍的比例份额，近地面
+                    // 时步长明显失真。
                     let altitude = glide_value(
                         (start - EARTH_RADIUS).max(1.0),
                         (target - EARTH_RADIUS).max(1.0),
@@ -2313,20 +3038,27 @@ impl Viewer {
         }
     }
 
-    /// Whether a wheel zoom is still gliding (used by tests and diagnostics).
+    /// 滚轮缩放是否仍在缓动中（供测试与诊断使用）。
+    ///
+    /// 一旦为 `false`，表示相机已停在目标上；宿主可以用它决定何时恢复瓦片
+    /// 请求（`update` 内部已用同样的判断）。
     pub fn zoom_is_easing(&self) -> bool {
         self.zoom_ease.is_some()
     }
 
-    /// Wheel scroll without a pointer position: zooms about the viewport centre.
+    /// 不带指针位置的滚轮滚动：以视口中心为锚点缩放。
+    ///
+    /// 适用于键盘/自动化等没有光标的场景；行为与 [`Viewer::wheel_at`] 完全一致。
     pub fn wheel(&mut self, lines: f32) {
         let centre = [self.gpu.width as f32 * 0.5, self.gpu.height as f32 * 0.5];
         self.wheel_at(lines, centre);
     }
 
-    /// Handle one key. Returns whether it did something: `false` means the host
-    /// may apply its own fallback (the standalone window quits on an Esc that
-    /// had no selection to clear).
+    /// 处理一个按键。返回是否真的做了事：`false` 表示宿主可以执行自己的兜底
+    /// 行为（独立窗口在没有选择可清时按 Esc 会退出）。
+    ///
+    /// 所有变体都会返回 `true`，唯独 [`ViewerKey::Escape`] 在“本来就没有选择”时
+    /// 返回 `false`——这正是把退出决策留给宿主的机制。
     pub fn key_down(&mut self, key: ViewerKey) -> bool {
         match key {
             ViewerKey::Tab => {
@@ -2353,7 +3085,13 @@ impl Viewer {
         }
     }
 
-    /// Esc: clear the plot selection. `true` when something was selected.
+    /// ESC：清除标绘选择；确实选中了东西时返回 `true`。
+    ///
+    /// 只清“选择”，不动悬停、不改相机、不写撤销历史——Esc 是取消，不是编辑。
+    /// 返回值的用途：独立窗口在“没有东西可清”时把 Esc 解释为退出请求。
+    ///
+    /// 与 [`Viewer::clear_selection`] 的区别：这里只查文档的选中状态，不触碰
+    /// 多选集（旧的单选路径）；两条路径最终都通过 `apply_emphasis` 收敛强调。
     pub fn clear_plot_selection(&mut self) -> bool {
         let changed = self.plot.select(None);
         if changed {
@@ -2363,29 +3101,40 @@ impl Viewer {
         changed
     }
 
-    /// Update the scene for one frame: upload ready tiles, update the visible
-    /// set, the globe mesh, the icon instances, the MVT overlay and the plot
-    /// batches, and write the camera uniforms.
+    /// 推进一帧场景：上传就绪瓦片、更新可见集/地球网格/图标实例/MVT 叠加层与
+    /// 标绘批次，并写入相机 uniform。
     ///
-    /// `time` is seconds since the viewer started; it drives the icon animation.
-    /// Both render paths call this once per frame.
+    /// 参数 `time` 是自查看器启动以来的秒数，用于图标动画；两条渲染路径每帧都
+    /// 调用一次，且只调用一次（多调会让动画加速、统计翻倍）。
+    ///
+    /// 顺序很重要：
+    /// 1. 先推进惯性/飞行/滚轮缓动——本帧的相机状态必须在 LOD 与 uniform 之前
+    ///    确定；
+    /// 2. `set_gliding`：缓动期间挂起新瓦片请求，避免一次滚动拉取整段层级；
+    /// 3. 上传就绪瓦片（上一帧请求的结果）；
+    /// 4. 按模式更新场景、MVT、标绘与标签；
+    /// 5. 最后统一比较瓦片计数/ MVT 状态/相机状态并推送变更事件。
+    ///
+    /// 事件去重放在最后是必要的：中间任何一步都可能改相机（例如 MVT 重建会
+    /// 重置文档），统一比较才能避免同一帧发出多条重复事件。
+    ///
+    /// 不变量：本方法结束后，`events` 里包含且仅包含“自上次以来发生变化”的
+    /// 状态；宿主排空后看到的视图与 `view_state`/`plot` 一致。
     pub fn update(&mut self, time: f32) {
         self.frames += 1;
         self.advance_inertia(Instant::now());
         self.advance_flight();
         self.advance_zoom_ease(Instant::now());
-        // While a wheel glide is in flight the LOD moves every frame; hold new
-        // tile requests until it ends so one scroll does not fetch a whole
-        // staircase of levels.
+        // 缓动进行中每帧都在改 LOD；先不请求新瓦片，等它结束再一次性请求，
+        // 否则一次滚动会抓取整段“阶梯”层级。
         self.tiles.set_gliding(self.zoom_ease.is_some());
         let gpu = &self.gpu;
         self.tiles.upload_ready(gpu);
         let screen = [gpu.width as f32, gpu.height as f32];
         match self.mode {
             SceneMode::Plane => {
-                // The zoom-out limit depends on the viewport aspect, which can
-                // change on resize, so it is re-applied before the scene is laid
-                // out rather than only on the input paths.
+                // 缩小下限取决于视口宽高比，而宽高比会随 resize 变化；因此每帧
+                // 在布局前重新钳制，而不是只在输入路径上做。
                 self.plane_camera.clamp_height(gpu.aspect());
                 self.plane.update(
                     &self.plane_camera,
@@ -2399,22 +3148,28 @@ impl Viewer {
                 let view_proj = self.plane_camera.view_proj(gpu.aspect());
                 self.renderer
                     .set_plane_camera(gpu, view_proj, self.plane_camera.eye());
-                // MVT: the plane scene publishes its visible tile ids; a changed
-                // overlay replaces the document, and `plot.update` below rebuilds
-                // the three batches in the same frame.
+                // MVT：平面场景发布它的可见瓦片 id；叠加层变化时整体替换文档，
+                // 下面的 `plot.update` 会在同一帧重建三个批次，因此不会出现
+                // “文档换了但几何还是旧的”一帧。
                 if let Some(mvt) = self.mvt.as_mut()
                     && mvt.update(self.plane.visible_ids())
                 {
                     sync_mvt_plot(mvt, &self.base_shapes, &mut self.plot);
                 }
-                // The plot geometry is anchored, not camera relative, so the
-                // rebuild is a no-op unless the mode changed; only the shared
-                // plot uniform is rewritten per frame.
+                // 标绘几何是“锚定”的而不是相机相对的，所以除非模式变化，重建
+                // 是空操作；每帧只重写共享的标绘 uniform。
                 self.plot
                     .update(gpu, SceneMode::Plane, self.globe.ellipsoid());
+                // 图像填充：把文档里第一个图案绑定到渲染器。只支持一个活动
+                // 图案是有意的限制——图集页有限，多图案会让“替换位图”语义
+                // 变复杂；需要多个图案时应扩展文档模型而不是这里。
                 if let Some((id, image)) = self.plot.document().first_image_pattern() {
                     self.renderer.set_plot_image(gpu, id, image);
                 }
+                // 2D 世界拷贝：接缝两侧的图形需要在多个偏移处各画一份。偏移
+                // 数量决定 `plot_copies`，而 0 意味着“本帧完全看不到标绘”，
+                // 此时绘制阶段必须跳过——把它钳到 1 会留下陈旧 uniform 并在
+                // 屏幕边缘画出演示图形。
                 let offsets = self
                     .plot
                     .plane_copy_offsets(&self.plane_camera, gpu.aspect());
@@ -2435,6 +3190,8 @@ impl Viewer {
                     .collect();
                 self.plot_copies = cameras.len();
                 self.renderer.set_plot_cameras(gpu, &cameras);
+                // 标签只排一次，用第一个拷贝的相机即可：标签本身不重复绘制，
+                // 重复会让同一标签在接缝处出现两次。
                 let label_camera = cameras.first();
                 match label_camera {
                     Some(camera) => self.refresh_labels(camera, &offsets, screen),
@@ -2450,9 +3207,9 @@ impl Viewer {
                 }
             }
             SceneMode::Globe => {
-                // The view and the LOD traversal both use the ellipsoid from the
-                // scene; the uniform gets the `f64` product rounded to `f32` once
-                // (see `GlobeView`), never an `f32` eye/target difference.
+                // 视图矩阵与 LOD 遍历都使用场景的椭球；uniform 里的 `f64`
+                // 乘积只在这里一次性舍入到 `f32`（见 `GlobeView`），绝不把
+                // “视点减目标”放进 `f32` 计算，否则高空会有明显抖动。
                 let view = self.globe_camera.view(gpu.aspect(), self.globe.ellipsoid());
                 self.globe.update(
                     gpu,
@@ -2461,7 +3218,7 @@ impl Viewer {
                     gpu.aspect(),
                     gpu.height as f64,
                 );
-                // Globe-anchored icons: tangent frame + three-axis local rotation.
+                // 地球锚定图标：用切线基 + 三轴局部旋转，使图标贴合球面法线。
                 self.icons.update_globe(
                     gpu,
                     &self.globe_camera,
@@ -2472,8 +3229,8 @@ impl Viewer {
                 self.renderer.set_icon_count(ICON_COUNT);
                 self.renderer
                     .set_globe_camera(gpu, view.view_proj_f32(), view.eye_relative);
-                // 3D is optional for MVT: the quadtree leaves are the visible set.
-                // Their count is bounded by `--mvt-max-tiles` before requesting.
+                // 3D 下 MVT 是可选的：四叉树叶节点就是可见集合，其数量在请求
+                // 之前由 `--mvt-max-tiles` 限住，因此不会一次抓取过多瓦片。
                 if let Some(mvt) = self.mvt.as_mut() {
                     let desired: Vec<TileId> =
                         self.globe.tiles.iter().map(|tile| tile.id).collect();
@@ -2490,6 +3247,11 @@ impl Viewer {
             }
         }
 
+        // 事件去重：瓦片计数、MVT 版本/稳定状态、相机状态分别与“上次发出的值”
+        // 比较。只有真正变化才入队，宿主因此不会因为静止帧而收到空事件。
+        //
+        // 相机比较放在最后：前面任何一步（尤其是 MVT 重建）都可能间接改变相机
+        // 或文档，最后统一比较能保证只发一条。
         let tile_counts = (self.tiles.pending(), self.tiles.resident_tiles());
         if tile_counts != self.last_tile_counts {
             self.last_tile_counts = tile_counts;
@@ -2512,10 +3274,17 @@ impl Viewer {
         }
     }
 
-    /// Render the current scene into `color_view` (a surface or any other
-    /// render attachment) using the viewer's depth buffer. Submits the command
-    /// buffer; the caller presents.
+    /// 把当前场景渲染进 `color_view`（surface 或任何其它渲染附件），共用查看器
+    /// 的深度缓冲。只提交命令缓冲区；上屏由调用方负责。
+    ///
+    /// 参数 `color_view` 由宿主持有（独立窗口来自交换链纹理）。方法只读场景，
+    /// 因此接收 `&self`——可以在持有 viewer 的不可变借用时调用。
+    ///
+    /// 布局（深度/颜色附件）由 `Renderer` 内部按 `self.mode` 决定，所以调用方
+    /// 不需要关心 2D/3D 的差异。
     pub fn render_to_view(&self, color_view: &wgpu::TextureView) {
+        // 每次渲染都新建 encoder：与复用相比多一次分配，但避免了跨帧状态泄漏，
+        // 也让 submit 的边界与“一帧”严格对齐。
         let mut encoder = self
             .gpu
             .device
@@ -2535,17 +3304,25 @@ impl Viewer {
         self.gpu.queue.submit(Some(encoder.finish()));
     }
 
-    /// Advance the scene one frame and render it offscreen, returning the pixels
-    /// as tightly packed RGBA8.
+    /// 推进一帧并把场景渲染到离屏目标，返回紧凑排列的 RGBA8 像素。
     ///
-    /// This blocks on the GPU readback (`map_async` + `device.poll`), so call it
-    /// from a worker thread, never from a UI executor.
+    /// 它会先调用 [`Viewer::update`]（所以调用方不必自己更新），再回调
+    /// [`crate::screenshot::render_rgba_into`]。
+    ///
+    /// 阻塞：内部会等待 GPU 完成（`map_async` + `device.poll`），必须从工作线程
+    /// 调用，绝不能在 UI 执行器里调用。错误被转成字符串返回，不会 panic。
     pub fn render_rgba(&mut self) -> Result<FrameRgba, String> {
+        // 时间取 `started.elapsed()` 而不是宿主传入：嵌入宿主没有自己的时钟，
+        // 用查看器自己的时钟能保证动画连续。
         let time = self.started.elapsed().as_secs_f32();
         self.update(time);
+        // 图像填充的纹理必须在渲染前绑定；`update` 只保证文档/几何是最新的，
+        // 图集纹理绑定是渲染侧的前置条件。
         if let Some((id, image)) = self.plot.document().first_image_pattern() {
             self.renderer.set_plot_image(&self.gpu, id, image);
         }
+        // 尺寸由 `self.target` 决定（随 `resize` 重建），这里只负责把回读错误
+        // 包成字符串，保持与 [`Viewer::new`] 一致的错误风格。
         screenshot::render_rgba_into(
             &self.gpu,
             &self.target,
@@ -2559,35 +3336,50 @@ impl Viewer {
         .map_err(|error| format!("render offscreen frame: {error}"))
     }
 
-    /// Frames rendered through [`Viewer::update`].
+    /// 经过 [`Viewer::update`] 的帧数。
+    ///
+    /// 由 `render_rgba` 与会话式渲染共同推进，可用于估算动画进度或诊断
+    /// “到底有没有在跑”。
     pub fn frames(&self) -> u64 {
         self.frames
     }
 
-    /// World copies of the plot geometry drawn in the last frame (0..=3).
+    /// 上一帧绘制的标绘几何世界拷贝数（0..=3）。
     ///
-    /// Zero means the view does not overlap any copy, so the plot pass must skip
-    /// its draws entirely — clamping this to one for display purposes is what
-    /// once left a stale uniform drawing the demo shapes at the screen edge.
+    /// 0 表示视野与任何拷贝都不重叠，标绘 pass 必须完全跳过绘制——为了显示
+    /// 目的把它钳到 1，曾经导致陈旧 uniform 在屏幕边缘画出演示图形。
     pub fn plot_copies(&self) -> usize {
         self.plot_copies
     }
 
-    /// Draw calls the layered plot emits for one world copy.
+    /// 分层标绘针对一个世界拷贝发出的绘制调用数。
+    ///
+    /// 用于 HUD/基准汇总：它只反映批次数，不乘以拷贝数。
     pub fn plot_draw_calls(&self) -> u32 {
         self.plot.draw_calls()
     }
 
-    // ── HUD fragments ────────────────────────────────────────────────────────
-    // The standalone window's title bar is the viewer's only status display.
-    // They live here (rather than in `app`) because they read the scene state
-    // the viewer owns; a host that wants a status line can call `hud` too.
+    // ── HUD 片段 ────────────────────────────────────────────────────────────
+    // 独立窗口的标题栏是查看器唯一的状态展示位。这些片段放在这里（而不是
+    // `app`）是因为它们读取的是查看器拥有的场景状态；想要状态行的宿主也可以
+    // 直接调用 `hud`。
+    //
+    // 日志稳定性约定：这些字符串会被验收脚本 grep/比对，因此字段顺序与分隔符
+    // 属于外部契约。新增字段只能追加在末尾，且不要改动已有的 `键=值` 拼写。
+    // 数字格式统一保留固定小数位，避免“有时 3 位有时 4 位”导致比对抖动。
 
+    /// 标绘几何与文档的统计快照。
+    ///
+    /// 返回 `Copy` 的小结构（三角形/顶点/线段/点计数与最近耗时），调用方拿到的
+    /// 是值而不是借用，因此可以在同一次调用里继续读文档。
     pub fn plot_stats(&self) -> PlotStats {
         self.plot.stats
     }
 
-    /// HUD fragment for the plot document selection.
+    /// 标绘文档选择状态的 HUD 片段。
+    ///
+    /// 有选择时给出 `类型#id @序号 undo N`；无选择时给出图形总数与撤销深度。
+    /// 序号用 `usize::MAX` 兜底，表示“文档里找不到它”（例如刚被级联删除）。
     pub fn plot_hud(&self) -> String {
         let document = self.plot.document();
         match (document.selected(), document.selected_ref()) {
@@ -2606,8 +3398,10 @@ impl Viewer {
         }
     }
 
-    /// HUD fragment for the MVT overlay (empty when no MVT source is
-    /// configured).
+    /// MVT 叠加层的 HUD 片段（未配置 MVT 源时为空串）。
+    ///
+    /// 有失败瓦片时额外给出 `Nerr`，这样用户能区分“还没加载完”和“请求一直
+    /// 失败”。片段以 `" | "` 开头，便于直接拼到标题后面。
     pub fn mvt_hud(&self) -> String {
         let Some(mvt) = self.mvt.as_ref() else {
             return String::new();
@@ -2626,7 +3420,11 @@ impl Viewer {
         }
     }
 
-    /// Exit-summary fragment for the MVT overlay.
+    /// MVT 叠加层的退出汇总片段。
+    ///
+    /// 比 HUD 详细得多：瓦片/要素/图层计数、跳过与挖洞数量、合并后的图形数、
+    /// 本地与在线来源分布、请求/错误/淘汰/重建计数以及合并/更新耗时。未配置
+    /// 时返回固定串 `"mvt: off"`，让汇总日志的字段位置保持稳定。
     pub fn mvt_summary(&self) -> String {
         let Some(mvt) = self.mvt.as_ref() else {
             return "mvt: off".to_string();
@@ -2656,8 +3454,16 @@ impl Viewer {
         )
     }
 
-    /// The one-line status string the standalone window puts in its title bar.
+    /// 独立窗口标题栏用的一行状态串。
+    ///
+    /// 参数 `fps` 与 `frame_ms` 由宿主计算后传入（查看器不自己统计帧率），
+    /// 返回值包含模式、图标数、标绘规模、选择/撤销状态、瓦片与图层、以及 MVT
+    /// 片段。两种模式的字段不同：2D 报目标层级，3D 报可见/精确/兜底瓦片与顶点数。
+    ///
+    /// 该字符串也是验收日志的一部分，格式变化需要同步更新脚本。
     pub fn hud(&self, fps: f32, frame_ms: f32) -> String {
+        // 统一在入口处取快照，避免格式化表达式里反复借用场景（也保证同一行
+        // 里的数字来自同一帧）。
         let tiles = self.tiles.resident_tiles();
         let layers = self.tiles.used_layers();
         let plot = self.plot_stats();
@@ -2699,10 +3505,27 @@ impl Viewer {
         }
     }
 
-    // ── Plot editing internals ───────────────────────────────────────────────
+    // ── 标绘编辑内部实现 ──────────────────────────────────────────────────
+    //
+    // 这一组方法只在 `mouse_down_button`/`mouse_up_button`/`key_down` 内部调用，
+    // 负责把“输入”翻译成文档事务。对外可见的行为由那些入口保证，因此这里的
+    // 函数不重复做命中优先级判断。
+    //
+    // 事务规则（三条实现都必须遵守）：
+    // 1. 开始拖拽时若文档返回“已开启事务”，则必须记录 `transaction = true`；
+    // 2. 结束时移动过就 commit、没移动就 cancel，二选一，不能两头都不做；
+    // 3. 中途被打断（模式切换）时走 commit，把已完成的部分固化成一个步骤。
+    //
+    // 这些规则保证“一次用户手势 = 至多一个撤销步骤”，也保证撤销栈里不会出现
+    // 空操作。
 
-    /// Left-button press: pick a shape and start dragging it; otherwise behave
-    /// exactly like the old camera drag.
+    /// 左键按下：拾取一个图形并开始拖拽它；否则与旧的相机拖拽完全相同。
+    ///
+    /// 命中时先选中，再尝试 `begin_drag`（文档层依据光标位置与图形类型决定
+    /// 拖拽语义，例如多边形整体平移）。投影失败或拖拽起点不可解时只选中不拖拽，
+    /// 并记录一条 warn——用户至少能看到选中反馈。
+    ///
+    /// 参数 `cursor` 是物理像素坐标；空处点击会清空选择。
     fn press_plot(&mut self, cursor: [f32; 2]) {
         let Some(projection) = self.projection() else {
             return;
@@ -2740,7 +3563,10 @@ impl Viewer {
         }
     }
 
-    /// Finish a shape drag, committing one undo step when it actually moved.
+    /// 结束图形拖拽；确实移动过时提交为一个撤销步骤。
+    ///
+    /// `end_drag` 返回被拖拽的元素 id（没有拖拽时为 `None`）；这里只负责记录
+    /// 一条 info 日志（含编辑数与撤销深度），提交/回滚由文档层决定。
     fn release_plot(&mut self) {
         let Some(id) = self.plot.end_drag() else {
             return;
@@ -2759,6 +3585,10 @@ impl Viewer {
         );
     }
 
+    /// Delete/Backspace 的实现：优先删除多选集，否则退回旧的“删除当前图形”。
+    ///
+    /// 两层结构是为了兼容：多选是后加的能力，旧路径（`plot.delete_selected`）
+    /// 仍然被宿主与测试使用。两条路径都只记录日志，不返回结果。
     fn delete_selected_plot(&mut self) {
         if !self.selected_ids.is_empty() {
             let removed = self.delete_selected_elements();
@@ -2778,7 +3608,10 @@ impl Viewer {
         }
     }
 
-    /// Undo the newest element transaction, otherwise the legacy shape undo.
+    /// 撤销：优先撤销最新的元素事务，没有事务时退回旧的图形级撤销。
+    ///
+    /// 返回是否真的撤销了内容（`false` 表示没有可撤销的历史）。两层撤销栈
+    /// 分开维护，但对外表现为“Ctrl+Z 总是撤销最近一次操作”。
     pub fn undo(&mut self) -> bool {
         if self.plot.document().element_undo_depth() > 0 {
             return self.plot.document_mut().undo_element_edit();
@@ -2786,7 +3619,10 @@ impl Viewer {
         self.plot.undo()
     }
 
-    /// Redo the newest element transaction.
+    /// 重做最新的元素事务。
+    ///
+    /// 只有元素事务支持重做（旧的图形级撤销栈没有重做），因此没有可重做内容时
+    /// 直接返回 `false`，不会“误重做”别的操作。
     pub fn redo(&mut self) -> bool {
         if self.plot.document().element_redo_depth() == 0 {
             return false;
@@ -2794,6 +3630,8 @@ impl Viewer {
         self.plot.document_mut().redo_element_edit()
     }
 
+    /// Ctrl+Z 的实现：调用 [`Viewer::undo`] 并记录结果日志（无内容可撤时说明
+    /// 原因，而不是静默失败）。
     fn undo_plot(&mut self) {
         if self.undo() {
             log::info!(
@@ -2807,6 +3645,16 @@ impl Viewer {
     }
 }
 
+/// 校验一份相机状态是否可应用。
+///
+/// 规则：经度必须有限（允许任意值，因为经度天然按 360 环绕），纬度必须有限且
+/// 落在 `-90..=90`，高度必须有限且为正。只做“可表达性”检查，不做范围钳制——
+/// 钳制由 [`Viewer::apply_view_state`] 按 [`CameraConstraints`] 完成。
+///
+/// 返回 `Err` 时区分中心问题与高度问题，调用方通常直接把它传回宿主。
+///
+/// 为什么允许经度任意：经度 200° 与 -160° 是同一个点，拒绝它会让“从接缝右侧
+/// 绕到左侧”的飞行被误判为非法；经度的归一化由相机内部完成。
 fn validate_view(view: &ViewState) -> Result<(), ViewError> {
     if !view.center[0].is_finite()
         || !view.center[1].is_finite()
@@ -2820,8 +3668,13 @@ fn validate_view(view: &ViewState) -> Result<(), ViewError> {
     Ok(())
 }
 
-/// `EW_GIS_PLOT_LAYERS=1` adds the layered demonstration elements (two layers,
-/// one group, a hovered line and a selected area) to the demo document.
+/// `EW_GIS_PLOT_LAYERS=1` 时给演示文档叠加“图层模型”的示例内容：两个图层、
+/// 一个分组、一条悬停线和一个选中面。
+///
+/// 这是给图层/分组/强调等较新能力准备的验收开关；默认关闭，避免默认运行的表现
+/// 与历史版本不同。空串也被视为关闭（`!= "0" && !is_empty` 的语义）。
+///
+/// 只读取环境变量、没有副作用，因此在 `with_gpu` 里可以安全地提前调用。
 fn plot_layers_enabled() -> bool {
     match std::env::var("EW_GIS_PLOT_LAYERS") {
         Ok(value) => value != "0" && !value.is_empty(),
@@ -2829,13 +3682,19 @@ fn plot_layers_enabled() -> bool {
     }
 }
 
-/// Build the static plot shapes from the built-in demo group plus every
-/// GeoJSON/Shapefile import. A missing or broken file is logged and skipped:
-/// the map still starts.
+/// 由内置演示图形加上全部 GeoJSON/Shapefile 导入，构造静态标绘图形集合。
 ///
-/// The shapes are kept because the MVT overlay merges into a fresh document
-/// whenever its visible tile set changes.
+/// 单个文件缺失或损坏只记录日志并跳过：地图仍要能启动，验收也不应因为一个可选
+/// 数据文件而整体失败。
+///
+/// 这些图形会被保留下来，因为 MVT 叠加层每次可见瓦片集变化时都要在“静态图形 +
+/// 叠加层”之上重建一份新文档。
+///
+/// 参数 `options` 提供 `demo`/`geojson`/`shapefiles`。返回合并后的
+/// [`DemoShapes`]；导入失败的部分不会出现在结果里，失败原因在日志中。
 fn load_plot_shapes(options: &ViewerOptions) -> DemoShapes {
+    // 记录起始时刻，最后一行日志给出导入总耗时；对几十万要素的文件，这个数字
+    // 是判断“启动慢是不是因为导入”的唯一线索。
     let started = Instant::now();
     let mut shapes = if options.demo {
         DemoShapes::demo()
@@ -2849,16 +3708,19 @@ fn load_plot_shapes(options: &ViewerOptions) -> DemoShapes {
         .chain(options.shapefiles.iter())
         .collect();
     for path in &paths {
-        // The loader dispatches on the extension, so `--shape` and `--geojson`
-        // both go through one path and share its error text.
+        // 加载器按扩展名分派，所以 `--shape` 与 `--geojson` 共用一条路径与
+        // 同一套错误文本，不会出现两种格式的两套诊断。
         match data::load_file(path) {
             Ok(loaded) => {
+                // 每个文件一行 summary，便于把“哪个文件贡献了多少图形”对上号。
                 log::info!("vector {}: {}", path.display(), loaded.summary());
                 imported.merge(loaded);
             }
             Err(error) => log::error!("vector import failed: {error}"),
         }
     }
+    // 加载器把非致命问题（跳过要素、丢弃洞、达到上限）收集在 `warnings` 里，
+    // 这里统一输出，避免每个文件各打一遍。
     for warning in &imported.warnings {
         log::warn!("vector import: {warning}");
     }
@@ -2887,15 +3749,24 @@ fn load_plot_shapes(options: &ViewerOptions) -> DemoShapes {
     shapes
 }
 
-/// Replace the plot document with the static shapes merged with the MVT
-/// overlay.
+/// 用“静态图形 + MVT 叠加层”的合并结果替换标绘文档。
 ///
-/// The document owns selection and undo history, so a visible-tile change resets
-/// them (the overlay is read-only data, not an editable document). The merged
-/// document goes through the same batched plot path as an import: no extra draw
-/// call, and `PlotScene::update` rebuilds the three buffers on the next call.
+/// 文档自己持有选择与撤销历史，因此可见瓦片集变化会把它们重置（叠加层是只读
+/// 数据，不是可编辑文档）。合并后的文档走与导入相同的批量标绘路径：不增加额外
+/// 绘制调用，`PlotScene::update` 会在下一次调用时重建三组缓冲。
+///
+/// 参数：`mvt` 提供合并后的叠加图形，`base` 是静态图形，`plot` 是被替换的场景。
+/// 达到 `MAX_MERGED_SHAPES` 上限时丢弃多余叠加图形并记录 warn——宁可画不全也
+/// 不让内存无界增长。
+///
+/// 为什么整体替换而不是增量更新：叠加层的图形集合由“当前可见瓦片”决定，瓦片
+/// 进出时增删量不确定；整体替换只需一次重建，远小于维护增量状态的复杂度，而且
+/// 天然避免残留图形。
 fn sync_mvt_plot(mvt: &MvtLayer, base: &DemoShapes, plot: &mut PlotScene) {
+    // 记录替换前的选择状态：仅用于在日志里提醒“选择被重置了”，因为文档替换
+    // 会连带清空选择与撤销历史。
     let selected = plot.document().selected().is_some();
+    // 合并时按上限截断，`dropped` 是超出上限被丢弃的叠加图形数。
     let (shapes, dropped) =
         mvt_layer::merge_shapes(base, mvt.merged(), mvt_layer::MAX_MERGED_SHAPES);
     let static_count = mvt_layer::shape_count(base);
@@ -2929,6 +3800,24 @@ fn sync_mvt_plot(mvt: &MvtLayer, base: &DemoShapes, plot: &mut PlotScene) {
 mod tests {
     use super::*;
 
+    // 测试分两类：
+    //
+    // * 纯逻辑测试（缓动、钳制、校验、滚轮钳制）不需要 GPU，任何环境都会跑；
+    // * `#[ignore]` 的端到端测试需要可用的 GPU 适配器，用
+    //   `cargo test -p ew_gis -- --ignored` 手动运行。它们覆盖“真实渲染 + 回读”
+    //   这条路径——没有 GPU 的 CI 机器上 `Viewer::new` 会返回错误，测试因此
+    //   直接返回（而不是失败），因为“没有 GPU”本身是合法环境。
+    //
+    // 命名沿用仓库约定 `should_<expected>_when_<condition>` 的历史写法（这些名字
+    // 早于约定引入，重命名会让外部脚本里的过滤器失效，故保留）。
+    //
+    // 断言风格：尽量断言“可区分”的量（不同像素、不同顶点、不同错误变体），
+    // 而不是“非空/不报错”，否则回归时测试仍然通过。
+
+    /// 四条缓动曲线都必须满足端点精确、值域在 `0..=1`，且 InOut 在中点前后
+    /// 分别“慢于/快于”线性。
+    ///
+    /// 端点精确是飞行能落地的关键；值域保证插值不会越界到目标之外。
     #[test]
     fn easing_curves_have_endpoints_and_are_monotone() {
         for easing in [
@@ -2946,6 +3835,11 @@ mod tests {
         assert!(Easing::EaseInOut.apply(0.75) > 0.75);
     }
 
+    /// 高度上下限反转的约束必须被识别为非法。
+    ///
+    /// 这里只断言构造出来的值本身就是反转的：真正的拒绝发生在
+    /// `set_camera_constraints`，而构造 `Viewer` 需要 GPU，因此该用例保持纯逻辑、
+    /// 不实例化查看器也能表达“这种组合不可能合法”。
     #[test]
     fn camera_constraints_reject_invalid_ranges() {
         let constraints = CameraConstraints {
@@ -2953,10 +3847,14 @@ mod tests {
             max_altitude_m: 5_000.0,
             ..CameraConstraints::default()
         };
-        // No viewer needed for the range check itself.
+        // 范围检查本身不需要查看器实例：非法组合直接构造出来即可断言。
         assert!(constraints.min_altitude_m > constraints.max_altitude_m);
     }
 
+    /// `validate_view` 必须接受合法状态，并分别以 `InvalidCenter` 拒绝越界纬度
+    /// 与 NaN 经度、以 `InvalidAltitude` 拒绝零高度。
+    ///
+    /// 三个错误分支各有独立断言，避免“只要有一个检查生效就通过”的假阳性。
     #[test]
     fn view_state_validation_rejects_bad_centers_and_altitudes() {
         let valid = ViewState {
@@ -2988,6 +3886,10 @@ mod tests {
         );
     }
 
+    /// 单次滚轮事件的突发钳制：±1 与小数原样保留，超过 1 的突发被压到 1。
+    ///
+    /// 这三类输入分别对应“正常一格”“驱动突发”“精密滚轮”，任何一类被改坏都会
+    /// 让滚轮手感明显异常。
     #[test]
     fn wheel_bursts_count_as_one_notch() {
         assert_eq!(wheel_notches(1.0), 1.0);
@@ -3005,17 +3907,22 @@ mod tests {
         );
     }
 
+    /// 滚轮缓动必须是“按比例 + 按时钟结束”：进度在缓动窗口结束时精确到 1，
+    /// 中途缓出，且 `glide_value` 的等进度步长对应等比的距离。
+    ///
+    /// 断言包含单调性、不越过目标、退化输入（0 起点）返回目标而不是 NaN——后者
+    /// 是曾经出现过的除零隐患。
     #[test]
     fn wheel_glide_is_ratio_based_and_ends_on_the_clock() {
-        // Progress is zero at the event, one after the glide window, and eased
-        // out so the picture decelerates into the target.
+        // 事件时刻进度为 0，缓动窗口结束后为 1，且中途缓出，因此画面是
+        // 逐渐减速进入目标的。
         assert_eq!(glide_progress(0.0), 0.0);
         assert_eq!(glide_progress(ZOOM_GLIDE_SECONDS), 1.0);
         assert_eq!(glide_progress(ZOOM_GLIDE_SECONDS * 4.0), 1.0);
         assert!(glide_progress(ZOOM_GLIDE_SECONDS * 0.5) > 0.5);
 
-        // The interpolation is geometric: equal progress steps are equal ratios,
-        // which is what keeps one notch feeling the same at every altitude.
+        // 插值是几何的：等长的进度步长对应相等的比例，这正是“一格滚轮在任何
+        // 高度手感都一样”的原因。
         let start = 20_000_000.0;
         let target = 10_000_000.0;
         assert!((glide_value(start, target, 0.0) - start).abs() < 1.0e-6);
@@ -3025,21 +3932,18 @@ mod tests {
         let three_quarter = glide_value(start, target, 0.75);
         assert!((quarter / start - half / quarter).abs() < 1.0e-9);
         assert!((half / quarter - three_quarter / half).abs() < 1.0e-9);
-        // Monotone, and never past the target.
+        // 单调且不越过目标。
         assert!(start > quarter && quarter > half && half > three_quarter);
         assert!(three_quarter > target);
-        // Degenerate inputs fall back to the target instead of producing NaN.
+        // 退化输入退回目标值，而不是产生 NaN。
         assert_eq!(glide_value(0.0, target, 0.5), target);
     }
 
-    /// The headless viewer builds a real GPU scene and returns a frame of the
-    /// requested size with pixels in it.
+    /// 无头查看器能构建真实 GPU 场景，并返回指定尺寸、且含非黑像素的一帧。
     ///
-    /// Gated behind `--ignored` because it needs a working GPU adapter: a
-    /// headless CI machine may have none, and in that case `Viewer::new` returns
-    /// an error instead of a viewer (which is exactly the error the embedded
-    /// window displays rather than crashing). Run it by hand after touching the
-    /// viewer or the readback:
+    /// 用 `#[ignore]` 门控，因为它需要可用的 GPU 适配器：无头的 CI 机器可能没有，
+    /// 此时 `Viewer::new` 返回错误而不是查看器（嵌入式窗口会把该错误显示出来而
+    /// 不是崩溃）。改动查看器或回读逻辑后手动运行：
     ///
     /// ```text
     /// cargo test -p ew_gis -- --ignored viewer
@@ -3054,8 +3958,8 @@ mod tests {
         }) {
             Ok(viewer) => viewer,
             Err(error) => {
-                // No GPU on this machine: the contract is a clean error, not a
-                // panic, so there is nothing else to assert.
+                // 这台机器没有 GPU：契约是“干净地返回错误而不是 panic”，
+                // 因此没有别的可断言，直接跳过。
                 eprintln!("[ew_gis] headless viewer unavailable on this machine: {error}");
                 return;
             }
@@ -3072,15 +3976,17 @@ mod tests {
             "the frame is entirely black: the scene did not reach the offscreen target"
         );
 
-        // A resize reallocates the target, and the next frame follows it.
+        // 改变尺寸会重新分配离屏目标，下一帧必须跟随新尺寸。
         viewer.resize(320, 200);
         let frame = viewer.render_rgba().expect("frame after resize");
         assert_eq!((frame.width, frame.height), (320, 200));
         assert_eq!(frame.bytes.len(), (320 * 200 * 4) as usize);
     }
 
-    /// A viewer created headless never has a surface: nothing here may try to
-    /// acquire a swapchain texture.
+    /// 无头查看器从不拥有 surface：这里所有操作都不得尝试获取交换链纹理。
+    ///
+    /// 断言的是“能设置状态、取景、模拟一次点击并更新一帧而不 panic”，从而守住
+    /// 嵌入式宿主的核心契约：没有窗口也能跑完整帧。
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_exposes_view_state_and_events() {
@@ -3126,6 +4032,11 @@ mod tests {
         let _ = viewer.drain_events();
     }
 
+    /// 10 万条线段的一帧必须在预算内完成，且画面上确实有内容。
+    ///
+    /// 该用例盯的是批处理与三角化的性能拐点：它把 10 万条线一次性加进文档，
+    /// 更新一帧并回读，断言总耗时 < 15 s。超时通常意味着某处退化成了逐图元
+    /// 提交或每帧重建。
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_renders_one_hundred_thousand_lines() {
@@ -3158,6 +4069,11 @@ mod tests {
         eprintln!("100k lines frame: {elapsed:.2} s");
     }
 
+    /// 用图像填充的矩形必须真的采样到图集纹理，且替换活动位图后 GPU 纹理缓存
+    /// 必须失效（前后两帧像素不同）。
+    ///
+    /// 第二个断言是关键：只比较“有没有颜色”无法发现缓存未失效的 bug——两帧都会
+    /// 有颜色，只是内容一样。
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_samples_an_image_fill_texture() {
@@ -3203,7 +4119,7 @@ mod tests {
                 .any(|pixel| pixel[0] > 0 && pixel[1] > 0)
         );
 
-        // Replacing the active bitmap must invalidate the GPU texture cache.
+        // 替换活动位图必须让 GPU 纹理缓存失效，否则第二帧会与第一帧相同。
         viewer
             .document_mut()
             .add_image_pattern_rgba(1, 1, vec![0, 255, 0, 255])
@@ -3212,6 +4128,10 @@ mod tests {
         assert_ne!(frame.bytes, replaced.bytes);
     }
 
+    /// 10 万个点标记的一帧必须在预算内完成（< 10 s）且画面非空。
+    ///
+    /// 点比线更依赖实例化：该用例用于守住“点标记走实例缓冲而不是逐点提交”的
+    /// 性能契约。
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_renders_one_hundred_thousand_points() {
@@ -3244,6 +4164,10 @@ mod tests {
         eprintln!("100k points frame: {elapsed:.2} s");
     }
 
+    /// 拖动选中面的角点控制柄必须缩放几何，且一次 `undo` 能精确恢复原顶点。
+    ///
+    /// “精确恢复”同时验证了两件事：拖拽以按下时的快照为基准（不会累积误差），
+    /// 以及整个拖拽只形成一个撤销事务。
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_scales_a_selected_area() {
@@ -3281,6 +4205,10 @@ mod tests {
         assert_eq!(viewer.document().element_vertices(area).unwrap(), before);
     }
 
+    /// 拖动选中线的顶点控制柄必须移动该顶点，且 `undo` 恢复原值。
+    ///
+    /// 先断言 `vertex_at` 能在该像素命中 `(line, 0)`，再模拟按下/移动/松开；这样
+    /// 失败时能区分“控制柄没画出来”和“拖拽没生效”。
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_drags_a_vertex_handle() {
@@ -3316,6 +4244,10 @@ mod tests {
         assert_eq!(restored, vertex);
     }
 
+    /// 南极附近的扇区必须能渲染出来并成功截图。
+    ///
+    /// 极区是投影奇点：纬线汇聚、三角化容易出现退化三角形。该用例把相机放到
+    /// 南极点正上方，断言画面非空，并把 PNG 写到临时目录供人工检查。
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_renders_a_polar_sector() {
@@ -3347,6 +4279,11 @@ mod tests {
         eprintln!("polar capture: {}", path.display());
     }
 
+    /// 扇区 + 图标 + PNG 截图 + GeoJSON 导出的端到端用例。
+    ///
+    /// 覆盖宿主常用的“先放一个业务图形、再放一个运行时注册的 SVG 图标、最后导出
+    /// 成果”的完整链路：断言导出文本包含业务 id、PNG 文件非空。临时目录用完
+    /// 即删，不污染工作区。
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_renders_sector_and_exports() {
@@ -3384,11 +4321,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 无头上下文没有 surface。
+    ///
+    /// 构建上下文需要 GPU，所以这里只检查 API 的“形状”：`surface` 字段正是宿主
+    /// 用来分支的 `Option`。用闭包取出引用即可让编译器确认类型，不需要真的创建
+    /// 上下文。
     #[test]
     fn headless_context_has_no_surface() {
-        // Construction needs a GPU, so only the shape of the API is checked
-        // here: the surface field is the `Option` the app matches on.
-        fn surface(ctx: &GpuContext) -> Option<&wgpu::Surface<'static>> {
+        // 构建上下文需要 GPU，所以这里只检查 API 的“形状”：`surface` 字段
+        // 正是 `app` 用来分支的那个 `Option`。
+        /// 从 GPU 上下文取得窗口 surface；headless 目标没有 surface 时返回 `None`。
+fn surface(ctx: &GpuContext) -> Option<&wgpu::Surface<'static>> {
             ctx.surface.as_ref()
         }
         let _ = surface;
