@@ -40,18 +40,25 @@
 
 mod renderer;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ew_gis::menu::{CommandId, CommandTarget, MenuModifiers, MenuNode, MenuNodeKind, MenuProvider, ResolvedMenu};
+#[cfg(test)]
+use ew_gis::menu::{MenuPointer, MenuTarget};
 use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::ViewerKey;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
     Action, App, AppContext as _, AsyncWindowContext, Bounds, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent, MouseButton, ObjectFit, Pixels,
-    Point, Render, RenderImage, ScrollDelta, Size, TitlebarOptions, WeakEntity, Window, WindowBounds,
-    WindowOptions, actions, div, img, prelude::*, px, size,
+    ClipboardItem, DismissEvent, FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent, MouseButton,
+    ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta, Size, TitlebarOptions, WeakEntity,
+    Window, WindowBounds, WindowOptions, actions, anchored, deferred, div, img, prelude::*, px, size,
 };
+use ui::{ContextMenu, ContextMenuEntry, ContextMenuSubmenu};
 use smallvec::SmallVec;
 use ui::IconName;
 use workspace::dock::{DockPosition, PanelEvent};
@@ -61,7 +68,10 @@ actions!(ew_gis, [TogglePanel]);
 
 #[cfg(target_os = "windows")]
 use ew_gis::gpu::shared::SharedFrame;
-use renderer::{FrameFeed, FrameMessage, Renderer, ViewerInput};
+use renderer::{FrameFeed, FrameMessage, MenuFeed, MenuMessage, Renderer, ViewerInput};
+
+type HostMenuHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type HostCommandRegistry = Rc<RefCell<HashMap<CommandId, HostMenuHandler>>>;
 
 /// `ZED_EW_GIS_OPEN` — `1`/anything but `0` opens the viewer when Zed starts.
 pub const ENV_OPEN: &str = "ZED_EW_GIS_OPEN";
@@ -123,6 +133,11 @@ pub fn open(cx: &mut App) {
     }
 }
 
+/// 等待渲染线程完成命中测试的一次右键请求。
+struct PendingMenu {
+    token: u64,
+}
+
 /// GPUI view that shows the newest frame the renderer has published.
 pub struct EwGisView {
     /// The frame currently on screen.
@@ -141,6 +156,22 @@ pub struct EwGisView {
     /// to stop and joins it, which is what closing the window does. The frame
     /// side is handed to the collector task at startup.
     renderer: Option<Renderer>,
+    /// Menu responses from the renderer thread.
+    menu_feed: Option<MenuFeed>,
+    /// Provider 在渲染线程启动前注册时先缓存，启动后统一发送。
+    pending_menu_providers: Vec<Arc<dyn MenuProvider>>,
+    /// GPUI 宿主命令表；由菜单项里的 `CommandTarget::Host` 使用。
+    host_commands: HostCommandRegistry,
+    /// Probe 已发出、等待渲染线程命中的菜单。
+    pending_menu: Option<PendingMenu>,
+    /// 已解析但尚未在下一帧构建成 GPUI 菜单的树。
+    opened_menu: Option<ResolvedMenu>,
+    /// 当前显示的 GPUI 右键菜单。
+    context_menu: Option<Entity<ContextMenu>>,
+    /// 菜单锚点，使用 GPUI 窗口逻辑像素。
+    menu_anchor: Point<Pixels>,
+    /// 最近一次 probe 的 token，用于丢弃过期响应。
+    menu_token: u64,
     /// A sender for input events, cloned into each event handler.
     ///
     /// Lock-free and cloneable, so a mouse move never takes a lock the paint
@@ -192,6 +223,14 @@ impl EwGisView {
             shared: None,
             error: None,
             renderer: None,
+            menu_feed: None,
+            pending_menu_providers: Vec::new(),
+            host_commands: Rc::new(RefCell::new(HashMap::new())),
+            pending_menu: None,
+            opened_menu: None,
+            context_menu: None,
+            menu_anchor: Point::default(),
+            menu_token: 0,
             input: None,
             requested_size: (0, 0),
             presented_size: (0, 0),
@@ -203,6 +242,86 @@ impl EwGisView {
         }
     }
 
+    /// 把异步 probe 结果构建成 GPUI ContextMenu，并订阅 dismiss。
+    fn prepare_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(resolved) = self.opened_menu.take() else {
+            return;
+        };
+        if resolved.is_empty() {
+            return;
+        }
+        let token = self.pending_menu.take().map(|pending| pending.token).unwrap_or(0);
+        let menu = build_context_menu(
+            resolved,
+            self.input.clone(),
+            token,
+            self.host_commands.clone(),
+            window,
+            cx,
+        );
+        let weak = cx.entity().downgrade();
+        let menu_for_dismiss = menu.clone();
+        window
+            .subscribe(&menu_for_dismiss, cx, move |_menu, _: &DismissEvent, window, cx| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.context_menu = None;
+                    view.pending_menu = None;
+                    view.opened_menu = None;
+                    view.focus_handle.focus(window, cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+        let focus = menu.focus_handle(cx);
+        window.on_next_frame(move |window, _cx| {
+            window.on_next_frame(move |window, cx| {
+                window.focus(&focus, cx);
+            });
+        });
+        self.context_menu = Some(menu);
+        cx.notify();
+    }
+
+    #[allow(dead_code)]
+    /// 注册一个右键菜单 provider。
+    ///
+    /// 渲染线程已经启动时通过 input 通道发送；尚未启动时先缓存，等
+    /// `ensure_renderer` 创建 viewer 后统一注入。provider 本身运行在渲染
+    /// 线程，不能持有 GPUI 实体。
+    pub fn register_menu_provider(&mut self, provider: Arc<dyn MenuProvider>) {
+        if let Some(input) = &self.input {
+            let _ = input.unbounded_send(ViewerInput::RegisterMenuProvider(provider));
+        } else {
+            self.pending_menu_providers.push(provider);
+        }
+    }
+
+    #[allow(dead_code)]
+    /// 设置宿主菜单能力；用于让业务 provider 控制菜单项启用状态。
+    pub fn set_menu_capability(&mut self, name: impl Into<String>, enabled: bool) {
+        if let Some(input) = &self.input {
+            let _ = input.unbounded_send(ViewerInput::SetMenuCapability {
+                name: name.into(),
+                enabled,
+            });
+        }
+    }
+
+    #[allow(dead_code)]
+    /// 注册一个 GPUI 宿主菜单命令。
+    ///
+    /// 菜单 provider 只需提交 `CommandTarget::Host("...")`，点击时由这里的
+    /// handler 执行；handler 可以打开对话框、面板或调用 Zed action。
+    pub fn register_host_command(
+        &mut self,
+        id: impl Into<CommandId>,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        self.host_commands
+            .borrow_mut()
+            .insert(id.into(), Rc::new(handler));
+    }
+
     /// Start the renderer and its frame-collection task, once.
     fn ensure_renderer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.renderer.is_some() {
@@ -211,9 +330,15 @@ impl EwGisView {
 
         let (width, height) = self.frame_size(window);
         self.requested_size = (width, height);
-        let (renderer, feed) = Renderer::start_with(width, height, !self.embedded);
+        let (renderer, feed, menu_feed) = Renderer::start_with(width, height, !self.embedded);
         self.input = Some(renderer.input());
         self.renderer = Some(renderer);
+        self.menu_feed = Some(menu_feed);
+        for provider in self.pending_menu_providers.drain(..) {
+            if let Some(input) = &self.input {
+                let _ = input.unbounded_send(ViewerInput::RegisterMenuProvider(provider));
+            }
+        }
         log::info!("[ew-gis] starting the headless viewer at {width}x{height}");
 
         // Spawned through the entity, so the task receives an `AsyncApp` it can
@@ -222,6 +347,10 @@ impl EwGisView {
         // cannot block a paint.
         cx.spawn(async move |view, cx| collect_frames(view, feed, cx).await)
             .detach();
+        if let Some(menu_feed) = self.menu_feed.take() {
+            cx.spawn(async move |view, cx| collect_menus(view, menu_feed, cx).await)
+                .detach();
+        }
 
         // The shared-texture handshake is paced by the host's paint. If a
         // resize or a busy frame leaves the host holding the last frame, the
@@ -382,6 +511,195 @@ async fn collect_frames(view: WeakEntity<EwGisView>, mut feed: FrameFeed, cx: &m
     }
 }
 
+async fn collect_menus(
+    view: WeakEntity<EwGisView>,
+    mut feed: MenuFeed,
+    cx: &mut gpui::AsyncApp,
+) {
+    while let Some(message) = feed.next().await {
+        let _ = view.update(cx, |view, cx| {
+            match message {
+                MenuMessage::Opened { token, menu } => {
+                    let matches_pending = view
+                        .pending_menu
+                        .as_ref()
+                        .is_some_and(|pending| pending.token == token);
+                    if matches_pending {
+                        view.pending_menu = None;
+                        view.opened_menu = Some(menu);
+                        cx.notify();
+                    }
+                }
+                MenuMessage::CommandFinished { token, result } => {
+                    if let Err(error) = result {
+                        log::warn!("[ew-gis] menu command {token} failed: {error}");
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// 把 UI 无关的 `ResolvedMenu` 映射成 Zed 的 GPUI ContextMenu。
+fn build_context_menu(
+    resolved: ResolvedMenu,
+    input: Option<UnboundedSender<ViewerInput>>,
+    token: u64,
+    host_commands: HostCommandRegistry,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let tree = Arc::new(resolved);
+    let root = Arc::new(tree.root.clone());
+    let tree_for_build = tree.clone();
+    let input_for_build = input.clone();
+    ContextMenu::build(window, cx, move |menu, _window, _cx| {
+        add_menu_nodes(
+            menu,
+            &root,
+            tree_for_build.clone(),
+            input_for_build.clone(),
+            token,
+            host_commands.clone(),
+        )
+    })
+}
+
+fn add_menu_nodes(
+    mut menu: ContextMenu,
+    nodes: &[MenuNode],
+    tree: Arc<ResolvedMenu>,
+    input: Option<UnboundedSender<ViewerInput>>,
+    token: u64,
+    host_commands: HostCommandRegistry,
+) -> ContextMenu {
+    for node in nodes {
+        match &node.kind {
+            MenuNodeKind::Separator => {
+                menu = menu.separator();
+            }
+            MenuNodeKind::Header => {
+                menu = menu.header(node.label.clone());
+            }
+            MenuNodeKind::Action(command) | MenuNodeKind::ActionWithOptions { command, .. } => {
+                let entry = action_entry(
+                    node,
+                    command,
+                    &tree,
+                    input.clone(),
+                    token,
+                    host_commands.clone(),
+                    false,
+                    false,
+                );
+                menu = menu.item(entry);
+            }
+            MenuNodeKind::Toggle {
+                command,
+                checked,
+                keep_open,
+            } => {
+                let entry = action_entry(
+                    node,
+                    command,
+                    &tree,
+                    input.clone(),
+                    token,
+                    host_commands.clone(),
+                    *checked,
+                    *keep_open,
+                );
+                menu = menu.item(entry);
+            }
+            MenuNodeKind::Radio {
+                command, checked, ..
+            } => {
+                let entry = action_entry(
+                    node,
+                    command,
+                    &tree,
+                    input.clone(),
+                    token,
+                    host_commands.clone(),
+                    *checked,
+                    true,
+                );
+                menu = menu.item(entry);
+            }
+            MenuNodeKind::Submenu(children) => {
+                let children = Arc::new(children.clone());
+                let tree = tree.clone();
+                let input = input.clone();
+                let host_commands = host_commands.clone();
+                let submenu = ContextMenuSubmenu::new(node.label.clone(), move |menu, _window, _cx| {
+                    add_menu_nodes(menu, &children, tree.clone(), input.clone(), token, host_commands.clone())
+                });
+                menu = menu.item(submenu);
+            }
+            MenuNodeKind::Custom { .. } => {
+                let entry = ContextMenuEntry::new(node.label.clone()).disabled(true);
+                menu = menu.item(entry);
+            }
+        }
+    }
+    menu
+}
+
+fn action_entry(
+    node: &MenuNode,
+    command: &CommandTarget,
+    tree: &Arc<ResolvedMenu>,
+    input: Option<UnboundedSender<ViewerInput>>,
+    token: u64,
+    host_commands: HostCommandRegistry,
+    checked: bool,
+    _keep_open: bool,
+) -> ContextMenuEntry {
+    let mut entry = ContextMenuEntry::new(node.label.clone()).disabled(!node.enabled);
+    if checked {
+        entry = entry.toggleable(ui::IconPosition::Start, true);
+    }
+
+    match command {
+        CommandTarget::Plot(command) if node.enabled => {
+            let command = command.clone();
+            let input = input.clone();
+            let tree = tree.clone();
+            entry = entry.handler(move |_window, _cx| {
+                if let Some(input) = &input {
+                    let _ = input.unbounded_send(ViewerInput::MenuCommand {
+                        token,
+                        command: command.clone(),
+                        target: tree.target.clone(),
+                        selection: tree.selection.clone(),
+                        pointer: tree.pointer,
+                    });
+                }
+            });
+        }
+        CommandTarget::Host(command) if node.enabled => {
+            if let Some(handler) = host_commands.borrow().get(command).cloned() {
+                entry = entry.handler(move |window, cx| handler(window, cx));
+            } else if command.as_str() == "host.copy_coordinates" {
+                let pointer = tree.pointer;
+                entry = entry.handler(move |_window, cx| {
+                    if let Some([lon, lat]) = pointer.lonlat {
+                        cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                            "{lon:.6},{lat:.6}"
+                        )));
+                    }
+                });
+            } else {
+                entry = entry.disabled(true);
+            }
+        }
+        _ => {
+            entry = entry.disabled(true);
+        }
+    }
+    entry
+}
+
 impl Focusable for EwGisView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -391,6 +709,7 @@ impl Focusable for EwGisView {
 impl Render for EwGisView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_renderer(window, cx);
+        self.prepare_context_menu(window, cx);
 
         let image = self.image.clone();
         let error = self.error.clone();
@@ -408,6 +727,7 @@ impl Render for EwGisView {
             size: window.viewport_size(),
         });
         let fitted = fitted_size(view_bounds.size, frame);
+        let view_weak = cx.entity().downgrade();
 
         #[cfg(target_os = "windows")]
         let shared = self.shared;
@@ -480,10 +800,79 @@ impl Render for EwGisView {
                 },
             ))
             .child(content)
+            .when_some(self.context_menu.clone(), |root, menu| {
+                // 绝对定位的覆盖层不参与图片的 flex 布局；内部的 deferred
+                // 负责把菜单画在所有普通子元素之上。
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .child(
+                            deferred(
+                                anchored()
+                                    .snap_to_window_with_margin(px(8.))
+                                    .position(self.menu_anchor)
+                                    .child(div().occlude().child(menu)),
+                            )
+                            .with_priority(1),
+                        ),
+                )
+            })
+            .on_mouse_down(MouseButton::Right, {
+                let input = input.clone();
+                let view = view_weak.clone();
+                let view_bounds = view_bounds;
+                move |event, window, cx| {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    let position = viewer_position(
+                        local_position(event.position, view_bounds.origin),
+                        view_bounds.size,
+                        frame,
+                        scale,
+                    );
+                    let view = view.clone();
+                    let token = view
+                        .update(cx, |view, _| {
+                            view.menu_token = view.menu_token.wrapping_add(1);
+                            view.context_menu = None;
+                            view.opened_menu = None;
+                            view.menu_anchor = event.position;
+                            view.pending_menu = Some(PendingMenu {
+                                token: view.menu_token,
+                            });
+                            view.menu_token
+                        })
+                        .unwrap_or(0);
+                    forward(
+                        &input,
+                        ViewerInput::MenuProbe {
+                            token,
+                            x: position.x.as_f32(),
+                            y: position.y.as_f32(),
+                            modifiers: MenuModifiers {
+                                ctrl: event.modifiers.control,
+                                shift: event.modifiers.shift,
+                                alt: event.modifiers.alt,
+                                meta: event.modifiers.platform,
+                            },
+                        },
+                    );
+                }
+            })
             .on_mouse_down(MouseButton::Left, {
                 let input = input.clone();
                 let focus_handle = focus_handle.clone();
+                let view = view_weak.clone();
                 move |event, window, cx| {
+                    if view
+                        .update(cx, |view, _| view.context_menu.is_some())
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
                     focus_handle.focus(window, cx);
                     let position = viewer_position(
                         local_position(event.position, view_bounds.origin),
@@ -520,13 +909,27 @@ impl Render for EwGisView {
             })
             .on_mouse_up(MouseButton::Left, {
                 let input = input.clone();
-                move |_event, _window, _cx| {
+                let view = view_weak.clone();
+                move |_event, _window, cx| {
+                    if view
+                        .update(cx, |view, _| view.context_menu.is_some())
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
                     forward(&input, ViewerInput::MouseUp);
                 }
             })
             .on_mouse_move({
                 let input = input.clone();
-                move |event, _window, _cx| {
+                let view = view_weak.clone();
+                move |event, _window, cx| {
+                    if view
+                        .update(cx, |view, _| view.context_menu.is_some())
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
                     let position = viewer_position(
                         local_position(event.position, view_bounds.origin),
                         view_bounds.size,
@@ -544,7 +947,14 @@ impl Render for EwGisView {
             })
             .on_scroll({
                 let input = input.clone();
-                move |event, _window, _cx| {
+                let view = view_weak.clone();
+                move |event, _window, cx| {
+                    if view
+                        .update(cx, |view, _| view.context_menu.is_some())
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
                     let lines = match event.delta {
                         // GPUI's line delta and the viewer's wheel agree on
                         // sign: positive is scrolling up, away from the user,
@@ -578,7 +988,14 @@ impl Render for EwGisView {
             })
             .on_key_down({
                 let input = input.clone();
-                move |event, _window, _cx| {
+                let view = view_weak.clone();
+                move |event, _window, cx| {
+                    if view
+                        .update(cx, |view, _| view.context_menu.is_some())
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
                     // Holding a key must not fire the action repeatedly: the
                     // viewer's Delete/undo are one-shot commands.
                     if let Some(key) = viewer_key(event) {
@@ -758,6 +1175,72 @@ fn frame_to_render_image(frame: FrameRgba) -> Arc<RenderImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct MenuTestView;
+
+    impl Render for MenuTestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    #[gpui::test]
+    fn builds_a_gpui_context_menu_from_a_resolved_tree(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_window, _cx| MenuTestView);
+        window
+            .update(cx, |_view, window, cx| {
+                let tree = ResolvedMenu {
+                    root: vec![
+                        MenuNode {
+                            id: "test.action".into(),
+                            label: "测试动作".into(),
+                            icon: None,
+                            shortcut: None,
+                            enabled: true,
+                            kind: MenuNodeKind::ActionWithOptions {
+                                command: CommandTarget::Host(CommandId::new("test.host")),
+                                keep_open: false,
+                            },
+                        },
+                        MenuNode {
+                            id: "test.separator".into(),
+                            label: String::new(),
+                            icon: None,
+                            shortcut: None,
+                            enabled: false,
+                            kind: MenuNodeKind::Separator,
+                        },
+                        MenuNode {
+                            id: "test.submenu".into(),
+                            label: "子菜单".into(),
+                            icon: None,
+                            shortcut: None,
+                            enabled: true,
+                            kind: MenuNodeKind::Submenu(vec![MenuNode {
+                                id: "test.child".into(),
+                                label: "子动作".into(),
+                                icon: None,
+                                shortcut: None,
+                                enabled: true,
+                                kind: MenuNodeKind::ActionWithOptions {
+                                    command: CommandTarget::Host(CommandId::new("test.host")),
+                                    keep_open: false,
+                                },
+                            }]),
+                        },
+                    ],
+                    target: MenuTarget::Map,
+                    selection: Vec::new(),
+                    pointer: MenuPointer::default(),
+                    modifiers: MenuModifiers::default(),
+                    mode: ew_gis::scene::SceneMode::Plane,
+                };
+                let host = Rc::new(RefCell::new(HashMap::new()));
+                let menu = build_context_menu(tree, None, 0, host, window, cx);
+                let _ = menu.read(cx).focus_handle(cx);
+            })
+            .unwrap();
+    }
 
     /// A readback frame becomes a single-frame `RenderImage` of the same size,
     /// with red and blue swapped for GPUI's BGRA atlas and alpha untouched.

@@ -105,8 +105,9 @@
 //! | 拾取 / pick | 由屏幕坐标反查元素 |
 //! | 事务 / transaction | 一次可撤销的文档编辑，提交或取消二选一 |
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::data;
@@ -116,7 +117,7 @@ use crate::gpu::GpuContext;
 use crate::gpu::frame::OffscreenTarget;
 use crate::gpu::pipelines::TextInstance;
 use crate::math::camera::{GlobeCamera, PlaneCamera};
-use crate::math::geo::{EARTH_CIRCUMFERENCE, EARTH_RADIUS, GeoRect, TileId};
+use crate::math::geo::{EARTH_CIRCUMFERENCE, EARTH_RADIUS, GeoRect, TileId, lonlat_to_plane};
 use crate::render::Renderer;
 use crate::scene::SceneMode;
 use crate::scene::globe::GlobeScene;
@@ -126,6 +127,10 @@ use crate::scene::mvt_layer::{self, MvtLayer};
 use crate::scene::pick::{self, ScreenProjection};
 use crate::scene::plane::PlaneScene;
 use crate::scene::plot::element::{Element, Emphasis};
+use crate::menu::{
+    CommandId, MenuContext, MenuModifiers, MenuPointer, MenuRegistry, MenuTarget, PlotCommand,
+    MenuProvider, PlotCommandRegistry, ResolvedMenu,
+};
 use crate::scene::plot::{DemoShapes, ElementId, PlotCamera, PlotDocument, PlotScene, PlotStats};
 use crate::screenshot::{self, FrameRgba};
 use crate::text::TextEngine;
@@ -611,6 +616,12 @@ pub struct Viewer {
     started: Instant,
     /// 已经过 `update` 的帧数（`render_rgba` 也会推进它）。
     frames: u64,
+    /// 右键菜单 provider 注册表。
+    menu_registry: MenuRegistry,
+    /// 不依赖 UI 的标绘命令注册表。
+    plot_commands: PlotCommandRegistry,
+    /// 当前宿主提供的能力集合（例如 clipboard / export）。
+    menu_capabilities: BTreeSet<String>,
 }
 
 /// 一次滚轮缓动持续多久，单位秒。每个事件都会重启这个时钟，所以停止滚动后
@@ -1465,6 +1476,9 @@ impl Viewer {
             last_mvt_state: None,
             started: Instant::now(),
             frames: 0,
+            menu_registry: MenuRegistry::with_defaults(),
+            plot_commands: PlotCommandRegistry::with_defaults(),
+            menu_capabilities: ["clipboard".to_owned()].into_iter().collect(),
         };
 
         if let Some([lon, lat]) = options.center {
@@ -2269,6 +2283,148 @@ impl Viewer {
     /// * `selected_ids` 是权威的多选集；
     /// * `selected` 是锚点（首个元素），给旧调用方与拖拽逻辑用；
     /// * 二者由 `apply_emphasis` 与事件保持一致，任何写路径都必须同时维护。
+    /// 右键菜单 provider 注册表。
+    pub fn menu_registry_mut(&mut self) -> &mut MenuRegistry {
+        &mut self.menu_registry
+    }
+
+    /// 注册右键菜单 provider。
+    pub fn register_menu_provider(&mut self, provider: Arc<dyn MenuProvider>) {
+        self.menu_registry.register(provider);
+    }
+
+    /// 标绘命令注册表。
+    pub fn plot_command_registry_mut(&mut self) -> &mut PlotCommandRegistry {
+        &mut self.plot_commands
+    }
+
+    /// 注册标绘命令。
+    pub fn register_plot_command(&mut self, command: Arc<dyn PlotCommand>) {
+        self.plot_commands.register(command);
+    }
+
+    /// 打开/关闭宿主菜单能力；能力不足的菜单项会显示为禁用。
+    pub fn set_menu_capability(&mut self, capability: impl Into<String>, enabled: bool) {
+        let capability = capability.into();
+        if enabled {
+            self.menu_capabilities.insert(capability);
+        } else {
+            self.menu_capabilities.remove(&capability);
+        }
+    }
+
+    /// 在查看器像素坐标 `(x, y)` 处解析右键菜单。
+    ///
+    /// 该方法是菜单 probe 的唯一入口：它完成命中测试、按修饰键更新选择，
+    /// 然后让 `MenuRegistry` 解析出 owned 的 [`ResolvedMenu`]。菜单构建期间
+    /// 不持有 `Viewer` 的可变借用，也不启动任何相机或拖拽状态。
+    pub fn context_menu(
+        &mut self,
+        x: f32,
+        y: f32,
+        modifiers: MenuModifiers,
+    ) -> ResolvedMenu {
+        let point = [x, y];
+        let camera = self.current_plot_camera();
+
+        let mut target = if let Some(id) = self.label_at(point) {
+            MenuTarget::Label(id)
+        } else if self.transform_handle_at(point).is_some() {
+            MenuTarget::TransformHandle {
+                elements: self.selected_elements(),
+            }
+        } else if let Some((element, index)) = self.vertex_at(point) {
+            MenuTarget::Vertex { element, index }
+        } else if let Some(id) = self.element_at(point, &camera) {
+            MenuTarget::Element(id)
+        } else {
+            MenuTarget::Map
+        };
+
+        // 右键点未选中元素时替换选择；点已选中元素时保留多选。
+        // Ctrl 追加、Shift 切换，和常见地图工具一致。
+        if let Some(id) = target.element()
+            && !self.selected_ids.contains(&id)
+        {
+            if modifiers.ctrl {
+                let mut ids = self.selected_elements();
+                ids.push(id);
+                self.select_elements(ids);
+            } else if modifiers.shift {
+                let mut ids = self.selected_elements();
+                if let Some(position) = ids.iter().position(|candidate| *candidate == id) {
+                    ids.remove(position);
+                } else {
+                    ids.push(id);
+                }
+                self.select_elements(ids);
+            } else {
+                self.select_elements([id]);
+            }
+        }
+
+        let selection = self.selected_elements();
+        if let MenuTarget::Element(id) = target {
+            if selection.len() > 1 && selection.contains(&id) {
+                target = MenuTarget::Selection(selection.clone());
+            }
+        }
+
+        let projection = self.projection();
+        let lonlat = projection
+            .as_ref()
+            .and_then(|projection| projection.pixel_to_lonlat(point));
+        let plane_m = lonlat.map(|[lon, lat]| lonlat_to_plane(lon, lat));
+        let pointer = MenuPointer {
+            screen_px: point,
+            lonlat,
+            plane_m,
+        };
+
+        let ctx = MenuContext {
+            document: self.plot.document(),
+            target,
+            selection,
+            pointer,
+            modifiers,
+            mode: self.mode,
+            capabilities: self.menu_capabilities.clone(),
+            viewport: [self.gpu.width as f32, self.gpu.height as f32],
+        };
+        self.menu_registry.resolve(&ctx)
+    }
+
+    /// 执行一个标绘菜单命令；执行后把文档选择同步回 Viewer 的强调状态。
+    pub fn execute_menu_command(
+        &mut self,
+        id: &CommandId,
+        target: &MenuTarget,
+        selection: &[ElementId],
+        pointer: MenuPointer,
+    ) -> Result<(), String> {
+        let result = self.plot_commands.execute(
+            id,
+            target,
+            selection,
+            pointer,
+            self.plot.document_mut(),
+        );
+        if result.is_ok() {
+            self.selected_ids = self
+                .plot
+                .document()
+                .selected_elements()
+                .into_iter()
+                .collect();
+            self.selected = self.selected_ids.iter().next().copied();
+            self.apply_emphasis();
+            self.push_event(ViewerEvent::SelectionChanged(
+                self.selected_ids.iter().copied().collect(),
+            ));
+        }
+        result
+    }
+
     pub fn select_at(&mut self, point: [f32; 2]) -> Option<ElementId> {
         let camera = self.current_plot_camera();
         let previous: Vec<ElementId> = self.selected_ids.iter().copied().collect();
@@ -3987,6 +4143,42 @@ mod tests {
     ///
     /// 断言的是“能设置状态、取景、模拟一次点击并更新一帧而不 panic”，从而守住
     /// 嵌入式宿主的核心契约：没有窗口也能跑完整帧。
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
+    fn headless_viewer_resolves_context_menu_and_executes_delete() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 320,
+            height: 200,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let center = viewer.view_state().center;
+        let layer = viewer.document().layers().default_layer();
+        let id = viewer
+            .document_mut()
+            .add_point(layer, center[0], center[1], 12.0);
+        viewer.select_elements([id]);
+        let screen = [
+            viewer.gpu.width as f32 * 0.5,
+            viewer.gpu.height as f32 * 0.5,
+        ];
+        let menu = viewer.context_menu(screen[0], screen[1], MenuModifiers::default());
+        assert!(
+            menu.root.iter().any(|node| node.label == "删除"),
+            "context menu should contain the element delete action"
+        );
+        viewer
+            .execute_menu_command(
+                &CommandId::new("plot.selection.delete"),
+                &MenuTarget::Element(id),
+                &[id],
+                MenuPointer::default(),
+            )
+            .expect("delete command");
+        assert!(viewer.document().element(id).is_none());
+    }
+
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_exposes_view_state_and_events() {

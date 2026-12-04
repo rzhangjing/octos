@@ -3,6 +3,7 @@ pub mod admin_demo;
 pub mod dameng;
 pub mod edit_prediction_registry;
 pub mod ew_gis;
+pub mod ew_gis_test;
 pub mod model_test;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
@@ -345,6 +346,7 @@ pub fn init(cx: &mut App) {
 
     // Help > EW GIS / Model Test：与 zed 相同的环境变量开窗入口
     ew_gis::init(cx);
+    ew_gis_test::init(cx);
     model_test::init(cx);
     admin_demo::init(cx);
     dameng::init(cx);
@@ -10222,7 +10224,7 @@ mod tests {
             cx,
         )
         .await;
-        assert_eq!(project_windows(cx), vec![Vec::new()]);
+        assert_eq!(project_windows(cx), vec![Vec::<(String, bool)>::new()]);
     }
 
     #[gpui::test(iterations = 20)]

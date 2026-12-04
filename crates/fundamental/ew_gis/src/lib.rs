@@ -38,5 +38,8 @@ pub mod screenshot;
 pub mod text;
 /// 瓦片系统：在线/本地/程序化影像提供方、上传队列与图集页管理。
 pub mod tiles;
+/// 可扩展的右键菜单核心：上下文、provider、解析与标绘命令。
+pub mod menu;
+
 /// 无窗口查看器：场景状态、输入处理与每帧渲染入口。
 pub mod viewer;

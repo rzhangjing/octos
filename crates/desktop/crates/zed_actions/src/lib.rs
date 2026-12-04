@@ -71,6 +71,8 @@ actions!(
         OpenDocs,
         /// Opens the EW GIS frame render test window.
         OpenEwGis,
+        /// Opens the EW GIS API test window.
+        OpenEwGisTest,
         /// Opens the Burn model train/test window.
         OpenModelTest,
         /// Opens the Dameng test-data window.

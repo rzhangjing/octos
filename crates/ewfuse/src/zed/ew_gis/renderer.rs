@@ -27,6 +27,7 @@ use ew_gis::gpu::shared::{SharedFrame, SharedTarget};
 use ew_gis::scene::SceneMode;
 use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::{Viewer, ViewerKey, ViewerOptions};
+use ew_gis::menu::{CommandId, MenuModifiers, MenuPointer, MenuProvider, MenuTarget, ResolvedMenu};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 
@@ -204,11 +205,38 @@ pub enum FrameMessage {
     Error(String),
 }
 
+/// Renderer-thread response for a right-click probe or command.
+#[derive(Debug, Clone)]
+pub enum MenuMessage {
+    /// 菜单位置解析完成；`menu` 是 owned 的、可直接交给 GPUI 的树。
+    Opened {
+        token: u64,
+        menu: ResolvedMenu,
+    },
+    /// 标绘命令执行完成。
+    CommandFinished {
+        token: u64,
+        result: Result<(), String>,
+    },
+}
+
+/// The menu side of [`Renderer`]: what the GPUI window awaits.
+pub struct MenuFeed {
+    menu: mpsc::UnboundedReceiver<MenuMessage>,
+}
+
+impl MenuFeed {
+    /// 等待下一条菜单响应。
+    pub async fn next(&mut self) -> Option<MenuMessage> {
+        self.menu.next().await
+    }
+}
+
 /// One input event the window forwards to the viewer.
 ///
 /// Positions are in the viewer's own pixel coordinates (physical pixels of the
 /// offscreen frame), not the window's logical pixels; the GPUI side maps them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub enum ViewerInput {
     Cursor {
         x: f32,
@@ -224,6 +252,28 @@ pub enum ViewerInput {
         lines: f32,
     },
     Key(ViewerKey),
+    /// 右键探针：在查看器物理像素坐标处解析菜单。
+    MenuProbe {
+        token: u64,
+        x: f32,
+        y: f32,
+        modifiers: MenuModifiers,
+    },
+    /// 执行菜单里的标绘命令。
+    MenuCommand {
+        token: u64,
+        command: CommandId,
+        target: MenuTarget,
+        selection: Vec<ew_gis::scene::plot::ElementId>,
+        pointer: MenuPointer,
+    },
+    /// 宿主注册一个菜单 provider。
+    RegisterMenuProvider(Arc<dyn MenuProvider>),
+    /// 宿主打开/关闭某项菜单能力。
+    SetMenuCapability {
+        name: String,
+        enabled: bool,
+    },
     Resize {
         width: u32,
         height: u32,
@@ -250,8 +300,9 @@ impl Renderer {
         width: u32,
         height: u32,
         prefer_shared: bool,
-    ) -> (Self, FrameFeed) {
+    ) -> (Self, FrameFeed, MenuFeed) {
         let (frame_tx, frames) = mpsc::channel(1);
+        let (menu_tx, menu_rx) = mpsc::unbounded();
         let (input, input_rx) = mpsc::unbounded();
         let running = Arc::new(AtomicBool::new(true));
         let pending = Arc::new(AtomicBool::new(false));
@@ -265,6 +316,7 @@ impl Renderer {
                 // is contained to this thread; the window keeps its last frame.
                 run(
                     frame_tx,
+                    menu_tx,
                     input_rx,
                     thread_running,
                     thread_pending,
@@ -282,6 +334,7 @@ impl Renderer {
                 thread,
             },
             FrameFeed { frames, pending },
+            MenuFeed { menu: menu_rx },
         )
     }
 
@@ -361,6 +414,7 @@ fn new_viewer(width: u32, height: u32) -> Result<Viewer, String> {
 
 fn run(
     mut tx: mpsc::Sender<FrameMessage>,
+    menu_tx: mpsc::UnboundedSender<MenuMessage>,
     mut input: mpsc::UnboundedReceiver<ViewerInput>,
     running: Arc<AtomicBool>,
     pending: Arc<AtomicBool>,
@@ -405,7 +459,7 @@ fn run(
         log::info!(
             "[ew-gis] presenting through a shared D3D12 texture at {frame_width}x{frame_height}"
         );
-        run_shared(&mut viewer, shared, &mut tx, &mut input, &running);
+        run_shared(&mut viewer, shared, &mut tx, &menu_tx, &mut input, &running);
         return;
     }
     #[cfg(target_os = "windows")]
@@ -548,6 +602,7 @@ fn run_shared(
     viewer: &mut Viewer,
     mut shared: SharedTarget,
     tx: &mut mpsc::Sender<FrameMessage>,
+    menu_tx: &mpsc::UnboundedSender<MenuMessage>,
     input: &mut mpsc::UnboundedReceiver<ViewerInput>,
     running: &Arc<AtomicBool>,
 ) {
@@ -565,7 +620,17 @@ fn run_shared(
                 ViewerInput::Resize { width, height } => {
                     pending_resize = Some((width, height));
                 }
-                other => apply(viewer, other),
+                other => {
+                    let is_menu = matches!(
+                        &other,
+                        ViewerInput::MenuProbe { .. } | ViewerInput::MenuCommand { .. }
+                    );
+                    if is_menu {
+                        handle_menu_input(viewer, &menu_tx, other);
+                    } else {
+                        apply(viewer, other);
+                    }
+                }
             }
         }
 
@@ -635,6 +700,37 @@ fn run_shared(
     }
 }
 
+fn handle_menu_input(
+    viewer: &mut Viewer,
+    menu_tx: &mpsc::UnboundedSender<MenuMessage>,
+    input: ViewerInput,
+) -> bool {
+    match input {
+        ViewerInput::MenuProbe {
+            token,
+            x,
+            y,
+            modifiers,
+        } => {
+            let menu = viewer.context_menu(x, y, modifiers);
+            let _ = menu_tx.unbounded_send(MenuMessage::Opened { token, menu });
+            true
+        }
+        ViewerInput::MenuCommand {
+            token,
+            command,
+            target,
+            selection,
+            pointer,
+        } => {
+            let result = viewer.execute_menu_command(&command, &target, &selection, pointer);
+            let _ = menu_tx.unbounded_send(MenuMessage::CommandFinished { token, result });
+            true
+        }
+        _ => false,
+    }
+}
+
 fn apply(viewer: &mut Viewer, input: ViewerInput) {
     match input {
         ViewerInput::Cursor { x, y } => viewer.mouse_move(x, y),
@@ -647,6 +743,14 @@ fn apply(viewer: &mut Viewer, input: ViewerInput) {
         ViewerInput::Resize { width, height } => {
             viewer.resize(width, height);
             log::info!("[ew-gis] frame target resized to {width}x{height}");
+        }
+        // MenuProbe / MenuCommand 在循环入口已由 handle_menu_input 消费。
+        ViewerInput::MenuProbe { .. } | ViewerInput::MenuCommand { .. } => {}
+        ViewerInput::RegisterMenuProvider(provider) => {
+            viewer.register_menu_provider(provider);
+        }
+        ViewerInput::SetMenuCapability { name, enabled } => {
+            viewer.set_menu_capability(name, enabled);
         }
     }
 }
