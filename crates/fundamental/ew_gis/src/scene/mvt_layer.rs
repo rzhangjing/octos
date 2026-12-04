@@ -554,9 +554,7 @@ fn append_tile_styled(
         let mut styled = polygon.clone();
         if let Some(color) = layer_style.color {
             styled.stroke = color;
-            let alpha = layer_style
-                .polygon_fill_alpha
-                .unwrap_or(styled.fill[3]);
+            let alpha = layer_style.polygon_fill_alpha.unwrap_or(styled.fill[3]);
             styled.fill = [color[0], color[1], color[2], alpha];
         } else if let Some(alpha) = layer_style.polygon_fill_alpha {
             styled.fill[3] = alpha;

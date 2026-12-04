@@ -31,12 +31,7 @@ pub struct CurveElement {
 }
 
 impl CurveElement {
-    pub fn new(
-        id: ElementId,
-        layer: LayerId,
-        points: Vec<[f64; 2]>,
-        kind: CurveKind,
-    ) -> Self {
+    pub fn new(id: ElementId, layer: LayerId, points: Vec<[f64; 2]>, kind: CurveKind) -> Self {
         Self {
             common: ElementCommon::new(id, layer),
             points,
@@ -154,7 +149,11 @@ fn cardinal_path(points: &[[f64; 2]], closed: bool) -> Vec<[f64; 2]> {
             segment - 1
         };
         let i3 = if segment + 2 >= count {
-            if closed { (segment + 2) % count } else { count - 1 }
+            if closed {
+                (segment + 2) % count
+            } else {
+                count - 1
+            }
         } else {
             segment + 2
         };
@@ -237,7 +236,9 @@ fn nearest(lon: f64, reference: f64) -> f64 {
 
 #[allow(dead_code)]
 fn length(path: &[[f64; 2]]) -> f64 {
-    path.windows(2).map(|pair| distance_m(pair[0], pair[1])).sum()
+    path.windows(2)
+        .map(|pair| distance_m(pair[0], pair[1]))
+        .sum()
 }
 
 #[cfg(test)]
@@ -254,7 +255,10 @@ mod tests {
             let curve = CurveElement::new(ElementId(1), LayerId(0), points(), kind);
             let path = curve.path();
             assert!(path.len() > 8);
-            assert!(path.iter().all(|point| point[0].is_finite() && point[1].is_finite()));
+            assert!(
+                path.iter()
+                    .all(|point| point[0].is_finite() && point[1].is_finite())
+            );
             assert!(curve.bounds().is_some());
         }
     }

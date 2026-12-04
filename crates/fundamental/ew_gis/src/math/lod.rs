@@ -277,10 +277,8 @@ fn node_for(
     let bounds = tile_bounds(id);
     let (lon_min, lon_max) = (bounds.lon_min, bounds.lon_max);
     let (lat_min, lat_max) = (bounds.lat_min, bounds.lat_max);
-    let center = DVec3::from_array(ellipsoid.surface(
-        (lon_min + lon_max) * 0.5,
-        (lat_min + lat_max) * 0.5,
-    ));
+    let center =
+        DVec3::from_array(ellipsoid.surface((lon_min + lon_max) * 0.5, (lat_min + lat_max) * 0.5));
     // The patch is contained in the sphere around its surface midpoint; the
     // corners are its farthest points, plus a small margin for the flattened
     // ellipsoid's asymmetry.
@@ -317,7 +315,12 @@ fn cap_center(ellipsoid: Ellipsoid, north: bool) -> DVec3 {
     DVec3::from_array(ellipsoid.surface(0.0, lat))
 }
 
-fn sphere_visible(center: DVec3, radius: f64, frustum: &Frustum, occluder: &HorizonOccluder) -> bool {
+fn sphere_visible(
+    center: DVec3,
+    radius: f64,
+    frustum: &Frustum,
+    occluder: &HorizonOccluder,
+) -> bool {
     frustum.intersects_sphere(center, radius) && occluder.sphere_visible(center, radius)
 }
 
@@ -351,7 +354,11 @@ mod tests {
             // that would draw the same ground twice.
             let mut parent = tile.id.parent();
             while let Some(candidate) = parent {
-                assert!(!seen.contains(&candidate), "ancestor of {:?} drawn", tile.id);
+                assert!(
+                    !seen.contains(&candidate),
+                    "ancestor of {:?} drawn",
+                    tile.id
+                );
                 parent = candidate.parent();
             }
         }
@@ -375,7 +382,10 @@ mod tests {
         assert!(close.tiles.len() <= MAX_VISIBLE_TILES);
         assert!(close.tiles.iter().all(|tile| tile.id.z > ROOT_Z));
         assert!(
-            close.tiles.iter().any(|tile| tile.id.z >= MAX_Z.saturating_sub(4)),
+            close
+                .tiles
+                .iter()
+                .any(|tile| tile.id.z >= MAX_Z.saturating_sub(4)),
             "expected at least one tile near the depth cap"
         );
     }

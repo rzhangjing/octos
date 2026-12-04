@@ -40,13 +40,7 @@ impl SearchAreaKind {
         }
     }
 
-    pub fn sector(
-        lon: f64,
-        lat: f64,
-        radius_m: f64,
-        start_deg: f64,
-        end_deg: f64,
-    ) -> Self {
+    pub fn sector(lon: f64, lat: f64, radius_m: f64, start_deg: f64, end_deg: f64) -> Self {
         Self::Sector {
             lon,
             lat,
@@ -87,6 +81,7 @@ impl SearchAreaElement {
         self.kind = kind;
     }
 
+    /// Move a Sector/Cluster centre. Returns `false` for other kinds.
     pub fn set_center(&mut self, lon: f64, lat: f64) -> bool {
         match &mut self.kind {
             SearchAreaKind::Sector {
@@ -107,10 +102,16 @@ impl SearchAreaElement {
         }
     }
 
+    /// Set a Sector/Cluster radius, clamped to at least one metre.
+    /// Returns `false` for other kinds.
     pub fn set_radius_m(&mut self, radius_m: f64) -> bool {
         match &mut self.kind {
-            SearchAreaKind::Sector { radius_m: value, .. }
-            | SearchAreaKind::Cluster { radius_m: value, .. } => {
+            SearchAreaKind::Sector {
+                radius_m: value, ..
+            }
+            | SearchAreaKind::Cluster {
+                radius_m: value, ..
+            } => {
                 *value = radius_m.max(1.0);
                 true
             }
@@ -118,6 +119,7 @@ impl SearchAreaElement {
         }
     }
 
+    /// Set Sector start/end bearings in degrees. Returns `false` for other kinds.
     pub fn set_sweep(&mut self, start_deg: f64, end_deg: f64) -> bool {
         match &mut self.kind {
             SearchAreaKind::Sector {
@@ -133,6 +135,8 @@ impl SearchAreaElement {
         }
     }
 
+    /// Set Parallel corridor width, clamped to at least one metre.
+    /// Returns `false` for other kinds.
     pub fn set_parallel_width(&mut self, width_m: f64) -> bool {
         match &mut self.kind {
             SearchAreaKind::Parallel { width_m: value, .. } => {
@@ -176,12 +180,8 @@ impl SearchAreaElement {
                 for index in 0..=segments {
                     let t = index as f64 / segments as f64;
                     let angle = (start_deg + (end_deg - start_deg) * t).to_radians();
-                    let (x, y) = sphere_offset(
-                        *lon,
-                        *lat,
-                        radius_m * angle.cos(),
-                        radius_m * angle.sin(),
-                    );
+                    let (x, y) =
+                        sphere_offset(*lon, *lat, radius_m * angle.cos(), radius_m * angle.sin());
                     if full && index == segments {
                         break;
                     }
@@ -192,12 +192,8 @@ impl SearchAreaElement {
             SearchAreaKind::Cluster { lon, lat, radius_m } => (0..72)
                 .map(|index| {
                     let angle = std::f64::consts::TAU * index as f64 / 72.0;
-                    let (x, y) = sphere_offset(
-                        *lon,
-                        *lat,
-                        radius_m * angle.cos(),
-                        radius_m * angle.sin(),
-                    );
+                    let (x, y) =
+                        sphere_offset(*lon, *lat, radius_m * angle.cos(), radius_m * angle.sin());
                     [x, y]
                 })
                 .collect(),
@@ -258,7 +254,9 @@ impl SearchAreaElement {
     pub fn set_control_points(&mut self, points: Vec<[f64; 2]>) {
         match &mut self.kind {
             SearchAreaKind::Polygon(existing) => *existing = points,
-            SearchAreaKind::Parallel { points: existing, .. } => *existing = points,
+            SearchAreaKind::Parallel {
+                points: existing, ..
+            } => *existing = points,
             _ => {}
         }
     }
@@ -321,7 +319,10 @@ fn offset(point: [f64; 2], sin: f64, cos: f64, distance: f64) -> [f64; 2] {
 
 #[allow(dead_code)]
 fn corridor_length(points: &[[f64; 2]]) -> f64 {
-    points.windows(2).map(|pair| distance_m(pair[0], pair[1])).sum()
+    points
+        .windows(2)
+        .map(|pair| distance_m(pair[0], pair[1]))
+        .sum()
 }
 
 #[cfg(test)]
@@ -363,11 +364,7 @@ mod tests {
     #[test]
     fn every_kind_produces_a_ring() {
         let kinds = [
-            SearchAreaKind::polygon(vec![
-                [116.0, 39.0],
-                [117.0, 39.0],
-                [117.0, 40.0],
-            ]),
+            SearchAreaKind::polygon(vec![[116.0, 39.0], [117.0, 39.0], [117.0, 40.0]]),
             SearchAreaKind::parallel(vec![[116.0, 39.0], [117.0, 40.0]], 20_000.0),
             SearchAreaKind::sector(116.0, 39.0, 100_000.0, 0.0, 90.0),
             SearchAreaKind::cluster(116.0, 39.0, 50_000.0),
@@ -376,7 +373,11 @@ mod tests {
             let area = SearchAreaElement::new(ElementId(1), LayerId(0), kind);
             assert!(!area.ring().is_empty());
             assert!(area.bounds().is_some());
-            assert!(area.ring().iter().all(|point| point[0].is_finite() && point[1].is_finite()));
+            assert!(
+                area.ring()
+                    .iter()
+                    .all(|point| point[0].is_finite() && point[1].is_finite())
+            );
         }
         let _ = center();
     }

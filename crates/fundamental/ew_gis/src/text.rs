@@ -251,13 +251,13 @@ impl TextEngine {
 
     pub fn family_for(&mut self, name: Option<&str>) -> Family<'static> {
         let Some(name) = name.filter(|name| !name.is_empty()) else {
-            return self.family.clone();
+            return self.family;
         };
         if let Some(family) = self.families.get(name) {
-            return family.clone();
+            return *family;
         }
         let family = Family::Name(Box::leak(name.to_owned().into_boxed_str()));
-        self.families.insert(name.to_owned(), family.clone());
+        self.families.insert(name.to_owned(), family);
         family
     }
 

@@ -19,10 +19,10 @@
 //! ## Curvature and the 3D lift
 //!
 //! A flat triangle cannot hug an ellipsoid. Fills are therefore tessellated in
-//! *geographic* space with [`FILL_RADIAL_STEPS`] concentric rings, and long line
-//! segments are split every [`MAX_CHORD_M`] metres, so the deepest chord sag for
+//! *geographic* space with `FILL_RADIAL_STEPS` concentric rings, and long line
+//! segments are split every `MAX_CHORD_M` metres, so the deepest chord sag for
 //! the demo shapes (~250 km radius) stays around 100 m. The three layers are
-//! lifted by [`LIFT_FILL_M`] / [`LIFT_LINE_M`] / [`LIFT_POINT_M`] on the globe;
+//! lifted by `LIFT_FILL_M` / `LIFT_LINE_M` / `LIFT_POINT_M` on the globe;
 //! the tradeoff is up to that much parallax when orbiting at the closest allowed
 //! altitude, where shapes of this size are off screen anyway. A denser,
 //! screen-space-adaptive tessellation is deliberately deferred.
@@ -52,10 +52,10 @@ use crate::scene::icons::demo_altitude;
 
 pub mod arc;
 pub mod area;
-pub mod curve;
-pub mod ellipse;
 pub mod arrow;
+pub mod curve;
 pub mod element;
+pub mod ellipse;
 pub use element::BusinessId;
 pub mod icon;
 pub mod icon_image;
@@ -70,15 +70,15 @@ pub mod sector;
 
 pub use arc::ArcElement;
 pub use area::AreaElement;
-pub use curve::{CurveElement, CurveKind};
-pub use ellipse::EllipseElement;
 pub use arrow::{ArrowElement, ArrowHead};
+pub use curve::{CurveElement, CurveKind};
 pub use element::{
     CommonStyle, DashStyle, Element, ElementCommon, ElementId, ElementKind, Emphasis, FillStyle,
     LabelMode, LabelRow, LabelSpec,
 };
+pub use ellipse::EllipseElement;
 pub use icon::IconElement;
-pub use image_pattern::ImagePattern;
+pub use image_pattern::{ImagePattern, ImagePatternId};
 pub use label::LabelElement;
 pub use layers::{BlendMode, Group, GroupId, Layer, LayerId, Layers};
 pub use line::{LineArrow, LineElement};
@@ -737,39 +737,50 @@ impl PlotDocument {
         &self.elements
     }
 
-    pub fn add_image_pattern(&mut self, bytes: &[u8]) -> Option<u16> {
+    /// Replace the document's active image pattern from encoded image bytes.
+    /// Returns `None` when decoding or validation fails.
+    pub fn add_image_pattern(&mut self, bytes: &[u8]) -> Option<ImagePatternId> {
         let image = image::load_from_memory(bytes).ok()?.to_rgba8();
         let (width, height) = image.dimensions();
         self.add_image_pattern_rgba(width, height, image.into_raw())
     }
 
+    /// Replace the document's active image pattern from RGBA8 pixels.
+    ///
+    /// A document owns one active bitmap so every `FillStyle::Image` resolves
+    /// to the same GPU texture. Adding another pattern replaces the previous.
     pub fn add_image_pattern_rgba(
         &mut self,
         width: u32,
         height: u32,
         rgba: Vec<u8>,
-    ) -> Option<u16> {
+    ) -> Option<ImagePatternId> {
         let pattern = ImagePattern::from_rgba(width, height, rgba)?;
         // The GPU fill pass uploads one active image texture per frame. Keeping
         // a single slot makes every `FillStyle::Image` reference unambiguous;
         // adding a new pattern replaces the previous one.
-        let id = 0;
+        let id = ImagePatternId(0);
         self.image_patterns.clear();
         self.image_patterns.insert(id, pattern);
-        self.next_image_pattern = 1;
         Some(id)
     }
 
-    pub fn image_pattern(&self, id: u16) -> Option<&ImagePattern> {
+    /// Look up the active image pattern by id.
+    pub fn image_pattern(&self, id: ImagePatternId) -> Option<&ImagePattern> {
         self.image_patterns.get(&id)
     }
 
-    pub fn first_image_pattern(&self) -> Option<(u16, &ImagePattern)> {
-        self.image_patterns.iter().next().map(|(id, image)| (*id, image))
+    /// The single active bitmap used by `FillStyle::Image`.
+    pub fn first_image_pattern(&self) -> Option<(ImagePatternId, &ImagePattern)> {
+        self.image_patterns
+            .get(&ImagePatternId(0))
+            .map(|image| (ImagePatternId(0), image))
     }
 
     pub fn element(&self, id: ElementId) -> Option<&PlotElement> {
-        self.index.get(&id).and_then(|index| self.elements.get(*index))
+        self.index
+            .get(&id)
+            .and_then(|index| self.elements.get(*index))
     }
 
     pub fn element_mut(&mut self, id: ElementId) -> Option<&mut PlotElement> {
@@ -947,10 +958,12 @@ impl PlotDocument {
             .iter()
             .filter_map(|id| self.element(*id).cloned())
             .collect();
-        self.elements.retain(|element| !removed.contains(&element.id()));
+        self.elements
+            .retain(|element| !removed.contains(&element.id()));
         self.rebuild_index();
         self.selection.retain(|element| !removed.contains(element));
-        self.business.retain(|_, element| !removed.contains(element));
+        self.business
+            .retain(|_, element| !removed.contains(element));
         for removed_id in &removed {
             self.hierarchy.parent.remove(removed_id);
             self.hierarchy.children.remove(removed_id);
@@ -972,11 +985,9 @@ impl PlotDocument {
         ids: impl IntoIterator<Item = ElementId>,
         mode: SelectionMode,
     ) {
-        let existing: HashSet<ElementId> = self.elements.iter().map(|element| element.id()).collect();
-        let incoming: Vec<ElementId> = ids
-            .into_iter()
-            .filter(|id| existing.contains(id))
-            .collect();
+        let existing: HashSet<ElementId> =
+            self.elements.iter().map(|element| element.id()).collect();
+        let incoming: Vec<ElementId> = ids.into_iter().filter(|id| existing.contains(id)).collect();
         match mode {
             SelectionMode::Replace => {
                 self.selection.clear();
@@ -1028,11 +1039,7 @@ impl PlotDocument {
     /// Duplicate elements with fresh ids. Parent links are preserved only when
     /// the parent is part of the copied set; business ids are intentionally not
     /// copied so a duplicate cannot collide with the host's upsert key.
-    pub fn duplicate_elements(
-        &mut self,
-        ids: &[ElementId],
-        offset: [f64; 2],
-    ) -> Vec<ElementId> {
+    pub fn duplicate_elements(&mut self, ids: &[ElementId], offset: [f64; 2]) -> Vec<ElementId> {
         let wanted: HashSet<ElementId> = ids.iter().copied().collect();
         let sources: Vec<PlotElement> = self
             .elements
@@ -1140,7 +1147,8 @@ impl PlotDocument {
     /// Put every given element into a new editing group. Groups are also the
     /// existing visibility tag, so hiding the group hides all members.
     pub fn group_elements(&mut self, ids: &[ElementId]) -> Option<GroupId> {
-        let existing: HashSet<ElementId> = self.elements.iter().map(|element| element.id()).collect();
+        let existing: HashSet<ElementId> =
+            self.elements.iter().map(|element| element.id()).collect();
         let valid: Vec<ElementId> = ids
             .iter()
             .copied()
@@ -1191,7 +1199,10 @@ impl PlotDocument {
         let mut count = 0;
         for element in &mut self.elements {
             let prior = element.groups().len();
-            element.common_mut().groups.retain(|candidate| *candidate != group);
+            element
+                .common_mut()
+                .groups
+                .retain(|candidate| *candidate != group);
             if element.groups().len() != prior {
                 count += 1;
             }
@@ -1240,7 +1251,8 @@ impl PlotDocument {
             };
             after.push(current.clone());
         }
-        self.element_undo.push(ElementCommand::Modified(ElementEdit { before, after }));
+        self.element_undo
+            .push(ElementCommand::Modified(ElementEdit { before, after }));
         if self.element_undo.len() > UNDO_DEPTH {
             self.element_undo.remove(0);
         }
@@ -1303,7 +1315,11 @@ impl PlotDocument {
                 self.hierarchy.children.remove(id);
                 self.business.retain(|_, value| value != id);
             }
-            self.selection = if undo { edit.selection_before.iter().copied().collect() } else { edit.selection_after.iter().copied().collect() };
+            self.selection = if undo {
+                edit.selection_before.iter().copied().collect()
+            } else {
+                edit.selection_after.iter().copied().collect()
+            };
         } else {
             for (element, parent) in edit.elements.iter().zip(&edit.parents) {
                 let id = element.id();
@@ -1318,7 +1334,11 @@ impl PlotDocument {
             for (business, id) in &edit.business {
                 self.business.insert(business.clone(), *id);
             }
-            self.selection = if undo { edit.selection_before.iter().copied().collect() } else { edit.selection_after.iter().copied().collect() };
+            self.selection = if undo {
+                edit.selection_before.iter().copied().collect()
+            } else {
+                edit.selection_after.iter().copied().collect()
+            };
         }
     }
 
@@ -1333,11 +1353,22 @@ impl PlotDocument {
         }
         let parents = elements
             .iter()
-            .map(|element| (element.id(), self.hierarchy.parent.get(&element.id()).copied()))
+            .map(|element| {
+                (
+                    element.id(),
+                    self.hierarchy.parent.get(&element.id()).copied(),
+                )
+            })
             .collect();
         let business = elements
             .iter()
-            .filter_map(|element| element.common().business.clone().map(|business| (business, element.id())))
+            .filter_map(|element| {
+                element
+                    .common()
+                    .business
+                    .clone()
+                    .map(|business| (business, element.id()))
+            })
             .collect();
         let selection_after = self.selection_snapshot();
         self.element_undo.push(ElementCommand::Set(ElementSetEdit {
@@ -1688,10 +1719,12 @@ impl PlotDocument {
             return 0;
         }
         let count = removed.len();
-        self.elements.retain(|element| !removed.contains(&element.id()));
+        self.elements
+            .retain(|element| !removed.contains(&element.id()));
         self.rebuild_index();
         self.selection.retain(|element| !removed.contains(element));
-        self.business.retain(|_, element| !removed.contains(element));
+        self.business
+            .retain(|_, element| !removed.contains(element));
         for removed_id in &removed {
             self.hierarchy.parent.remove(removed_id);
             self.hierarchy.children.remove(removed_id);
@@ -1706,7 +1739,6 @@ impl PlotDocument {
         self.index.clear();
         self.business.clear();
         self.image_patterns.clear();
-        self.next_image_pattern = 0;
         self.hierarchy.clear();
         self.selection.clear();
         self.clipboard.clear();
@@ -1994,7 +2026,8 @@ impl PlotDocument {
             .filter_map(|id| self.element(*id).cloned())
             .collect();
         let count = removed_elements.len();
-        self.elements.retain(|element| !removed.contains(&element.id()));
+        self.elements
+            .retain(|element| !removed.contains(&element.id()));
         self.rebuild_index();
         self.selection.retain(|id| !removed.contains(id));
         self.business.retain(|_, id| !removed.contains(id));
@@ -2042,11 +2075,7 @@ impl PlotDocument {
         id
     }
 
-    pub fn add_search_area(
-        &mut self,
-        layer: LayerId,
-        kind: SearchAreaKind,
-    ) -> ElementId {
+    pub fn add_search_area(&mut self, layer: LayerId, kind: SearchAreaKind) -> ElementId {
         let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
         self.push_element(PlotElement::SearchArea(SearchAreaElement::new(
@@ -2144,12 +2173,7 @@ impl PlotDocument {
         id
     }
 
-    pub fn add_arrow(
-        &mut self,
-        layer: LayerId,
-        points: Vec<[f64; 2]>,
-        width_m: f64,
-    ) -> ElementId {
+    pub fn add_arrow(&mut self, layer: LayerId, points: Vec<[f64; 2]>, width_m: f64) -> ElementId {
         let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
         self.push_element(PlotElement::Arrow(ArrowElement::new(
@@ -2474,9 +2498,7 @@ impl PlotDocument {
                 ),
                 PlotElement::Area(area) => area_hit(&area.ring, point, &project),
                 PlotElement::Arrow(arrow) => area_hit(&arrow.ring(), point, &project),
-                PlotElement::Rectangle(rectangle) => {
-                    area_hit(&rectangle.ring(), point, &project)
-                }
+                PlotElement::Rectangle(rectangle) => area_hit(&rectangle.ring(), point, &project),
                 PlotElement::Ellipse(ellipse) => area_hit(&ellipse.ring(), point, &project),
                 PlotElement::Arc(arc) => polyline_hit(
                     &arc.path(),
@@ -2497,9 +2519,7 @@ impl PlotDocument {
                         )
                     }
                 }
-                PlotElement::Sector(sector) => {
-                    area_hit(&sector.ring(), point, &project)
-                }
+                PlotElement::Sector(sector) => area_hit(&sector.ring(), point, &project),
                 PlotElement::Label(_) => false,
             };
             if hit {
@@ -2774,8 +2794,7 @@ pub struct PlotDocument {
     index: HashMap<ElementId, usize>,
     /// Host business id -> element, maintained by the upsert methods.
     business: HashMap<BusinessId, ElementId>,
-    image_patterns: HashMap<u16, ImagePattern>,
-    next_image_pattern: u16,
+    image_patterns: HashMap<ImagePatternId, ImagePattern>,
     /// Parent/child display tree.
     hierarchy: ElementHierarchy,
     /// Currently selected element ids.
@@ -2822,7 +2841,6 @@ impl PlotDocument {
             index: HashMap::new(),
             business: HashMap::new(),
             image_patterns: HashMap::new(),
-            next_image_pattern: 0,
             hierarchy: ElementHierarchy::default(),
             selection: HashSet::new(),
             clipboard: Vec::new(),
@@ -2845,6 +2863,10 @@ impl PlotDocument {
 
     pub fn len(&self) -> usize {
         self.shapes.counts().iter().sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.shapes.counts().iter().all(|count| *count == 0)
     }
 
     pub fn edits(&self) -> u64 {
@@ -3329,8 +3351,12 @@ impl PlotGeometry {
                     }
                     let center = ring_center(&area.ring);
                     let local = local_path(projector, &area.ring, center);
-                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(area.fill_style, document) {
-                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                    if let Some((_image, tile, offset, rotation)) =
+                        Self::image_for_fill(area.fill_style, document)
+                    {
+                        self.push_polygon_image_gpu(
+                            projector, center, &local, tile, offset, rotation,
+                        );
                     } else {
                         self.push_fill_styled(
                             projector,
@@ -3359,8 +3385,12 @@ impl PlotGeometry {
                     }
                     let center = ring_center(&ring);
                     let local = local_path(projector, &ring, center);
-                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(arrow.fill_style, document) {
-                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                    if let Some((_image, tile, offset, rotation)) =
+                        Self::image_for_fill(arrow.fill_style, document)
+                    {
+                        self.push_polygon_image_gpu(
+                            projector, center, &local, tile, offset, rotation,
+                        );
                     } else {
                         self.push_fill_styled(
                             projector,
@@ -3388,13 +3418,7 @@ impl PlotGeometry {
                         for index in 1..arrow.points.len() - 1 {
                             let pair = [arrow.points[index - 1], arrow.points[index]];
                             self.push_line_arrowhead(
-                                projector,
-                                center,
-                                &pair,
-                                false,
-                                size,
-                                width,
-                                color,
+                                projector, center, &pair, false, size, width, color,
                             );
                         }
                     }
@@ -3406,15 +3430,18 @@ impl PlotGeometry {
                     }
                     let center = ring_center(&ring);
                     let local = local_path(projector, &ring, center);
-                    if let FillStyle::Image { pattern, tile, offset, rotation_deg } = rectangle.fill_style
+                    if let FillStyle::Image {
+                        pattern,
+                        tile,
+                        offset,
+                        rotation_deg,
+                    } = rectangle.fill_style
                         && document.image_pattern(pattern).is_some()
                     {
-                        self.push_rectangle_image_gpu(
+                        self.push_polygon_image_gpu(
                             projector,
-                            [rectangle.lon, rectangle.lat],
-                            rectangle.width_m,
-                            rectangle.height_m,
-                            rectangle.rotation_deg,
+                            center,
+                            &local,
                             tile,
                             offset,
                             rotation_deg,
@@ -3447,8 +3474,12 @@ impl PlotGeometry {
                     }
                     let center = ring_center(&ring);
                     let local = local_path(projector, &ring, center);
-                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(ellipse.fill_style, document) {
-                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                    if let Some((_image, tile, offset, rotation)) =
+                        Self::image_for_fill(ellipse.fill_style, document)
+                    {
+                        self.push_polygon_image_gpu(
+                            projector, center, &local, tile, offset, rotation,
+                        );
                     } else {
                         self.push_fill_styled(
                             projector,
@@ -3494,8 +3525,12 @@ impl PlotGeometry {
                     let center = curve.position();
                     let local = local_path(projector, &path, center);
                     if curve.is_closed() {
-                        if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(curve.fill_style, document) {
-                            self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                        if let Some((_image, tile, offset, rotation)) =
+                            Self::image_for_fill(curve.fill_style, document)
+                        {
+                            self.push_polygon_image_gpu(
+                                projector, center, &local, tile, offset, rotation,
+                            );
                         } else {
                             self.push_fill_styled(
                                 projector,
@@ -3559,8 +3594,12 @@ impl PlotGeometry {
                     }
                     let center = ring_center(&ring);
                     let local = local_path(projector, &ring, center);
-                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(area.fill_style, document) {
-                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                    if let Some((_image, tile, offset, rotation)) =
+                        Self::image_for_fill(area.fill_style, document)
+                    {
+                        self.push_polygon_image_gpu(
+                            projector, center, &local, tile, offset, rotation,
+                        );
                     } else {
                         self.push_fill_styled(
                             projector,
@@ -3587,10 +3626,14 @@ impl PlotGeometry {
                     if ring.len() < 3 {
                         continue;
                     }
-                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(sector.fill_style, document) {
+                    if let Some((_image, tile, offset, rotation)) =
+                        Self::image_for_fill(sector.fill_style, document)
+                    {
                         let center = ring_center(&ring);
                         let local = local_path(projector, &ring, center);
-                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                        self.push_polygon_image_gpu(
+                            projector, center, &local, tile, offset, rotation,
+                        );
                         let mut outline = local.clone();
                         outline.push(local[0]);
                         self.push_segments_styled(
@@ -3970,7 +4013,10 @@ impl PlotGeometry {
         let mut rings: Vec<Vec<[f32; 3]>> = Vec::with_capacity(steps + 1);
         for step in 0..=steps {
             let t = step as f64 / steps as f64;
-            let locals: Vec<[f64; 2]> = ring.iter().map(|offset| [offset[0] * t, offset[1] * t]).collect();
+            let locals: Vec<[f64; 2]> = ring
+                .iter()
+                .map(|offset| [offset[0] * t, offset[1] * t])
+                .collect();
             rings.push(
                 locals
                     .iter()
@@ -3992,7 +4038,15 @@ impl PlotGeometry {
                 let c0 = gradient_color(shared_local).unwrap_or(color);
                 let c1 = gradient_color(local_rings[1][index]).unwrap_or(color);
                 let c2 = gradient_color(local_rings[1][next]).unwrap_or(color);
-                self.push_triangle_colored(shared, rings[1][index], rings[1][next], c0, c1, c2, params);
+                self.push_triangle_colored(
+                    shared,
+                    rings[1][index],
+                    rings[1][next],
+                    c0,
+                    c1,
+                    c2,
+                    params,
+                );
             } else {
                 self.push_triangle(shared, rings[1][index], rings[1][next], color, params);
             }
@@ -4040,9 +4094,24 @@ impl PlotGeometry {
         cc: [f32; 4],
         params: [f32; 4],
     ) {
-        self.fill.push(PlotVertex { position: a, color: ca, params, uv: [0.0, 0.0] });
-        self.fill.push(PlotVertex { position: b, color: cb, params, uv: [0.0, 0.0] });
-        self.fill.push(PlotVertex { position: c, color: cc, params, uv: [0.0, 0.0] });
+        self.fill.push(PlotVertex {
+            position: a,
+            color: ca,
+            params,
+            uv: [0.0, 0.0],
+        });
+        self.fill.push(PlotVertex {
+            position: b,
+            color: cb,
+            params,
+            uv: [0.0, 0.0],
+        });
+        self.fill.push(PlotVertex {
+            position: c,
+            color: cc,
+            params,
+            uv: [0.0, 0.0],
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4059,9 +4128,24 @@ impl PlotGeometry {
         ub: [f32; 2],
         uc: [f32; 2],
     ) {
-        self.fill.push(PlotVertex { position: a, color: ca, params, uv: ua });
-        self.fill.push(PlotVertex { position: b, color: cb, params, uv: ub });
-        self.fill.push(PlotVertex { position: c, color: cc, params, uv: uc });
+        self.fill.push(PlotVertex {
+            position: a,
+            color: ca,
+            params,
+            uv: ua,
+        });
+        self.fill.push(PlotVertex {
+            position: b,
+            color: cb,
+            params,
+            uv: ub,
+        });
+        self.fill.push(PlotVertex {
+            position: c,
+            color: cc,
+            params,
+            uv: uc,
+        });
     }
 
     /// One screen-space segment. On the globe a long chord is split so the line
@@ -4108,37 +4192,20 @@ impl PlotGeometry {
         }
     }
 
-    /// Geographic sector/circle on the globe. The ring is already in lon/lat
-    /// and is valid across the poles, so project it directly instead of going
-    /// through a local east/north frame.
-    #[allow(clippy::too_many_arguments)]
-fn sample_image(
-    image: &ImagePattern,
-    u: f32,
-    v: f32,
-    tile: f32,
-    offset: [f32; 2],
-    rotation_deg: f32,
-) -> [f32; 4] {
-    let (sin, cos) = rotation_deg.to_radians().sin_cos();
-    let du = u - 0.5;
-    let dv = v - 0.5;
-    let ru = du * cos - dv * sin + 0.5 + offset[0];
-    let rv = du * sin + dv * cos + 0.5 + offset[1];
-    image.sample_bilinear(
-        (ru * tile).rem_euclid(1.0),
-        (rv * tile).rem_euclid(1.0),
-    )
-}
-
-    fn image_for_fill<'a>(
+    /// Resolve `FillStyle::Image` to its active pattern and UV transform.
+    fn image_for_fill(
         style: FillStyle,
-        document: &'a PlotDocument,
-    ) -> Option<(&'a ImagePattern, f32, [f32; 2], f32)> {
+        document: &PlotDocument,
+    ) -> Option<(&ImagePattern, f32, [f32; 2], f32)> {
         match style {
-            FillStyle::Image { pattern, tile, offset, rotation_deg } => document
-            .image_pattern(pattern)
-            .map(|image| (image, tile, offset, rotation_deg)),
+            FillStyle::Image {
+                pattern,
+                tile,
+                offset,
+                rotation_deg,
+            } => document
+                .image_pattern(pattern)
+                .map(|image| (image, tile, offset, rotation_deg)),
             _ => None,
         }
     }
@@ -4202,172 +4269,6 @@ fn sample_image(
         }
     }
 
-    /// Approximate a bitmap fill over an arbitrary local ring. Cells are kept
-    /// when their centre is inside the ring; this is a CPU rasterisation path,
-    /// not a GPU texture sample.
-    #[allow(dead_code)]
-    fn push_polygon_image_fill(
-        &mut self,
-        projector: &Projector,
-        center: [f64; 2],
-        ring: &[[f64; 2]],
-        image: &ImagePattern,
-        tile: f32,
-        offset: [f32; 2],
-        rotation_deg: f32,
-    ) {
-        if ring.len() < 3 {
-            return;
-        }
-        let mut min = [f64::INFINITY; 2];
-        let mut max = [f64::NEG_INFINITY; 2];
-        for point in ring {
-            min[0] = min[0].min(point[0]);
-            min[1] = min[1].min(point[1]);
-            max[0] = max[0].max(point[0]);
-            max[1] = max[1].max(point[1]);
-        }
-        let width = (max[0] - min[0]).max(1.0);
-        let height = (max[1] - min[1]).max(1.0);
-        let cells = 32usize;
-        let params = [0.0, 0.0, 0.0, 0.0];
-        for row in 0..cells {
-            for column in 0..cells {
-                let u0 = column as f64 / cells as f64;
-                let u1 = (column + 1) as f64 / cells as f64;
-                let v0 = row as f64 / cells as f64;
-                let v1 = (row + 1) as f64 / cells as f64;
-                let x0 = min[0] + width * u0;
-                let x1 = min[0] + width * u1;
-                let y0 = min[1] + height * v0;
-                let y1 = min[1] + height * v1;
-                let centre = [(x0 + x1) * 0.5, (y0 + y1) * 0.5];
-                if !point_in_ring(ring, centre) {
-                    continue;
-                }
-                let a = projector.project(center[0], center[1], x0, y0, LIFT_FILL_M);
-                let b = projector.project(center[0], center[1], x1, y0, LIFT_FILL_M);
-                let c = projector.project(center[0], center[1], x1, y1, LIFT_FILL_M);
-                let d = projector.project(center[0], center[1], x0, y1, LIFT_FILL_M);
-                let ca = Self::sample_image(image, u0 as f32, v0 as f32, tile, offset, rotation_deg);
-                let cb = Self::sample_image(image, u1 as f32, v0 as f32, tile, offset, rotation_deg);
-                let cc = Self::sample_image(image, u1 as f32, v1 as f32, tile, offset, rotation_deg);
-                let cd = Self::sample_image(image, u0 as f32, v1 as f32, tile, offset, rotation_deg);
-                self.push_triangle_colored(a, b, c, ca, cb, cc, params);
-                self.push_triangle_colored(a, c, d, ca, cc, cd, params);
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_rectangle_image_gpu(
-        &mut self,
-        projector: &Projector,
-        center: [f64; 2],
-        width_m: f64,
-        height_m: f64,
-        rotation_deg: f64,
-        tile: f32,
-        offset: [f32; 2],
-        uv_rotation_deg: f32,
-    ) {
-        let cells = 32usize;
-        let (sin, cos) = rotation_deg.to_radians().sin_cos();
-        let (uv_sin, uv_cos) = uv_rotation_deg.to_radians().sin_cos();
-        let hw = width_m * 0.5;
-        let hh = height_m * 0.5;
-        let mut points = Vec::with_capacity((cells + 1) * (cells + 1));
-        let mut uvs = Vec::with_capacity((cells + 1) * (cells + 1));
-        for row in 0..=cells {
-            for column in 0..=cells {
-                let u = column as f64 / cells as f64;
-                let v = row as f64 / cells as f64;
-                let local_x = -hw + u * width_m;
-                let local_y = -hh + v * height_m;
-                let east = local_x * cos - local_y * sin;
-                let north = local_x * sin + local_y * cos;
-                points.push(projector.project(center[0], center[1], east, north, LIFT_FILL_M));
-                let du = u as f32 - 0.5;
-                let dv = v as f32 - 0.5;
-                let ru = du * uv_cos - dv * uv_sin + 0.5 + offset[0];
-                let rv = du * uv_sin + dv * uv_cos + 0.5 + offset[1];
-                uvs.push([(ru * tile).rem_euclid(1.0), (rv * tile).rem_euclid(1.0)]);
-            }
-        }
-        let stride = cells + 1;
-        let params = [5.0, 0.0, 0.0, 0.0];
-        let color = [1.0, 1.0, 1.0, 1.0];
-        for row in 0..cells {
-            for column in 0..cells {
-                let a = row * stride + column;
-                let b = a + 1;
-                let c = a + stride;
-                let d = c + 1;
-                self.push_triangle_uv(
-                    points[a], points[b], points[c], color, color, color, params, uvs[a], uvs[b], uvs[c],
-                );
-                self.push_triangle_uv(
-                    points[b], points[d], points[c], color, color, color, params, uvs[b], uvs[d], uvs[c],
-                );
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments, dead_code)]
-    fn push_rectangle_image_fill(
-        &mut self,
-        projector: &Projector,
-        center: [f64; 2],
-        width_m: f64,
-        height_m: f64,
-        rotation_deg: f64,
-        image: &ImagePattern,
-        tile: f32,
-        offset: [f32; 2],
-        uv_rotation_deg: f32,
-    ) {
-        let cells = 32usize;
-        let (sin, cos) = rotation_deg.to_radians().sin_cos();
-        let hw = width_m * 0.5;
-        let hh = height_m * 0.5;
-        let mut points = Vec::with_capacity((cells + 1) * (cells + 1));
-        let mut colors = Vec::with_capacity((cells + 1) * (cells + 1));
-        for row in 0..=cells {
-            for column in 0..=cells {
-                let u = column as f64 / cells as f64;
-                let v = row as f64 / cells as f64;
-                let local_x = -hw + u * width_m;
-                let local_y = -hh + v * height_m;
-                let east = local_x * cos - local_y * sin;
-                let north = local_x * sin + local_y * cos;
-                points.push(projector.project(
-                    center[0],
-                    center[1],
-                    east,
-                    north,
-                    LIFT_FILL_M,
-                ));
-                colors.push(Self::sample_image(image, u as f32, v as f32, tile, offset, uv_rotation_deg));
-            }
-        }
-        let stride = cells + 1;
-        let params = [0.0, 0.0, 0.0, 0.0];
-        for row in 0..cells {
-            for column in 0..cells {
-                let a = row * stride + column;
-                let b = a + 1;
-                let c = a + stride;
-                let d = c + 1;
-                self.push_triangle_colored(
-                    points[a], points[b], points[c], colors[a], colors[b], colors[c], params,
-                );
-                self.push_triangle_colored(
-                    points[b], points[d], points[c], colors[b], colors[d], colors[c], params,
-                );
-            }
-        }
-    }
-
     fn push_line_arrowhead(
         &mut self,
         projector: &Projector,
@@ -4392,14 +4293,33 @@ fn sample_image(
         let ux = dx / length;
         let uy = dy / length;
         let base = [tip[0] - ux * size_m, tip[1] - uy * size_m];
-        let wing_width = if head_width_m > 0.0 { head_width_m * 0.5 } else { size_m * 0.55 };
+        let wing_width = if head_width_m > 0.0 {
+            head_width_m * 0.5
+        } else {
+            size_m * 0.55
+        };
         let wing = [-uy * wing_width, ux * wing_width];
-        let a = projector.project(center[0], center[1], base[0] + wing[0], base[1] + wing[1], LIFT_FILL_M);
+        let a = projector.project(
+            center[0],
+            center[1],
+            base[0] + wing[0],
+            base[1] + wing[1],
+            LIFT_FILL_M,
+        );
         let b = projector.project(center[0], center[1], tip[0], tip[1], LIFT_FILL_M);
-        let c = projector.project(center[0], center[1], base[0] - wing[0], base[1] - wing[1], LIFT_FILL_M);
+        let c = projector.project(
+            center[0],
+            center[1],
+            base[0] - wing[0],
+            base[1] - wing[1],
+            LIFT_FILL_M,
+        );
         self.push_triangle(a, b, c, color, FillStyle::Solid.params());
     }
 
+    /// Geographic sector/circle on the globe. The ring is already in lon/lat
+    /// and is valid across the poles, so project it directly instead of going
+    /// through a local east/north frame.
     fn push_globe_sector(
         &mut self,
         projector: &Projector,
@@ -5328,7 +5248,11 @@ mod tests {
         let layer = document.layers().default_layer();
         let id = document.upsert_point("target-1", layer, 116.0, 39.0, 4.0);
         assert_eq!(
-            document.element(id).unwrap().business_id().map(|id| id.as_str()),
+            document
+                .element(id)
+                .unwrap()
+                .business_id()
+                .map(|id| id.as_str()),
             Some("target-1")
         );
         assert!(document.set_element_fill(id, [1.0, 0.0, 0.0, 1.0]));
@@ -5420,22 +5344,13 @@ mod tests {
         let mut document = PlotDocument::new(DemoShapes::empty());
         let layer = document.layers().default_layer();
         let line = document.add_line(layer, vec![[0.0, 0.0], [1.0, 1.0]]);
-        assert_eq!(
-            document.insert_element_vertex(line, 1, [0.5, 0.25]),
-            Ok(())
-        );
+        assert_eq!(document.insert_element_vertex(line, 1, [0.5, 0.25]), Ok(()));
         assert_eq!(
             document.element_vertices(line),
             Some(vec![[0.0, 0.0], [0.5, 0.25], [1.0, 1.0]])
         );
-        assert_eq!(
-            document.move_element_vertex(line, 0, [-1.0, -1.0]),
-            Ok(())
-        );
-        assert_eq!(
-            document.remove_element_vertex(line, 1),
-            Ok(())
-        );
+        assert_eq!(document.move_element_vertex(line, 0, [-1.0, -1.0]), Ok(()));
+        assert_eq!(document.remove_element_vertex(line, 1), Ok(()));
         assert_eq!(document.element_vertices(line).unwrap().len(), 2);
         assert_eq!(
             document.remove_element_vertex(line, 0),
@@ -5446,19 +5361,10 @@ mod tests {
             Err(VertexEditError::IndexOutOfBounds)
         );
 
-        let area = document.add_area(
-            layer,
-            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
-        );
-        assert_eq!(
-            document.insert_element_vertex(area, 3, [0.0, 1.0]),
-            Ok(())
-        );
+        let area = document.add_area(layer, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]);
+        assert_eq!(document.insert_element_vertex(area, 3, [0.0, 1.0]), Ok(()));
         assert_eq!(document.element_vertices(area).unwrap().len(), 4);
-        assert_eq!(
-            document.remove_element_vertex(area, 0),
-            Ok(())
-        );
+        assert_eq!(document.remove_element_vertex(area, 0), Ok(()));
         assert_eq!(
             document.remove_element_vertex(area, 0),
             Err(VertexEditError::TooFewVertices)
@@ -5484,15 +5390,9 @@ mod tests {
         assert_eq!(document.begin_element_edit([line]), 1);
         document.move_element_vertex(line, 0, [5.0, 5.0]).unwrap();
         assert!(document.commit_element_edit());
-        assert_eq!(
-            document.element_vertices(line).unwrap()[0],
-            [5.0, 5.0]
-        );
+        assert_eq!(document.element_vertices(line).unwrap()[0], [5.0, 5.0]);
         assert!(document.undo_element_edit());
-        assert_eq!(
-            document.element_vertices(line).unwrap()[0],
-            [0.0, 0.0]
-        );
+        assert_eq!(document.element_vertices(line).unwrap()[0], [0.0, 0.0]);
     }
 
     #[test]
@@ -5552,10 +5452,16 @@ mod tests {
         assert_eq!(document.set_elements_style(ids.clone(), style), 1_000);
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         assert!(elapsed < 250.0, "batch style took {elapsed:.1} ms");
-        assert!(ids.iter().all(|id| document.element(*id).unwrap().style() == style));
+        assert!(
+            ids.iter()
+                .all(|id| document.element(*id).unwrap().style() == style)
+        );
         assert_eq!(document.element_undo_depth(), 1);
         assert!(document.undo_element_edit());
-        assert!(ids.iter().all(|id| document.element(*id).unwrap().style() != style));
+        assert!(
+            ids.iter()
+                .all(|id| document.element(*id).unwrap().style() != style)
+        );
     }
 
     #[test]
@@ -5581,7 +5487,10 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(document.translate_elements(ids.clone(), 1.0, 0.5), 100_000);
         let translate_ms = started.elapsed().as_secs_f64() * 1000.0;
-        assert!(translate_ms < 5_000.0, "100k translate took {translate_ms:.1} ms");
+        assert!(
+            translate_ms < 5_000.0,
+            "100k translate took {translate_ms:.1} ms"
+        );
 
         let started = std::time::Instant::now();
         assert_eq!(document.remove_elements(ids), 100_000);
@@ -5630,18 +5539,21 @@ mod tests {
                 2,
                 2,
                 vec![
-                    255, 0, 0, 255, 0, 255, 0, 255,
-                    0, 0, 255, 255, 255, 255, 0, 255,
+                    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
                 ],
             )
             .unwrap();
         let layer = document.layers().default_layer();
         let id = document.add_sector(layer, 116.0, 39.0, 100_000.0, 0.0, 90.0);
         if let Some(PlotElement::Sector(sector)) = document.element_mut(id) {
-            sector.set_fill_style(FillStyle::Image { pattern, tile: 1.0, offset: [0.0, 0.0], rotation_deg: 0.0 });
+            sector.set_fill_style(FillStyle::Image {
+                pattern,
+                tile: 1.0,
+                offset: [0.0, 0.0],
+                rotation_deg: 0.0,
+            });
         }
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(geometry.fill.len() / 3 > 100);
     }
 
@@ -5654,25 +5566,30 @@ mod tests {
                 2,
                 2,
                 vec![
-                    255, 0, 0, 255, 0, 255, 0, 255,
-                    0, 0, 255, 255, 255, 255, 0, 255,
+                    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
                 ],
             )
             .unwrap();
         let layer = document.layers().default_layer();
-        let area = document.add_area(
-            layer,
-            vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
-        );
+        let area = document.add_area(layer, vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]);
         if let Some(PlotElement::Area(area)) = document.element_mut(area) {
-            area.set_fill_style(FillStyle::Image { pattern, tile: 1.0, offset: [0.0, 0.0], rotation_deg: 0.0 });
+            area.set_fill_style(FillStyle::Image {
+                pattern,
+                tile: 1.0,
+                offset: [0.0, 0.0],
+                rotation_deg: 0.0,
+            });
         }
         let ellipse = document.add_ellipse(layer, 5.0, 5.0, 30_000.0, 15_000.0);
         if let Some(PlotElement::Ellipse(ellipse)) = document.element_mut(ellipse) {
-            ellipse.set_fill_style(FillStyle::Image { pattern, tile: 1.0, offset: [0.0, 0.0], rotation_deg: 0.0 });
+            ellipse.set_fill_style(FillStyle::Image {
+                pattern,
+                tile: 1.0,
+                offset: [0.0, 0.0],
+                rotation_deg: 0.0,
+            });
         }
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         let uvs: HashSet<[u32; 2]> = geometry
             .fill
             .iter()
@@ -5692,18 +5609,21 @@ mod tests {
                 2,
                 2,
                 vec![
-                    255, 0, 0, 255, 0, 255, 0, 255,
-                    0, 0, 255, 255, 255, 255, 0, 255,
+                    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
                 ],
             )
             .expect("pattern");
         let layer = document.layers().default_layer();
         let id = document.add_rectangle(layer, 116.0, 39.0, 100_000.0, 50_000.0);
         if let Some(PlotElement::Rectangle(rect)) = document.element_mut(id) {
-            rect.set_fill_style(FillStyle::Image { pattern, tile: 1.0, offset: [0.0, 0.0], rotation_deg: 0.0 });
+            rect.set_fill_style(FillStyle::Image {
+                pattern,
+                tile: 1.0,
+                offset: [0.0, 0.0],
+                rotation_deg: 0.0,
+            });
         }
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         let uvs: HashSet<[u32; 2]> = geometry
             .fill
             .iter()
@@ -5712,6 +5632,23 @@ mod tests {
         assert!(uvs.len() > 1);
         assert!(geometry.fill.iter().all(|vertex| vertex.params[0] == 5.0));
         assert!(geometry.fill.len() / 3 > 100);
+    }
+
+    #[test]
+    fn replacing_the_active_image_pattern_changes_its_revision() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let first = document
+            .add_image_pattern_rgba(1, 1, vec![0, 0, 0, 255])
+            .expect("first pattern");
+        let first_revision = document.image_pattern(first).unwrap().revision();
+        let second = document
+            .add_image_pattern_rgba(1, 1, vec![255, 255, 255, 255])
+            .expect("second pattern");
+        assert_eq!(first, second);
+        assert_ne!(
+            document.image_pattern(second).unwrap().revision(),
+            first_revision
+        );
     }
 
     #[test]
@@ -5734,14 +5671,17 @@ mod tests {
                 angle_deg: 0.0,
             });
         }
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         let colors: HashSet<[u32; 4]> = geometry
             .fill
             .iter()
             .map(|vertex| vertex.color.map(f32::to_bits))
             .collect();
-        assert!(colors.len() > 1, "gradient produced {} colors", colors.len());
+        assert!(
+            colors.len() > 1,
+            "gradient produced {} colors",
+            colors.len()
+        );
     }
 
     #[test]
@@ -5756,8 +5696,7 @@ mod tests {
         if let Some(PlotElement::Curve(curve)) = document.element_mut(id) {
             curve.set_arrows(LineArrow::Both, 20_000.0);
         }
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
     }
@@ -5767,11 +5706,7 @@ mod tests {
         let mut document = PlotDocument::new(DemoShapes::empty());
         let layer = document.layers().default_layer();
         let kinds = [
-            SearchAreaKind::polygon(vec![
-                [116.0, 39.0],
-                [117.0, 39.0],
-                [117.0, 40.0],
-            ]),
+            SearchAreaKind::polygon(vec![[116.0, 39.0], [117.0, 39.0], [117.0, 40.0]]),
             SearchAreaKind::parallel(vec![[116.0, 39.0], [117.0, 40.0]], 20_000.0),
             SearchAreaKind::sector(116.0, 39.0, 100_000.0, 0.0, 90.0),
             SearchAreaKind::cluster(116.0, 39.0, 50_000.0),
@@ -5783,8 +5718,7 @@ mod tests {
                 ElementKind::SearchArea
             );
         }
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
@@ -5819,18 +5753,20 @@ mod tests {
         let layer = document.layers().default_layer();
         let points = vec![[116.0, 39.0], [117.0, 40.0], [118.0, 39.5], [119.0, 40.5]];
         let open = document.add_curve(layer, points.clone(), CurveKind::Cardinal);
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(!geometry.lines.is_empty());
         assert!(geometry.fill.is_empty());
 
         let closed = document.add_curve(layer, points, CurveKind::Closed);
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
 
-        let first =
-            document.upsert_curve("curve-1", layer, vec![[0.0, 0.0], [1.0, 1.0]], CurveKind::Bezier);
+        let first = document.upsert_curve(
+            "curve-1",
+            layer,
+            vec![[0.0, 0.0], [1.0, 1.0]],
+            CurveKind::Bezier,
+        );
         let second = document.upsert_curve(
             "curve-1",
             layer,
@@ -5852,8 +5788,7 @@ mod tests {
         let layer = document.layers().default_layer();
         let id = document.add_arc(layer, 116.0, 39.0, 100_000.0, 0.0, 90.0);
         assert_eq!(document.element(id).unwrap().kind(), ElementKind::Arc);
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(!geometry.lines.is_empty());
         assert!(geometry.fill.is_empty());
 
@@ -5874,15 +5809,12 @@ mod tests {
         let layer = document.layers().default_layer();
         let id = document.add_ellipse(layer, 116.0, 39.0, 100_000.0, 40_000.0);
         assert_eq!(document.element(id).unwrap().kind(), ElementKind::Ellipse);
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
-        let first =
-            document.upsert_ellipse("ellipse-1", layer, 117.0, 40.0, 80_000.0, 30_000.0);
-        let second =
-            document.upsert_ellipse("ellipse-1", layer, 118.0, 41.0, 60_000.0, 20_000.0);
+        let first = document.upsert_ellipse("ellipse-1", layer, 117.0, 40.0, 80_000.0, 30_000.0);
+        let second = document.upsert_ellipse("ellipse-1", layer, 118.0, 41.0, 60_000.0, 20_000.0);
         assert_eq!(first, second);
         if let Some(PlotElement::Ellipse(ellipse)) = document.element(second) {
             assert_eq!(ellipse.position(), [118.0, 41.0]);
@@ -5897,31 +5829,13 @@ mod tests {
         let mut document = PlotDocument::new(DemoShapes::empty());
         let layer = document.layers().default_layer();
         let id = document.add_rectangle(layer, 116.0, 39.0, 100_000.0, 50_000.0);
-        assert_eq!(
-            document.element(id).unwrap().kind(),
-            ElementKind::Rectangle
-        );
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert_eq!(document.element(id).unwrap().kind(), ElementKind::Rectangle);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
-        let first = document.upsert_rectangle(
-            "box-1",
-            layer,
-            117.0,
-            40.0,
-            80_000.0,
-            40_000.0,
-        );
-        let second = document.upsert_rectangle(
-            "box-1",
-            layer,
-            118.0,
-            41.0,
-            60_000.0,
-            30_000.0,
-        );
+        let first = document.upsert_rectangle("box-1", layer, 117.0, 40.0, 80_000.0, 40_000.0);
+        let second = document.upsert_rectangle("box-1", layer, 118.0, 41.0, 60_000.0, 30_000.0);
         assert_eq!(first, second);
         if let Some(PlotElement::Rectangle(rect)) = document.element(second) {
             assert_eq!(rect.position(), [118.0, 41.0]);
@@ -5939,8 +5853,7 @@ mod tests {
         if let Some(PlotElement::Line(line)) = document.element_mut(id) {
             line.set_arrows(LineArrow::End, 20_000.0);
         }
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
@@ -5948,15 +5861,13 @@ mod tests {
             line.set_arrows(LineArrow::Both, 20_000.0);
             line.set_arrow_head_width_m(30_000.0);
         }
-        let both =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let both = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(both.fill.len() > geometry.fill.len());
 
         if let Some(PlotElement::Line(line)) = document.element_mut(id) {
             line.set_arrows(LineArrow::None, 0.0);
         }
-        let none =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let none = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
         assert!(none.fill.is_empty());
     }
 
@@ -5975,11 +5886,7 @@ mod tests {
         } else {
             panic!("expected arrow");
         }
-        let single = document.add_arrow(
-            layer,
-            vec![[116.0, 39.0], [118.0, 40.0]],
-            20_000.0,
-        );
+        let single = document.add_arrow(layer, vec![[116.0, 39.0], [118.0, 40.0]], 20_000.0);
         if let Some(PlotElement::Arrow(arrow)) = document.element(single) {
             assert_eq!(arrow.head, ArrowHead::End);
         }
@@ -5995,8 +5902,7 @@ mod tests {
             20_000.0,
         );
         assert_eq!(document.element(id).unwrap().kind(), ElementKind::Arrow);
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Globe, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Globe, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
@@ -6008,10 +5914,7 @@ mod tests {
             .move_element_vertex(id, 1, [117.5, 39.7])
             .expect("move vertex");
         assert!(document.commit_element_edit());
-        assert_eq!(
-            document.element_vertices(id).unwrap()[1],
-            [117.5, 39.7]
-        );
+        assert_eq!(document.element_vertices(id).unwrap()[1], [117.5, 39.7]);
         assert!(document.undo_element_edit());
         assert_eq!(document.element_vertices(id).unwrap()[1], vertices[1]);
     }
@@ -6157,14 +6060,19 @@ mod tests {
             width_px: 2.0,
         });
         let ring = geosector_ring(&shapes.sectors[0]);
-        assert!(ring.iter().all(|point| point[1] >= -90.0 && point[1] <= 90.0));
+        assert!(
+            ring.iter()
+                .all(|point| point[1] >= -90.0 && point[1] <= 90.0)
+        );
         let geometry = PlotGeometry::from_shapes(&shapes, SceneMode::Globe, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
-        assert!(geometry
-            .fill
-            .iter()
-            .all(|vertex| vertex.position.iter().all(|value| value.is_finite())));
+        assert!(
+            geometry
+                .fill
+                .iter()
+                .all(|vertex| vertex.position.iter().all(|value| value.is_finite()))
+        );
     }
 
     #[test]
@@ -6299,16 +6207,9 @@ mod tests {
         let mut document = PlotDocument::new(DemoShapes::empty());
         let layer = document.layers().default_layer();
         let id = document.upsert_point("track-1", layer, 0.0, 0.0, 4.0);
-        let same = document.upsert_line(
-            "track-1",
-            layer,
-            vec![[0.0, 0.0], [1.0, 1.0]],
-        );
+        let same = document.upsert_line("track-1", layer, vec![[0.0, 0.0], [1.0, 1.0]]);
         assert_eq!(id, same);
-        assert!(matches!(
-            document.element(id),
-            Some(PlotElement::Line(_))
-        ));
+        assert!(matches!(document.element(id), Some(PlotElement::Line(_))));
     }
 
     #[test]
@@ -6318,9 +6219,11 @@ mod tests {
         let id = document.upsert_point("a", layer, 1.0, 2.0, 3.0);
         assert!(document.remove_by_business(&BusinessId::from("a")));
         assert!(document.element(id).is_none());
-        assert!(document
-            .element_by_business(&BusinessId::from("a"))
-            .is_none());
+        assert!(
+            document
+                .element_by_business(&BusinessId::from("a"))
+                .is_none()
+        );
 
         let other = document.upsert_point("b", layer, 3.0, 4.0, 5.0);
         assert_eq!(document.clear_layer(layer), 1);
@@ -6361,14 +6264,19 @@ mod tests {
     fn should_put_blend_mode_on_draw_group() {
         let mut document = PlotDocument::new(DemoShapes::empty());
         let layer = document.layers().default_layer();
-        assert!(document.layers_mut().set_layer_blend_mode(layer, BlendMode::Additive));
+        assert!(
+            document
+                .layers_mut()
+                .set_layer_blend_mode(layer, BlendMode::Additive)
+        );
         document.add_point(layer, 116.0, 39.0, 4.0);
-        let geometry =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
-        assert!(geometry
-            .groups
-            .iter()
-            .any(|group| group.blend == BlendMode::Additive));
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(
+            geometry
+                .groups
+                .iter()
+                .any(|group| group.blend == BlendMode::Additive)
+        );
     }
 
     #[test]
@@ -6387,7 +6295,11 @@ mod tests {
         document.upsert_point("a", layer, 1.0, 2.0, 3.0);
         document.clear_document();
         assert!(document.elements().is_empty());
-        assert!(document.element_by_business(&BusinessId::from("a")).is_none());
+        assert!(
+            document
+                .element_by_business(&BusinessId::from("a"))
+                .is_none()
+        );
     }
     use crate::math::geo::EARTH_RADIUS;
 

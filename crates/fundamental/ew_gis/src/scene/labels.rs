@@ -76,7 +76,9 @@ pub fn layout(
                 PlotElement::Curve(curve) => Some(curve.path()),
                 PlotElement::Arc(arc) => Some(arc.path()),
                 PlotElement::Arrow(arrow) => Some(arrow.points().to_vec()),
-                PlotElement::SearchArea(area) => area.control_points().map(|points| points.to_vec()),
+                PlotElement::SearchArea(area) => {
+                    area.control_points().map(|points| points.to_vec())
+                }
                 _ => None,
             };
             let clip_ring = match element {
@@ -102,10 +104,7 @@ pub fn layout(
         .collect();
     candidates.sort_by(|a, b| {
         b.4.cmp(&a.4)
-            .then_with(|| {
-                b.3.partial_cmp(&a.3)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+            .then_with(|| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal))
             .then(a.0.cmp(&b.0))
     });
 
@@ -206,11 +205,24 @@ pub fn layout(
         let mut height = 0.0_f32;
         for (index, (text, px, color)) in lines.iter().enumerate() {
             let text = if let Some(max_width) = spec.max_width_px {
-                fit_label_text(engine, text, *px, *color, spec.font_family.as_deref(), max_width)
+                fit_label_text(
+                    engine,
+                    text,
+                    *px,
+                    *color,
+                    spec.font_family.as_deref(),
+                    max_width,
+                )
             } else {
                 text.clone()
             };
-            let line = engine.layout_line_with_family(&text, *px, *color, [pad[0], pad[1] + height], spec.font_family.as_deref());
+            let line = engine.layout_line_with_family(
+                &text,
+                *px,
+                *color,
+                [pad[0], pad[1] + height],
+                spec.font_family.as_deref(),
+            );
             width = width.max(line.width);
             quads.extend(line.quads.iter().copied());
             height += line.height;
@@ -252,7 +264,11 @@ pub fn layout(
                         project_lonlat(mode, ellipsoid, anchor_plane, *point, camera, screen)
                     })
                     .collect();
-                if polygon.len() >= 3 { Some(polygon) } else { None }
+                if polygon.len() >= 3 {
+                    Some(polygon)
+                } else {
+                    None
+                }
             })
         } else {
             None
@@ -269,48 +285,44 @@ pub fn layout(
         };
 
         if !spec.inline && !spec.clip_to_shape {
-            frame.instances.push(quad(
-                label_center,
-                size,
-                rotation,
-                white,
-                plate,
-            ));
+            frame
+                .instances
+                .push(quad(label_center, size, rotation, white, plate));
         }
         if !spec.inline && !spec.clip_to_shape {
             let border = 1.0;
-        for (center, extent) in [
-            (
-                [origin[0] + size[0] * 0.5, origin[1] + border * 0.5],
-                [size[0], border],
-            ),
-            (
-                [
-                    origin[0] + size[0] * 0.5,
-                    origin[1] + size[1] - border * 0.5,
-                ],
-                [size[0], border],
-            ),
-            (
-                [origin[0] + border * 0.5, origin[1] + size[1] * 0.5],
-                [border, size[1]],
-            ),
-            (
-                [
-                    origin[0] + size[0] - border * 0.5,
-                    origin[1] + size[1] * 0.5,
-                ],
-                [border, size[1]],
-            ),
-        ] {
-            frame.instances.push(quad(
-                rotate_point(center),
-                extent,
-                rotation,
-                white,
-                border_color,
-            ));
-        }
+            for (center, extent) in [
+                (
+                    [origin[0] + size[0] * 0.5, origin[1] + border * 0.5],
+                    [size[0], border],
+                ),
+                (
+                    [
+                        origin[0] + size[0] * 0.5,
+                        origin[1] + size[1] - border * 0.5,
+                    ],
+                    [size[0], border],
+                ),
+                (
+                    [origin[0] + border * 0.5, origin[1] + size[1] * 0.5],
+                    [border, size[1]],
+                ),
+                (
+                    [
+                        origin[0] + size[0] - border * 0.5,
+                        origin[1] + size[1] * 0.5,
+                    ],
+                    [border, size[1]],
+                ),
+            ] {
+                frame.instances.push(quad(
+                    rotate_point(center),
+                    extent,
+                    rotation,
+                    white,
+                    border_color,
+                ));
+            }
         }
         if let Some(outline) = spec.text_outline {
             let outline_px = spec.outline_px.unwrap_or(1.5).clamp(0.5, 8.0);
@@ -582,11 +594,25 @@ fn path_text_instances(
             ];
             let dx = center[0] - origin[0];
             let dy = center[1] - origin[1];
-            let center = [origin[0] + dx * cos - dy * sin, origin[1] + dx * sin + dy * cos];
+            let center = [
+                origin[0] + dx * cos - dy * sin,
+                origin[1] + dx * sin + dy * cos,
+            ];
             if let Some(outline) = spec.text_outline {
                 let outline_px = spec.outline_px.unwrap_or(1.5).clamp(0.5, 8.0);
-                for (ox, oy) in [(-outline_px, 0.0), (outline_px, 0.0), (0.0, -outline_px), (0.0, outline_px)] {
-                    instances.push(quad([center[0] + ox, center[1] + oy], glyph.size, tangent, glyph.uv, outline));
+                for (ox, oy) in [
+                    (-outline_px, 0.0),
+                    (outline_px, 0.0),
+                    (0.0, -outline_px),
+                    (0.0, outline_px),
+                ] {
+                    instances.push(quad(
+                        [center[0] + ox, center[1] + oy],
+                        glyph.size,
+                        tangent,
+                        glyph.uv,
+                        outline,
+                    ));
                 }
             }
             instances.push(quad(center, glyph.size, tangent, glyph.uv, glyph.color));

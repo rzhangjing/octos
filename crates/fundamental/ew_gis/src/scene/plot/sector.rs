@@ -1,11 +1,11 @@
 //! Sector/circle element: a geographic centre, metric radius and angular sweep.
 
+use crate::math::geo::sphere_offset;
 use crate::scene::plot::element::{
     DashStyle, Element, ElementCommon, ElementId, ElementKind, FillStyle,
 };
 use crate::scene::plot::layers::LayerId;
 use crate::scene::plot::line::bounds_of;
-use crate::math::geo::sphere_offset;
 use crate::scene::plot::normalize_lon;
 use crate::scene::plot::{GeoSector, sector_ring};
 
@@ -125,25 +125,20 @@ impl Element for SectorElement {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn should_keep_a_polar_ring_inside_valid_latitudes() {
-        let sector = SectorElement::new(
-            ElementId(1),
-            LayerId(0),
-            0.0,
-            -89.95,
-            350_000.0,
-            0.0,
-            360.0,
-        );
+        let sector =
+            SectorElement::new(ElementId(1), LayerId(0), 0.0, -89.95, 350_000.0, 0.0, 360.0);
         let ring = sector.ring();
         assert!(ring.len() > 16);
-        assert!(ring.iter().all(|point| point[1] >= -90.0 && point[1] <= 90.0));
+        assert!(
+            ring.iter()
+                .all(|point| point[1] >= -90.0 && point[1] <= 90.0)
+        );
         assert!(ring.iter().all(|point| point[1] > -90.0));
         assert!(ring.iter().any(|point| point[1] > -88.0));
     }

@@ -408,7 +408,7 @@ fn wheel_notches(lines: f32) -> f32 {
 }
 
 /// Eased-out progress of a wheel glide: 0 at the event, 1 after
-/// [`ZOOM_GLIDE_SECONDS`]. Finishing on a clock is what makes the picture stop
+/// `ZOOM_GLIDE_SECONDS`. Finishing on a clock is what makes the picture stop
 /// when the wheel stops; an exponential approach would keep creeping for as long
 /// as the frame budget allows.
 fn glide_progress(elapsed_seconds: f32) -> f32 {
@@ -523,7 +523,12 @@ impl Viewer {
 
     /// Frame a geographic rectangle, leaving a pixel margin.
     pub fn fit_bounds(&mut self, bounds: GeoRect, padding_px: f32) -> Result<(), ViewError> {
-        let values = [bounds.lon_min, bounds.lon_max, bounds.lat_min, bounds.lat_max];
+        let values = [
+            bounds.lon_min,
+            bounds.lon_max,
+            bounds.lat_min,
+            bounds.lat_max,
+        ];
         if values.iter().any(|value| !value.is_finite())
             || bounds.lon_max <= bounds.lon_min
             || bounds.lat_max <= bounds.lat_min
@@ -547,8 +552,10 @@ impl Viewer {
                 ViewState {
                     mode: SceneMode::Plane,
                     center,
-                    altitude_m: (height_y.max(height_x) * padding)
-                        .clamp(crate::math::camera::PLANE_MIN_HEIGHT, crate::math::camera::PLANE_MAX_HEIGHT),
+                    altitude_m: (height_y.max(height_x) * padding).clamp(
+                        crate::math::camera::PLANE_MIN_HEIGHT,
+                        crate::math::camera::PLANE_MAX_HEIGHT,
+                    ),
                 }
             }
             SceneMode::Globe => {
@@ -600,7 +607,10 @@ impl Viewer {
     }
 
     /// Replace the camera bounds and re-apply them to the current view.
-    pub fn set_camera_constraints(&mut self, constraints: CameraConstraints) -> Result<(), ViewError> {
+    pub fn set_camera_constraints(
+        &mut self,
+        constraints: CameraConstraints,
+    ) -> Result<(), ViewError> {
         if !constraints.min_altitude_m.is_finite()
             || !constraints.max_altitude_m.is_finite()
             || constraints.min_altitude_m <= 0.0
@@ -709,11 +719,10 @@ impl Viewer {
         delta_lon = (delta_lon + 180.0).rem_euclid(360.0) - 180.0;
         let center = [
             flight.start.center[0] + delta_lon * ease,
-            flight.start.center[1]
-                + (flight.target.center[1] - flight.start.center[1]) * ease,
+            flight.start.center[1] + (flight.target.center[1] - flight.start.center[1]) * ease,
         ];
-        let altitude = flight.start.altitude_m
-            + (flight.target.altitude_m - flight.start.altitude_m) * ease;
+        let altitude =
+            flight.start.altitude_m + (flight.target.altitude_m - flight.start.altitude_m) * ease;
         self.apply_view_state(ViewState {
             mode: flight.target.mode,
             center,
@@ -785,7 +794,10 @@ impl Viewer {
         name: &str,
     ) -> Option<ElementId> {
         let asset = self.icon_library.index_of(name)?;
-        let id = self.plot.document_mut().add_icon(layer, lon, lat, size_px, 0);
+        let id = self
+            .plot
+            .document_mut()
+            .add_icon(layer, lon, lat, size_px, 0);
         if let Some(crate::scene::plot::PlotElement::Icon(icon)) =
             self.plot.document_mut().element_mut(id)
         {
@@ -1313,15 +1325,19 @@ impl Viewer {
     fn transform_handle_at(&self, point: [f32; 2]) -> Option<TransformKind> {
         let frame = self.selected_transform_frame()?;
         let rotation = [frame.center[0], frame.min[1] - 24.0];
-        let close = |a: [f32; 2]| {
-            ((a[0] - point[0]).powi(2) + (a[1] - point[1]).powi(2)).sqrt() <= 10.0
-        };
+        let close =
+            |a: [f32; 2]| ((a[0] - point[0]).powi(2) + (a[1] - point[1]).powi(2)).sqrt() <= 10.0;
         if close(rotation) {
             return Some(TransformKind::Rotate);
         }
-        if [(frame.min[0], frame.min[1]), (frame.max[0], frame.min[1]), (frame.min[0], frame.max[1]), (frame.max[0], frame.max[1])]
-            .into_iter()
-            .any(|(x, y)| close([x, y]))
+        if [
+            (frame.min[0], frame.min[1]),
+            (frame.max[0], frame.min[1]),
+            (frame.min[0], frame.max[1]),
+            (frame.max[0], frame.max[1]),
+        ]
+        .into_iter()
+        .any(|(x, y)| close([x, y]))
         {
             return Some(TransformKind::Scale);
         }
@@ -1456,7 +1472,8 @@ impl Viewer {
                 let Some(pixel) = projection.project_lonlat(vertex[0], vertex[1]) else {
                     continue;
                 };
-                let distance = ((pixel[0] - point[0]).powi(2) + (pixel[1] - point[1]).powi(2)).sqrt();
+                let distance =
+                    ((pixel[0] - point[0]).powi(2) + (pixel[1] - point[1]).powi(2)).sqrt();
                 if distance <= 9.0 && best.is_none_or(|(best, _, _)| distance < best) {
                     best = Some((distance, *id, index));
                 }
@@ -1683,7 +1700,8 @@ impl Viewer {
             None if !self.shift => self.selected_ids.clear(),
             None => {}
         }
-        self.selected = id.filter(|id| self.selected_ids.contains(id))
+        self.selected = id
+            .filter(|id| self.selected_ids.contains(id))
             .or_else(|| self.selected_ids.iter().next().copied());
         self.hovered = None;
         self.apply_emphasis();
@@ -1928,15 +1946,12 @@ impl Viewer {
         if self.drag_button.is_some()
             && self.label_drag.is_none()
             && self.plot.document().drag_anchor().is_none()
-            && let (Some(previous), Some(previous_at)) =
-                (previous_cursor, self.last_pointer_at)
+            && let (Some(previous), Some(previous_at)) = (previous_cursor, self.last_pointer_at)
         {
             let dt = now.duration_since(previous_at).as_secs_f64();
             if dt > 1e-4 {
-                self.pointer_velocity = [
-                    (x - previous[0]) as f64 / dt,
-                    (y - previous[1]) as f64 / dt,
-                ];
+                self.pointer_velocity =
+                    [(x - previous[0]) as f64 / dt, (y - previous[1]) as f64 / dt];
             }
         }
         self.last_pointer_at = Some(now);
@@ -2133,7 +2148,7 @@ impl Viewer {
     }
 
     /// Wheel scroll, in lines; positive zooms in. The zoom is anchored at
-    /// `cursor` and glided over [`ZOOM_GLIDE_SECONDS`] instead of applied in one
+    /// `cursor` and glided over `ZOOM_GLIDE_SECONDS` instead of applied in one
     /// step, so a notched wheel glides rather than jumps. The glide interpolates
     /// the eye *geometrically* — every frame is the same ratio, not the same
     /// number of metres — and consecutive events accumulate into a farther
@@ -2222,7 +2237,7 @@ impl Viewer {
     /// The glide is driven by elapsed time, not by a per-frame fraction: with a
     /// frame-based tail the picture kept moving for as long as the remaining
     /// distance took to decay, which reads as "still zooming after I stopped".
-    /// Here every event restarts a [`ZOOM_GLIDE_SECONDS`] clock, so the motion
+    /// Here every event restarts a `ZOOM_GLIDE_SECONDS` clock, so the motion
     /// always ends that long after the last notch.
     fn advance_zoom_ease(&mut self, now: Instant) {
         let Some(ease) = self.zoom_ease.take() else {
@@ -2397,13 +2412,8 @@ impl Viewer {
                 // plot uniform is rewritten per frame.
                 self.plot
                     .update(gpu, SceneMode::Plane, self.globe.ellipsoid());
-                if let Some((id, image)) = self
-                    .plot
-                    .document()
-                    .first_image_pattern()
-                    .map(|(id, image)| (id, image.clone()))
-                {
-                    self.renderer.set_plot_image(gpu, id, &image);
+                if let Some((id, image)) = self.plot.document().first_image_pattern() {
+                    self.renderer.set_plot_image(gpu, id, image);
                 }
                 let offsets = self
                     .plot
@@ -2488,10 +2498,7 @@ impl Viewer {
                 resident: tile_counts.1,
             });
         }
-        let mvt_state = self
-            .mvt
-            .as_ref()
-            .map(|mvt| (mvt.version(), mvt.settled()));
+        let mvt_state = self.mvt.as_ref().map(|mvt| (mvt.version(), mvt.settled()));
         if mvt_state != self.last_mvt_state {
             self.last_mvt_state = mvt_state;
             if let Some((version, settled)) = mvt_state {
@@ -2536,13 +2543,8 @@ impl Viewer {
     pub fn render_rgba(&mut self) -> Result<FrameRgba, String> {
         let time = self.started.elapsed().as_secs_f32();
         self.update(time);
-        if let Some((id, image)) = self
-            .plot
-            .document()
-            .first_image_pattern()
-            .map(|(id, image)| (id, image.clone()))
-        {
-            self.renderer.set_plot_image(&self.gpu, id, &image);
+        if let Some((id, image)) = self.plot.document().first_image_pattern() {
+            self.renderer.set_plot_image(&self.gpu, id, image);
         }
         screenshot::render_rgba_into(
             &self.gpu,
@@ -2929,7 +2931,12 @@ mod tests {
 
     #[test]
     fn easing_curves_have_endpoints_and_are_monotone() {
-        for easing in [Easing::Linear, Easing::EaseIn, Easing::EaseOut, Easing::EaseInOut] {
+        for easing in [
+            Easing::Linear,
+            Easing::EaseIn,
+            Easing::EaseOut,
+            Easing::EaseInOut,
+        ] {
             assert!((easing.apply(0.0) - 0.0).abs() < 1e-9);
             assert!((easing.apply(1.0) - 1.0).abs() < 1e-9);
             let mid = easing.apply(0.5);
@@ -3093,10 +3100,12 @@ mod tests {
         };
         viewer.set_view(target).expect("valid view");
         assert_eq!(viewer.view_state().mode, SceneMode::Globe);
-        assert!(viewer
-            .drain_events()
-            .iter()
-            .any(|event| matches!(event, ViewerEvent::CameraChanged(_))));
+        assert!(
+            viewer
+                .drain_events()
+                .iter()
+                .any(|event| matches!(event, ViewerEvent::CameraChanged(_)))
+        );
 
         viewer
             .fit_bounds(
@@ -3167,8 +3176,7 @@ mod tests {
                 2,
                 2,
                 vec![
-                    255, 0, 0, 255, 0, 0, 255, 255,
-                    0, 255, 0, 255, 255, 255, 255, 255,
+                    255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255, 255, 255, 255, 255,
                 ],
             )
             .unwrap();
@@ -3188,7 +3196,20 @@ mod tests {
             });
         }
         let frame = viewer.render_rgba().expect("image frame");
-        assert!(frame.bytes.chunks_exact(4).any(|pixel| pixel[0] > 0 && pixel[1] > 0));
+        assert!(
+            frame
+                .bytes
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] > 0 && pixel[1] > 0)
+        );
+
+        // Replacing the active bitmap must invalidate the GPU texture cache.
+        viewer
+            .document_mut()
+            .add_image_pattern_rgba(1, 1, vec![0, 255, 0, 255])
+            .unwrap();
+        let replaced = viewer.render_rgba().expect("replaced image frame");
+        assert_ne!(frame.bytes, replaced.bytes);
     }
 
     #[test]
@@ -3274,18 +3295,16 @@ mod tests {
         };
         let center = viewer.view_state().center;
         let layer = viewer.document().layers().default_layer();
-        let line = viewer.document_mut().add_line(
-            layer,
-            vec![center, [center[0] + 0.2, center[1] + 0.1]],
-        );
+        let line = viewer
+            .document_mut()
+            .add_line(layer, vec![center, [center[0] + 0.2, center[1] + 0.1]]);
         viewer.select_elements([line]);
         viewer.update(0.0);
         let projection = viewer.projection().expect("projection");
-        let vertex = viewer
-            .document()
-            .element_vertices(line)
-            .unwrap()[0];
-        let pixel = projection.project_lonlat(vertex[0], vertex[1]).expect("vertex pixel");
+        let vertex = viewer.document().element_vertices(line).unwrap()[0];
+        let pixel = projection
+            .project_lonlat(vertex[0], vertex[1])
+            .expect("vertex pixel");
         assert_eq!(viewer.vertex_at(pixel), Some((line, 0)));
         viewer.mouse_down_button(pixel[0], pixel[1], PointerButton::Left);
         viewer.mouse_move(pixel[0] + 12.0, pixel[1] + 8.0);
@@ -3344,9 +3363,11 @@ mod tests {
             .upsert_sector("zone-1", layer, 116.0, 39.0, 100_000.0, 30.0, 120.0);
         let icon = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="#ffcc00"/></svg>"##;
         assert!(viewer.add_icon_bytes("blip", icon).is_ok());
-        assert!(viewer
-            .upsert_icon_at("track-1", layer, 116.2, 39.2, 12.0, "blip")
-            .is_some());
+        assert!(
+            viewer
+                .upsert_icon_at("track-1", layer, 116.2, 39.2, 12.0, "blip")
+                .is_some()
+        );
 
         let frame = viewer.render_rgba().expect("sector frame");
         assert!(frame.bytes.chunks_exact(4).any(|pixel| pixel[3] > 0));

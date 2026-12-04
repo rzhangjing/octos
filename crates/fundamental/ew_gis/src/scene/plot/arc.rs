@@ -118,7 +118,10 @@ mod tests {
         let arc = ArcElement::new(ElementId(1), LayerId(0), 116.0, 39.0, 100_000.0, 0.0, 90.0);
         let path = arc.path();
         assert!(path.len() > 8);
-        assert!(path.iter().all(|point| point[0].is_finite() && point[1].is_finite()));
+        assert!(
+            path.iter()
+                .all(|point| point[0].is_finite() && point[1].is_finite())
+        );
         assert!(arc.bounds().is_some());
     }
 }

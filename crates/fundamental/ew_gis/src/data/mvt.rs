@@ -254,10 +254,9 @@ fn collect_tile(id: TileId, tile: &Tile) -> MvtTile {
                 meta.clone(),
                 collector.shapes.polylines.len(),
             ));
-            decoded.polygon_meta.extend(std::iter::repeat_n(
-                meta,
-                collector.shapes.polygons.len(),
-            ));
+            decoded
+                .polygon_meta
+                .extend(std::iter::repeat_n(meta, collector.shapes.polygons.len()));
             decoded.shapes.points.extend(collector.shapes.points);
             decoded.shapes.polylines.extend(collector.shapes.polylines);
             decoded.shapes.polygons.extend(collector.shapes.polygons);
@@ -266,10 +265,7 @@ fn collect_tile(id: TileId, tile: &Tile) -> MvtTile {
     decoded
 }
 
-fn feature_properties(
-    feature: &tile::Feature,
-    layer: &tile::Layer,
-) -> HashMap<String, String> {
+fn feature_properties(feature: &tile::Feature, layer: &tile::Layer) -> HashMap<String, String> {
     let mut properties = HashMap::new();
     for pair in feature.tags.chunks_exact(2) {
         let key = layer.keys.get(pair[0] as usize);

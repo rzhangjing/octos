@@ -32,15 +32,18 @@ pub fn document_geojson(document: &PlotDocument) -> Result<String, String> {
     let mut features = Vec::new();
     for element in document.elements() {
         let geometry = match element {
-            PlotElement::Point(point) => Some(Geometry::new(Value::Point(vec![
-                point.lon, point.lat,
-            ]))),
+            PlotElement::Point(point) => {
+                Some(Geometry::new(Value::Point(vec![point.lon, point.lat])))
+            }
             PlotElement::Line(line) => {
                 if line.points.len() < 2 {
                     continue;
                 }
                 Some(Geometry::new(Value::LineString(
-                    line.points.iter().map(|[lon, lat]| vec![*lon, *lat]).collect(),
+                    line.points
+                        .iter()
+                        .map(|[lon, lat]| vec![*lon, *lat])
+                        .collect(),
                 )))
             }
             PlotElement::Area(area) => {
@@ -51,24 +54,31 @@ pub fn document_geojson(document: &PlotDocument) -> Result<String, String> {
                     area.ring.clone(),
                 )])))
             }
-            PlotElement::Arrow(arrow) => Some(Geometry::new(Value::Polygon(vec![
-                close_ring(arrow.ring()),
-            ]))),
-            PlotElement::Rectangle(rectangle) => Some(Geometry::new(Value::Polygon(vec![
-                close_ring(rectangle.ring()),
-            ]))),
-            PlotElement::Ellipse(ellipse) => Some(Geometry::new(Value::Polygon(vec![
-                close_ring(ellipse.ring()),
-            ]))),
+            PlotElement::Arrow(arrow) => Some(Geometry::new(Value::Polygon(vec![close_ring(
+                arrow.ring(),
+            )]))),
+            PlotElement::Rectangle(rectangle) => {
+                Some(Geometry::new(Value::Polygon(vec![close_ring(
+                    rectangle.ring(),
+                )])))
+            }
+            PlotElement::Ellipse(ellipse) => Some(Geometry::new(Value::Polygon(vec![close_ring(
+                ellipse.ring(),
+            )]))),
             PlotElement::Arc(arc) => Some(Geometry::new(Value::LineString(
-                arc.path().into_iter().map(|[lon, lat]| vec![lon, lat]).collect(),
+                arc.path()
+                    .into_iter()
+                    .map(|[lon, lat]| vec![lon, lat])
+                    .collect(),
             ))),
-            PlotElement::SearchArea(area) => Some(Geometry::new(Value::Polygon(vec![
-                close_ring(area.ring()),
-            ]))),
+            PlotElement::SearchArea(area) => {
+                Some(Geometry::new(Value::Polygon(vec![close_ring(area.ring())])))
+            }
             PlotElement::Curve(curve) => {
                 if curve.is_closed() {
-                    Some(Geometry::new(Value::Polygon(vec![close_ring(curve.ring())])))
+                    Some(Geometry::new(Value::Polygon(vec![close_ring(
+                        curve.ring(),
+                    )])))
                 } else {
                     Some(Geometry::new(Value::LineString(
                         curve
@@ -79,15 +89,13 @@ pub fn document_geojson(document: &PlotDocument) -> Result<String, String> {
                     )))
                 }
             }
-            PlotElement::Sector(sector) => Some(Geometry::new(Value::Polygon(vec![
-                close_ring(sector.ring()),
-            ]))),
-            PlotElement::Icon(icon) => {
-                Some(Geometry::new(Value::Point(vec![icon.lon, icon.lat])))
+            PlotElement::Sector(sector) => Some(Geometry::new(Value::Polygon(vec![close_ring(
+                sector.ring(),
+            )]))),
+            PlotElement::Icon(icon) => Some(Geometry::new(Value::Point(vec![icon.lon, icon.lat]))),
+            PlotElement::Label(label) => {
+                Some(Geometry::new(Value::Point(vec![label.lon, label.lat])))
             }
-            PlotElement::Label(label) => Some(Geometry::new(Value::Point(vec![
-                label.lon, label.lat,
-            ]))),
         };
         let Some(geometry) = geometry else {
             continue;
@@ -107,7 +115,6 @@ pub fn document_geojson(document: &PlotDocument) -> Result<String, String> {
     };
     serde_json::to_string_pretty(&collection).map_err(|error| format!("GeoJSON encode: {error}"))
 }
-
 
 #[cfg(test)]
 mod tests {

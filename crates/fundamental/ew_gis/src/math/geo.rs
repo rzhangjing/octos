@@ -612,7 +612,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod measurement_tests {
     use super::*;

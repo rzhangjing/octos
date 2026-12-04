@@ -77,10 +77,11 @@ impl Renderer {
             .upload(gpu, plane.instance_bytes(), plane.instances.len());
     }
 
+    /// Upload the document's active bitmap for `FillStyle::Image`.
     pub fn set_plot_image(
         &mut self,
         gpu: &GpuContext,
-        id: u16,
+        id: crate::scene::plot::ImagePatternId,
         image: &crate::scene::plot::ImagePattern,
     ) {
         self.plot.set_image(gpu, id, image);

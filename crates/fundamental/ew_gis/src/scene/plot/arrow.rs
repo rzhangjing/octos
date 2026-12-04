@@ -1,9 +1,7 @@
 //! Filled tactical arrow: a polyline shaft with a triangular head.
 
 use crate::math::geo::{distance_m, sphere_offset};
-use crate::scene::plot::element::{
-    Element, ElementCommon, ElementId, ElementKind, FillStyle,
-};
+use crate::scene::plot::element::{Element, ElementCommon, ElementId, ElementKind, FillStyle};
 use crate::scene::plot::layers::LayerId;
 use crate::scene::plot::line::bounds_of;
 
@@ -114,7 +112,11 @@ impl ArrowElement {
             return Vec::new();
         }
         let width = self.width_m.max(1.0);
-        let tail_width = if self.tail_width_m > 0.0 { self.tail_width_m } else { width };
+        let tail_width = if self.tail_width_m > 0.0 {
+            self.tail_width_m
+        } else {
+            width
+        };
         let half = width * 0.5;
         let first = self.points[0];
         let second = self.points[1];
@@ -129,7 +131,8 @@ impl ArrowElement {
             (width * 4.0).min(last_length * 0.65)
         };
         let start_head_length = if self.head_length_m > 0.0 {
-            self.head_length_m.min(distance_m(first, second).max(1.0) * 0.9)
+            self.head_length_m
+                .min(distance_m(first, second).max(1.0) * 0.9)
         } else {
             (width * 4.0).min(distance_m(first, second).max(1.0) * 0.65)
         };
@@ -244,7 +247,9 @@ fn bearing(from: [f64; 2], to: [f64; 2]) -> f64 {
     let lat1 = from[1].to_radians();
     let lat2 = to[1].to_radians();
     let dlon = (to[0] - from[0]).to_radians();
-    dlon.sin().atan2(lat1.cos() * lat2.tan() - lat1.sin() * dlon.cos()).to_degrees()
+    dlon.sin()
+        .atan2(lat1.cos() * lat2.tan() - lat1.sin() * dlon.cos())
+        .to_degrees()
 }
 
 fn segment_normal(from: [f64; 2], to: [f64; 2], offset_deg: f64) -> f64 {
@@ -279,7 +284,10 @@ mod tests {
     fn ring_has_a_shaft_and_a_head() {
         let ring = arrow().ring();
         assert!(ring.len() > 8);
-        assert!(ring.iter().all(|point| point[0].is_finite() && point[1].is_finite()));
+        assert!(
+            ring.iter()
+                .all(|point| point[0].is_finite() && point[1].is_finite())
+        );
         assert!(arrow().bounds().is_some());
     }
 

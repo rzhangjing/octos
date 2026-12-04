@@ -118,7 +118,8 @@ mod tests {
 
     #[test]
     fn ring_has_four_rotated_corners() {
-        let mut rect = RectangleElement::new(ElementId(1), LayerId(0), 116.0, 39.0, 100_000.0, 50_000.0);
+        let mut rect =
+            RectangleElement::new(ElementId(1), LayerId(0), 116.0, 39.0, 100_000.0, 50_000.0);
         assert_eq!(rect.ring().len(), 4);
         rect.set_rotation_deg(45.0);
         assert_eq!(rect.ring().len(), 4);

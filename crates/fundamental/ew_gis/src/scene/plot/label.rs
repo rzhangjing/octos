@@ -53,9 +53,13 @@ impl LabelElement {
         }
     }
 
+    /// Lay text out per character along its path. Clears whole-label follow mode.
     pub fn set_path_text(&mut self, path_text: bool) {
         if let Some(label) = self.common.label.as_mut() {
             label.path_text = path_text;
+            if path_text {
+                label.follow_path = false;
+            }
         }
     }
 
@@ -65,9 +69,13 @@ impl LabelElement {
         }
     }
 
+    /// Orient the whole label along its path. Clears per-character path text.
     pub fn set_follow_path(&mut self, follow_path: bool) {
         if let Some(label) = self.common.label.as_mut() {
             label.follow_path = follow_path;
+            if follow_path {
+                label.path_text = false;
+            }
         }
     }
 
@@ -155,7 +163,6 @@ impl Element for LabelElement {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +219,23 @@ mod tests {
         );
         label.set_path_text(true);
         assert!(label.label().unwrap().path_text);
+    }
+
+    #[test]
+    fn path_text_and_follow_path_are_mutually_exclusive() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_follow_path(true);
+        label.set_path_text(true);
+        assert!(label.label().unwrap().path_text);
+        assert!(!label.label().unwrap().follow_path);
+        label.set_follow_path(true);
+        assert!(!label.label().unwrap().path_text);
     }
 
     #[test]

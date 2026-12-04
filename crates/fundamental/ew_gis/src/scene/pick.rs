@@ -24,7 +24,7 @@
 //!
 //! On the globe a shape is skipped when its own surface point faces away from
 //! the eye or fails the horizon test
-//! ([`HorizonOccluder`](crate::math::camera::HorizonOccluder)), so markers on the
+//! ([`HorizonOccluder`]), so markers on the
 //! far side of the Earth can never be picked even though they project inside the
 //! screen rectangle.
 //!

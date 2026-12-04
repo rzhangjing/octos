@@ -210,7 +210,9 @@ impl IconLibrary {
         let bitmap = load_icon_bytes(bytes)?;
         let uv = engine.insert_icon(bitmap.width, bitmap.height, &bitmap.rgba);
         if uv.is_none() {
-            return Err(format!("{name}: icon atlas is full; the resource was not added"));
+            return Err(format!(
+                "{name}: icon atlas is full; the resource was not added"
+            ));
         }
         self.names.push(name);
         self.sources.push(std::path::PathBuf::new());

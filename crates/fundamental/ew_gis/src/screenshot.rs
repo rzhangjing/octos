@@ -237,7 +237,6 @@ pub fn capture(
     Ok(path.to_path_buf())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::FrameRgba;

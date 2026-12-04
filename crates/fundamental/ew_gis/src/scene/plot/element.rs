@@ -6,6 +6,7 @@
 //! `emphasis`, `label` and their setters. Layer and group membership are data;
 //! the resolution rule lives in [`crate::scene::plot::layers`].
 
+use crate::scene::plot::image_pattern::ImagePatternId;
 use crate::scene::plot::layers::{GroupId, LayerId};
 
 /// Stable element identifier, unique for the life of a document.
@@ -243,7 +244,8 @@ pub enum FillStyle {
     },
     /// Bitmap pattern, authored through `PlotDocument::add_image_pattern_*`.
     Image {
-        pattern: u16,
+        /// Active document bitmap.
+        pattern: ImagePatternId,
         /// Number of texture repeats along each axis; `1.0` is one image.
         tile: f32,
         /// UV offset, in texture units.
@@ -386,17 +388,25 @@ pub struct LabelSpec {
     pub priority: i32,
     /// Whole-label rotation in degrees around its centre.
     pub rotation_deg: f32,
-    /// Orient the label along the attached line/curve direction.
+    /// Orient the whole label along the attached line/curve direction.
+    ///
+    /// `path_text` takes precedence when both are set.
     pub follow_path: bool,
     /// Keep only glyphs whose centre is inside the attached filled shape.
+    /// Plate and border are suppressed in this mode.
     pub clip_to_shape: bool,
     /// Lay each character along the attached line/curve path.
+    ///
+    /// This is the per-character variant of `follow_path`; setting it clears
+    /// `follow_path`. Plate, border and leader are suppressed.
     pub path_text: bool,
     /// Perpendicular offset from the path for path text.
     pub path_offset_px: f32,
     /// Extra spacing between path-text characters.
     pub path_letter_spacing_px: f32,
     /// Trim each body line with an ellipsis when it exceeds this width.
+    ///
+    /// Applies to plate/inline labels only; path text uses the path length.
     pub max_width_px: Option<f32>,
     /// Maximum number of rendered lines; later lines are dropped.
     pub max_lines: Option<usize>,
@@ -597,7 +607,9 @@ pub trait Element {
     }
 
     fn remove_group(&mut self, group: GroupId) {
-        self.common_mut().groups.retain(|candidate| *candidate != group);
+        self.common_mut()
+            .groups
+            .retain(|candidate| *candidate != group);
     }
 
     fn clear_groups(&mut self) {
@@ -689,7 +701,6 @@ pub trait Element {
             .emphasised_stroke_px(self.common().emphasis)
     }
 }
-
 
 #[cfg(test)]
 mod priority_tests {

@@ -16,7 +16,7 @@ use crate::gpu::pipelines::{
     PlotUniform, create_plot_fill_pipeline, create_plot_line_pipeline, create_plot_point_pipeline,
     make_pipeline_layout, plot_bind_group_layout,
 };
-use crate::scene::plot::{BlendMode, ImagePattern, PlotCamera, PlotScene};
+use crate::scene::plot::{BlendMode, ImagePattern, ImagePatternId, PlotCamera, PlotScene};
 
 /// Maximum number of world copies of the plot geometry in one frame. The plane
 /// camera clamp keeps the visible span under two worlds, so two is enough and
@@ -32,7 +32,7 @@ pub struct PlotPass {
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     image_view: wgpu::TextureView,
-    image_id: Option<u16>,
+    image_revision: Option<u64>,
 }
 
 impl PlotPass {
@@ -40,28 +40,13 @@ impl PlotPass {
         let layout = plot_bind_group_layout(&gpu.device);
         let pipeline_layout = make_pipeline_layout(&gpu.device, "ew_gis plot", &layout);
         let fill_pipelines = std::array::from_fn(|index| {
-            create_plot_fill_pipeline(
-                &gpu.device,
-                format,
-                &pipeline_layout,
-                BlendMode::ALL[index],
-            )
+            create_plot_fill_pipeline(&gpu.device, format, &pipeline_layout, BlendMode::ALL[index])
         });
         let line_pipelines = std::array::from_fn(|index| {
-            create_plot_line_pipeline(
-                &gpu.device,
-                format,
-                &pipeline_layout,
-                BlendMode::ALL[index],
-            )
+            create_plot_line_pipeline(&gpu.device, format, &pipeline_layout, BlendMode::ALL[index])
         });
         let point_pipelines = std::array::from_fn(|index| {
-            create_plot_point_pipeline(
-                &gpu.device,
-                format,
-                &pipeline_layout,
-                BlendMode::ALL[index],
-            )
+            create_plot_point_pipeline(&gpu.device, format, &pipeline_layout, BlendMode::ALL[index])
         });
         let uniforms = std::array::from_fn(|_| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -83,7 +68,11 @@ impl PlotPass {
         });
         let white = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ew_gis plot white image"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -104,7 +93,11 @@ impl PlotPass {
                 bytes_per_row: Some(4),
                 rows_per_image: Some(1),
             },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
         let image_view = white.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_groups = std::array::from_fn(|slot| {
@@ -136,21 +129,21 @@ impl PlotPass {
             bind_group_layout: layout,
             sampler,
             image_view,
-            image_id: None,
+            image_revision: None,
         }
     }
 
     /// Upload the active image pattern used by `FillStyle::Image`. Geometry that
     /// carries UVs samples this texture; non-image fills never read it.
-    pub fn set_image(&mut self, gpu: &GpuContext, id: u16, image: &ImagePattern) {
-        if self.image_id == Some(id) {
+    pub fn set_image(&mut self, gpu: &GpuContext, _id: ImagePatternId, image: &ImagePattern) {
+        if self.image_revision == Some(image.revision()) {
             return;
         }
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ew_gis plot image"),
             size: wgpu::Extent3d {
-                width: image.width.max(1),
-                height: image.height.max(1),
+                width: image.width(),
+                height: image.height(),
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -167,20 +160,20 @@ impl PlotPass {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &image.rgba,
+            image.rgba(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(image.width * 4),
-                rows_per_image: Some(image.height),
+                bytes_per_row: Some(image.width() * 4),
+                rows_per_image: Some(image.height()),
             },
             wgpu::Extent3d {
-                width: image.width.max(1),
-                height: image.height.max(1),
+                width: image.width(),
+                height: image.height(),
                 depth_or_array_layers: 1,
             },
         );
         self.image_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.image_id = Some(id);
+        self.image_revision = Some(image.revision());
         for slot in 0..PLOT_COPY_SLOTS {
             self.bind_groups[slot] = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ew_gis plot bind group"),
