@@ -15,13 +15,16 @@ struct Camera {
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var fill_texture: texture_2d<f32>;
+@group(0) @binding(2) var fill_sampler: sampler;
 
 struct VsIn {
     @location(0) position: vec3<f32>,
     @location(1) color: vec4<f32>,
-    // x = style (0 solid, 1 hatch, 2 cross hatch, 3 dots), y = spacing px,
+    // x = style (0 solid, 1 hatch, 2 cross hatch, 3 dots, 4 checker), y = spacing px,
     // z = line thickness / dot radius px, w = pattern angle in radians.
     @location(2) params: vec4<f32>,
+    @location(3) uv: vec2<f32>,
 };
 
 struct VsOut {
@@ -29,6 +32,7 @@ struct VsOut {
     @location(0) color: vec4<f32>,
     // Flat: every vertex of one shape carries the same pattern.
     @location(1) @interpolate(flat) params: vec4<f32>,
+    @location(2) uv: vec2<f32>,
 };
 
 @vertex
@@ -46,6 +50,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip_position = clip;
     out.color = in.color;
     out.params = in.params;
+    out.uv = in.uv;
     return out;
 }
 
@@ -76,16 +81,24 @@ fn pattern_coverage(coordinate: vec2<f32>, params: vec4<f32>) -> f32 {
         let dy = abs(fract(rotated.y / spacing + 0.5) - 0.5) * spacing;
         return select(0.0, 1.0, min(dx, dy) <= thickness * 0.5);
     }
-    // Dots: one round spot per grid cell.
-    let cell = fract(rotated / spacing) - vec2<f32>(0.5, 0.5);
-    let radius = clamp(params.z, 0.5, 8.0) / spacing;
-    return select(0.0, 1.0, length(cell) <= radius);
+    if (style < 3.5) {
+        // Dots: one round spot per grid cell.
+        let cell = fract(coordinate / spacing) - vec2<f32>(0.5, 0.5);
+        let radius = clamp(params.z, 0.5, 8.0) / spacing;
+        return select(0.0, 1.0, length(cell) <= radius);
+    }
+    // Checkerboard texture: one square per `spacing` pixels.
+    let cell = floor(coordinate / spacing);
+    return select(0.0, 1.0, (cell.x + cell.y) - 2.0 * floor((cell.x + cell.y) * 0.5) < 0.5);
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (in.color.a < 0.004) {
         discard;
+    }
+    if (in.params.x > 4.5) {
+        return textureSample(fill_texture, fill_sampler, in.uv) * in.color;
     }
     if (in.params.x < 0.5) {
         return in.color;

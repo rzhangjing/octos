@@ -27,6 +27,36 @@ impl AreaElement {
         }
     }
 
+    pub fn insert_vertex(&mut self, index: usize, point: [f64; 2]) -> bool {
+        if index > self.ring.len() {
+            return false;
+        }
+        self.ring.insert(index, point);
+        true
+    }
+
+    pub fn remove_vertex(&mut self, index: usize) -> bool {
+        if self.ring.len() <= 3 || index >= self.ring.len() {
+            return false;
+        }
+        self.ring.remove(index);
+        true
+    }
+
+    pub fn move_vertex(&mut self, index: usize, point: [f64; 2]) -> bool {
+        match self.ring.get_mut(index) {
+            Some(vertex) => {
+                *vertex = point;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn vertices(&self) -> &[[f64; 2]] {
+        &self.ring
+    }
+
     pub fn set_ring(&mut self, ring: Vec<[f64; 2]>) {
         self.ring = ring;
     }

@@ -71,12 +71,32 @@ pub fn layout(
                 return None;
             }
             let anchor = element.label_anchor()?;
+            let path = match element {
+                PlotElement::Line(line) => Some(line.points.clone()),
+                PlotElement::Curve(curve) => Some(curve.path()),
+                PlotElement::Arc(arc) => Some(arc.path()),
+                PlotElement::Arrow(arrow) => Some(arrow.points().to_vec()),
+                PlotElement::SearchArea(area) => area.control_points().map(|points| points.to_vec()),
+                _ => None,
+            };
+            let clip_ring = match element {
+                PlotElement::Area(area) => Some(area.ring.clone()),
+                PlotElement::Rectangle(rectangle) => Some(rectangle.ring()),
+                PlotElement::Ellipse(ellipse) => Some(ellipse.ring()),
+                PlotElement::Sector(sector) => Some(sector.ring()),
+                PlotElement::SearchArea(area) => Some(area.ring()),
+                PlotElement::Curve(curve) if curve.is_closed() => Some(curve.ring()),
+                PlotElement::Arrow(arrow) => Some(arrow.ring()),
+                _ => None,
+            };
             Some((
                 id,
                 label.clone(),
                 anchor,
                 element.emphasis().weight(),
                 label.priority,
+                path,
+                clip_ring,
             ))
         })
         .collect();
@@ -90,7 +110,7 @@ pub fn layout(
     });
 
     let mut occupied: Vec<[f32; 4]> = Vec::new();
-    for (id, spec, anchor_lonlat, _weight, _priority) in candidates {
+    for (id, spec, anchor_lonlat, _weight, _priority, path, clip_ring) in candidates {
         let world: [f32; 3] = match mode {
             SceneMode::Plane => {
                 let point = lonlat_to_plane(anchor_lonlat[0], anchor_lonlat[1]);
@@ -136,6 +156,38 @@ pub fn layout(
             }
         }
 
+        if spec.path_text
+            && let Some(path) = path.as_deref()
+        {
+            let instances = path_text_instances(
+                path,
+                &spec,
+                mode,
+                ellipsoid,
+                anchor_plane,
+                camera,
+                screen,
+                engine,
+            );
+            if !instances.is_empty() {
+                let mut min = [f32::INFINITY; 2];
+                let mut max = [f32::NEG_INFINITY; 2];
+                for instance in &instances {
+                    let half_w = instance.center_size[2].abs() * 0.5;
+                    let half_h = instance.center_size[3].abs() * 0.5;
+                    min[0] = min[0].min(instance.center_size[0] - half_w);
+                    min[1] = min[1].min(instance.center_size[1] - half_h);
+                    max[0] = max[0].max(instance.center_size[0] + half_w);
+                    max[1] = max[1].max(instance.center_size[1] + half_h);
+                }
+                if min[0].is_finite() && max[0].is_finite() {
+                    occupied.push(expand([min[0], min[1], max[0], max[1]], 2.0));
+                }
+                frame.instances.extend(instances);
+                continue;
+            }
+        }
+
         let lines = label_lines(&spec);
         if lines.is_empty() {
             continue;
@@ -153,7 +205,12 @@ pub fn layout(
         let mut width = 0.0_f32;
         let mut height = 0.0_f32;
         for (index, (text, px, color)) in lines.iter().enumerate() {
-            let line = engine.layout_line(text, *px, *color, [pad[0], pad[1] + height]);
+            let text = if let Some(max_width) = spec.max_width_px {
+                fit_label_text(engine, text, *px, *color, spec.font_family.as_deref(), max_width)
+            } else {
+                text.clone()
+            };
+            let line = engine.layout_line_with_family(&text, *px, *color, [pad[0], pad[1] + height], spec.font_family.as_deref());
             width = width.max(line.width);
             quads.extend(line.quads.iter().copied());
             height += line.height;
@@ -179,15 +236,49 @@ pub fn layout(
             origin[1] + size[1],
         ];
         occupied.push(expand(rect, 2.0));
+        let rotation_deg = if spec.follow_path {
+            path.as_deref()
+                .and_then(|path| path_direction(path, anchor_lonlat))
+                .unwrap_or(spec.rotation_deg)
+        } else {
+            spec.rotation_deg
+        };
+        let rotation = rotation_deg.to_radians();
+        let clip_polygon: Option<Vec<[f32; 2]>> = if spec.clip_to_shape {
+            clip_ring.as_deref().and_then(|ring| {
+                let polygon: Vec<[f32; 2]> = ring
+                    .iter()
+                    .filter_map(|point| {
+                        project_lonlat(mode, ellipsoid, anchor_plane, *point, camera, screen)
+                    })
+                    .collect();
+                if polygon.len() >= 3 { Some(polygon) } else { None }
+            })
+        } else {
+            None
+        };
+        let label_center = [origin[0] + size[0] * 0.5, origin[1] + size[1] * 0.5];
+        let (sin, cos) = rotation.sin_cos();
+        let rotate_point = |point: [f32; 2]| {
+            let dx = point[0] - label_center[0];
+            let dy = point[1] - label_center[1];
+            [
+                label_center[0] + dx * cos - dy * sin,
+                label_center[1] + dx * sin + dy * cos,
+            ]
+        };
 
-        frame.instances.push(quad(
-            [origin[0] + size[0] * 0.5, origin[1] + size[1] * 0.5],
-            size,
-            0.0,
-            white,
-            plate,
-        ));
-        let border = 1.0;
+        if !spec.inline && !spec.clip_to_shape {
+            frame.instances.push(quad(
+                label_center,
+                size,
+                rotation,
+                white,
+                plate,
+            ));
+        }
+        if !spec.inline && !spec.clip_to_shape {
+            let border = 1.0;
         for (center, extent) in [
             (
                 [origin[0] + size[0] * 0.5, origin[1] + border * 0.5],
@@ -212,15 +303,57 @@ pub fn layout(
                 [border, size[1]],
             ),
         ] {
-            frame
-                .instances
-                .push(quad(center, extent, 0.0, white, border_color));
+            frame.instances.push(quad(
+                rotate_point(center),
+                extent,
+                rotation,
+                white,
+                border_color,
+            ));
+        }
+        }
+        if let Some(outline) = spec.text_outline {
+            let outline_px = spec.outline_px.unwrap_or(1.5).clamp(0.5, 8.0);
+            for glyph in &quads {
+                for (dx, dy) in [
+                    (-outline_px, 0.0),
+                    (outline_px, 0.0),
+                    (0.0, -outline_px),
+                    (0.0, outline_px),
+                ] {
+                    let center = [
+                        origin[0] + glyph.offset[0] + dx + glyph.size[0] * 0.5,
+                        origin[1] + glyph.offset[1] + dy + glyph.size[1] * 0.5,
+                    ];
+                    if let Some(polygon) = &clip_polygon
+                        && !screen_polygon_contains(polygon, center)
+                    {
+                        continue;
+                    }
+                    frame.instances.push(quad(
+                        rotate_point(center),
+                        glyph.size,
+                        rotation,
+                        glyph.uv,
+                        outline,
+                    ));
+                }
+            }
         }
         for glyph in quads {
+            let center = [
+                origin[0] + glyph.offset[0] + glyph.size[0] * 0.5,
+                origin[1] + glyph.offset[1] + glyph.size[1] * 0.5,
+            ];
+            if let Some(polygon) = &clip_polygon
+                && !screen_polygon_contains(polygon, center)
+            {
+                continue;
+            }
             frame.instances.push(quad(
-                [origin[0] + glyph.offset[0], origin[1] + glyph.offset[1]],
+                rotate_point(center),
                 glyph.size,
-                0.0,
+                rotation,
                 glyph.uv,
                 glyph.color,
             ));
@@ -313,7 +446,194 @@ fn label_lines(spec: &crate::scene::plot::LabelSpec) -> Vec<(String, f32, [f32; 
             }
         }
     }
+    if let Some(max_lines) = spec.max_lines {
+        lines.truncate(max_lines.max(1));
+    }
     lines
+}
+
+fn fit_label_text(
+    engine: &mut TextEngine,
+    text: &str,
+    px: f32,
+    color: [f32; 4],
+    family: Option<&str>,
+    max_width: f32,
+) -> String {
+    let mut candidate = text.to_owned();
+    loop {
+        let layout = engine.layout_line_with_family(&candidate, px, color, [0.0, 0.0], family);
+        if layout.width <= max_width || candidate.chars().count() <= 1 {
+            return candidate;
+        }
+        let mut chars: Vec<char> = candidate.chars().collect();
+        chars.pop();
+        while chars.last().is_some_and(|ch| *ch == '…') {
+            chars.pop();
+        }
+        candidate = chars.into_iter().collect::<String>() + "…";
+    }
+}
+
+fn project_lonlat(
+    mode: SceneMode,
+    ellipsoid: Ellipsoid,
+    anchor_plane: [f64; 2],
+    lonlat: [f64; 2],
+    camera: &PlotCamera,
+    screen: [f32; 2],
+) -> Option<[f32; 2]> {
+    let world = match mode {
+        SceneMode::Plane => {
+            let point = lonlat_to_plane(lonlat[0], lonlat[1]);
+            [
+                (point[0] - anchor_plane[0]) as f32,
+                (point[1] - anchor_plane[1]) as f32,
+                0.0,
+            ]
+        }
+        SceneMode::Globe => {
+            let point = ellipsoid.point(lonlat[0], lonlat[1], 0.0);
+            [point[0] as f32, point[1] as f32, point[2] as f32]
+        }
+    };
+    project(camera, world, screen)
+}
+
+fn screen_polygon_contains(polygon: &[[f32; 2]], point: [f32; 2]) -> bool {
+    let mut inside = false;
+    let mut previous = polygon.len() - 1;
+    for current in 0..polygon.len() {
+        let a = polygon[current];
+        let b = polygon[previous];
+        if (a[1] > point[1]) != (b[1] > point[1])
+            && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            inside = !inside;
+        }
+        previous = current;
+    }
+    inside
+}
+
+#[allow(clippy::too_many_arguments)]
+fn path_text_instances(
+    path: &[[f64; 2]],
+    spec: &crate::scene::plot::LabelSpec,
+    mode: SceneMode,
+    ellipsoid: Ellipsoid,
+    anchor_plane: [f64; 2],
+    camera: &PlotCamera,
+    screen: [f32; 2],
+    engine: &mut TextEngine,
+) -> Vec<TextInstance> {
+    let points: Vec<[f32; 2]> = path
+        .iter()
+        .filter_map(|point| project_lonlat(mode, ellipsoid, anchor_plane, *point, camera, screen))
+        .collect();
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let mut lengths = Vec::with_capacity(points.len() - 1);
+    let mut total = 0.0_f32;
+    for pair in points.windows(2) {
+        let length = (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]);
+        lengths.push(length);
+        total += length;
+    }
+    if total <= 1.0 {
+        return Vec::new();
+    }
+    let px = spec.font_px.unwrap_or(engine.font_px());
+    let color = spec.text_color.unwrap_or([0.95, 0.97, 1.0, 1.0]);
+    let chars: Vec<char> = spec.text.chars().collect();
+    let mut layouts = Vec::with_capacity(chars.len());
+    let mut text_width = 0.0_f32;
+    for character in chars {
+        let layout = engine.layout_line_with_family(
+            &character.to_string(),
+            px,
+            color,
+            [0.0, 0.0],
+            spec.font_family.as_deref(),
+        );
+        text_width += layout.width;
+        layouts.push((character, layout));
+    }
+    if text_width <= 0.0 {
+        return Vec::new();
+    }
+    let count = layouts.len().saturating_sub(1) as f32;
+    text_width += spec.path_letter_spacing_px.max(0.0) * count;
+    let mut distance = ((total - text_width) * 0.5).clamp(0.0, total);
+    let mut instances = Vec::new();
+    for (_, layout) in layouts {
+        let width = layout.width;
+        let centre_distance = (distance + width * 0.5).clamp(0.0, total);
+        let (point, tangent) = sample_screen_path(&points, &lengths, centre_distance);
+        let (sin, cos) = tangent.sin_cos();
+        let path_offset = spec.path_offset_px;
+        let point = [point[0] - sin * path_offset, point[1] + cos * path_offset];
+        let origin = [point[0] - cos * width * 0.5, point[1] - sin * width * 0.5];
+        for glyph in layout.quads {
+            let center = [
+                origin[0] + glyph.offset[0] + glyph.size[0] * 0.5,
+                origin[1] + glyph.offset[1] + glyph.size[1] * 0.5,
+            ];
+            let dx = center[0] - origin[0];
+            let dy = center[1] - origin[1];
+            let center = [origin[0] + dx * cos - dy * sin, origin[1] + dx * sin + dy * cos];
+            if let Some(outline) = spec.text_outline {
+                let outline_px = spec.outline_px.unwrap_or(1.5).clamp(0.5, 8.0);
+                for (ox, oy) in [(-outline_px, 0.0), (outline_px, 0.0), (0.0, -outline_px), (0.0, outline_px)] {
+                    instances.push(quad([center[0] + ox, center[1] + oy], glyph.size, tangent, glyph.uv, outline));
+                }
+            }
+            instances.push(quad(center, glyph.size, tangent, glyph.uv, glyph.color));
+        }
+        distance += width + spec.path_letter_spacing_px.max(0.0);
+    }
+    instances
+}
+
+fn sample_screen_path(points: &[[f32; 2]], lengths: &[f32], distance: f32) -> ([f32; 2], f32) {
+    let mut remaining = distance.max(0.0);
+    for (index, length) in lengths.iter().enumerate() {
+        if remaining <= *length || index + 1 == lengths.len() {
+            let t = (remaining / length.max(1.0e-6)).clamp(0.0, 1.0);
+            let a = points[index];
+            let b = points[index + 1];
+            let point = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            let angle = (b[1] - a[1]).atan2(b[0] - a[0]);
+            return (point, angle);
+        }
+        remaining -= *length;
+    }
+    (*points.last().unwrap_or(&[0.0, 0.0]), 0.0)
+}
+
+fn path_direction(path: &[[f64; 2]], anchor: [f64; 2]) -> Option<f32> {
+    if path.len() < 2 {
+        return None;
+    }
+    let mut best = (f64::INFINITY, [0.0, 0.0]);
+    for pair in path.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let length = dx.hypot(dy).max(1.0e-9);
+        let t = (((anchor[0] - a[0]) * dx + (anchor[1] - a[1]) * dy) / (length * length))
+            .clamp(0.0, 1.0);
+        let px = a[0] + dx * t;
+        let py = a[1] + dy * t;
+        let distance = (anchor[0] - px).hypot(anchor[1] - py);
+        if distance < best.0 {
+            best = (distance, [dx, dy]);
+        }
+    }
+    let cos_lat = anchor[1].to_radians().cos().max(0.05);
+    Some(((-(best.1[1])).atan2(best.1[0] * cos_lat).to_degrees()) as f32)
 }
 
 fn quad(

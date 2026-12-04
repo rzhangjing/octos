@@ -50,27 +50,41 @@ use crate::math::geo::{
 use crate::scene::SceneMode;
 use crate::scene::icons::demo_altitude;
 
+pub mod arc;
 pub mod area;
+pub mod curve;
+pub mod ellipse;
+pub mod arrow;
 pub mod element;
 pub use element::BusinessId;
 pub mod icon;
 pub mod icon_image;
+pub mod image_pattern;
 pub mod label;
 pub mod layers;
 pub mod line;
 pub mod point;
+pub mod rectangle;
+pub mod search_area;
 pub mod sector;
 
+pub use arc::ArcElement;
 pub use area::AreaElement;
+pub use curve::{CurveElement, CurveKind};
+pub use ellipse::EllipseElement;
+pub use arrow::{ArrowElement, ArrowHead};
 pub use element::{
     CommonStyle, DashStyle, Element, ElementCommon, ElementId, ElementKind, Emphasis, FillStyle,
     LabelMode, LabelRow, LabelSpec,
 };
 pub use icon::IconElement;
+pub use image_pattern::ImagePattern;
 pub use label::LabelElement;
 pub use layers::{BlendMode, Group, GroupId, Layer, LayerId, Layers};
-pub use line::LineElement;
+pub use line::{LineArrow, LineElement};
 pub use point::{PointElement, PointShape};
+pub use rectangle::RectangleElement;
+pub use search_area::{SearchAreaElement, SearchAreaKind};
 pub use sector::SectorElement;
 
 /// Maximum number of parent edges above an element.
@@ -83,6 +97,59 @@ pub enum HierarchyError {
     SelfParent,
     Cycle,
     TooDeep,
+}
+
+/// How a set of element ids updates the current selection.
+/// Errors from line/area vertex editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VertexEditError {
+    NotFound,
+    WrongKind,
+    IndexOutOfBounds,
+    TooFewVertices,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionMode {
+    Replace,
+    Add,
+    Toggle,
+}
+
+/// An element-level undo step. Only the elements touched by a transaction are
+/// cloned, so a style/vertex edit does not snapshot the whole scene.
+#[derive(Clone, Debug)]
+struct ElementEdit {
+    before: Vec<PlotElement>,
+    after: Vec<PlotElement>,
+}
+
+/// A batch of elements that was added or removed as one undo step.
+#[derive(Clone, Debug)]
+struct ElementSetEdit {
+    elements: Vec<PlotElement>,
+    parents: Vec<(ElementId, Option<ElementId>)>,
+    business: Vec<(BusinessId, ElementId)>,
+    selection_before: Vec<ElementId>,
+    selection_after: Vec<ElementId>,
+    added: bool,
+}
+
+#[derive(Clone, Debug)]
+struct GroupEdit {
+    group: Group,
+    before: Vec<PlotElement>,
+    after: Vec<PlotElement>,
+    selection_before: Vec<ElementId>,
+    selection_after: Vec<ElementId>,
+    added: bool,
+}
+
+#[derive(Clone, Debug)]
+enum ElementCommand {
+    Modified(ElementEdit),
+    Set(ElementSetEdit),
+    Group(GroupEdit),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -162,6 +229,12 @@ pub enum PlotElement {
     Point(PointElement),
     Line(LineElement),
     Area(AreaElement),
+    Arrow(ArrowElement),
+    Rectangle(RectangleElement),
+    Ellipse(EllipseElement),
+    Arc(ArcElement),
+    Curve(CurveElement),
+    SearchArea(SearchAreaElement),
     Sector(SectorElement),
     Icon(IconElement),
     Label(LabelElement),
@@ -173,6 +246,12 @@ impl Element for PlotElement {
             Self::Point(element) => element.common(),
             Self::Line(element) => element.common(),
             Self::Area(element) => element.common(),
+            Self::Arrow(element) => element.common(),
+            Self::Rectangle(element) => element.common(),
+            Self::Ellipse(element) => element.common(),
+            Self::Arc(element) => element.common(),
+            Self::Curve(element) => element.common(),
+            Self::SearchArea(element) => element.common(),
             Self::Sector(element) => element.common(),
             Self::Icon(element) => element.common(),
             Self::Label(element) => element.common(),
@@ -184,6 +263,12 @@ impl Element for PlotElement {
             Self::Point(element) => element.common_mut(),
             Self::Line(element) => element.common_mut(),
             Self::Area(element) => element.common_mut(),
+            Self::Arrow(element) => element.common_mut(),
+            Self::Rectangle(element) => element.common_mut(),
+            Self::Ellipse(element) => element.common_mut(),
+            Self::Arc(element) => element.common_mut(),
+            Self::Curve(element) => element.common_mut(),
+            Self::SearchArea(element) => element.common_mut(),
             Self::Sector(element) => element.common_mut(),
             Self::Icon(element) => element.common_mut(),
             Self::Label(element) => element.common_mut(),
@@ -195,6 +280,12 @@ impl Element for PlotElement {
             Self::Point(element) => element.kind(),
             Self::Line(element) => element.kind(),
             Self::Area(element) => element.kind(),
+            Self::Arrow(element) => element.kind(),
+            Self::Rectangle(element) => element.kind(),
+            Self::Ellipse(element) => element.kind(),
+            Self::Arc(element) => element.kind(),
+            Self::Curve(element) => element.kind(),
+            Self::SearchArea(element) => element.kind(),
             Self::Sector(element) => element.kind(),
             Self::Icon(element) => element.kind(),
             Self::Label(element) => element.kind(),
@@ -213,6 +304,12 @@ impl PlotElement {
             Self::Label(element) => Some(element.position()),
             Self::Line(element) => element.label_anchor(),
             Self::Area(element) => element.label_anchor(),
+            Self::Arrow(element) => element.label_anchor(),
+            Self::Rectangle(element) => element.label_anchor(),
+            Self::Ellipse(element) => element.label_anchor(),
+            Self::Arc(element) => element.label_anchor(),
+            Self::Curve(element) => element.label_anchor(),
+            Self::SearchArea(element) => element.label_anchor(),
             Self::Sector(element) => element.label_anchor(),
         }
     }
@@ -227,6 +324,12 @@ impl PlotElement {
             }
             Self::Line(element) => element.bounds(),
             Self::Area(element) => element.bounds(),
+            Self::Arrow(element) => element.bounds(),
+            Self::Rectangle(element) => element.bounds(),
+            Self::Ellipse(element) => element.bounds(),
+            Self::Arc(element) => element.bounds(),
+            Self::Curve(element) => element.bounds(),
+            Self::SearchArea(element) => element.bounds(),
             Self::Sector(element) => element.bounds(),
             Self::Icon(element) => {
                 let [lon, lat] = element.position();
@@ -244,6 +347,12 @@ impl PlotElement {
             Self::Point(element) => element.translate(dlon, dlat),
             Self::Line(element) => element.translate(dlon, dlat),
             Self::Area(element) => element.translate(dlon, dlat),
+            Self::Arrow(element) => element.translate(dlon, dlat),
+            Self::Rectangle(element) => element.translate(dlon, dlat),
+            Self::Ellipse(element) => element.translate(dlon, dlat),
+            Self::Arc(element) => element.translate(dlon, dlat),
+            Self::Curve(element) => element.translate(dlon, dlat),
+            Self::SearchArea(element) => element.translate(dlon, dlat),
             Self::Sector(element) => element.translate(dlon, dlat),
             Self::Icon(element) => element.translate(dlon, dlat),
             Self::Label(element) => element.translate(dlon, dlat),
@@ -321,6 +430,8 @@ pub struct PlotVertex {
     pub position: [f32; 3],
     pub color: [f32; 4],
     pub params: [f32; 4],
+    /// Atlas/texture coordinates for image fills; unused by pattern styles.
+    pub uv: [f32; 2],
 }
 
 /// Reporting counters for one built frame of plot geometry.
@@ -626,13 +737,59 @@ impl PlotDocument {
         &self.elements
     }
 
+    pub fn add_image_pattern(&mut self, bytes: &[u8]) -> Option<u16> {
+        let image = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let (width, height) = image.dimensions();
+        self.add_image_pattern_rgba(width, height, image.into_raw())
+    }
+
+    pub fn add_image_pattern_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Option<u16> {
+        let pattern = ImagePattern::from_rgba(width, height, rgba)?;
+        // The GPU fill pass uploads one active image texture per frame. Keeping
+        // a single slot makes every `FillStyle::Image` reference unambiguous;
+        // adding a new pattern replaces the previous one.
+        let id = 0;
+        self.image_patterns.clear();
+        self.image_patterns.insert(id, pattern);
+        self.next_image_pattern = 1;
+        Some(id)
+    }
+
+    pub fn image_pattern(&self, id: u16) -> Option<&ImagePattern> {
+        self.image_patterns.get(&id)
+    }
+
+    pub fn first_image_pattern(&self) -> Option<(u16, &ImagePattern)> {
+        self.image_patterns.iter().next().map(|(id, image)| (*id, image))
+    }
+
     pub fn element(&self, id: ElementId) -> Option<&PlotElement> {
-        self.elements.iter().find(|element| element.id() == id)
+        self.index.get(&id).and_then(|index| self.elements.get(*index))
     }
 
     pub fn element_mut(&mut self, id: ElementId) -> Option<&mut PlotElement> {
         self.dirty = true;
-        self.elements.iter_mut().find(|element| element.id() == id)
+        let index = self.index.get(&id).copied()?;
+        self.elements.get_mut(index)
+    }
+
+    fn push_element(&mut self, element: PlotElement) -> ElementId {
+        let id = element.id();
+        self.index.insert(id, self.elements.len());
+        self.elements.push(element);
+        id
+    }
+
+    fn rebuild_index(&mut self) {
+        self.index.clear();
+        for (index, element) in self.elements.iter().enumerate() {
+            self.index.insert(element.id(), index);
+        }
     }
 
     /// Set or clear the parent of `child`.
@@ -783,13 +940,23 @@ impl PlotDocument {
         if self.element(id).is_none() {
             return false;
         }
+        let selection_before = self.selection_snapshot();
         let mut removed: HashSet<ElementId> = self.hierarchy.descendants(id).into_iter().collect();
         removed.insert(id);
+        let removed_elements: Vec<PlotElement> = removed
+            .iter()
+            .filter_map(|id| self.element(*id).cloned())
+            .collect();
         self.elements.retain(|element| !removed.contains(&element.id()));
+        self.rebuild_index();
+        self.selection.retain(|element| !removed.contains(element));
         self.business.retain(|_, element| !removed.contains(element));
         for removed_id in &removed {
             self.hierarchy.parent.remove(removed_id);
             self.hierarchy.children.remove(removed_id);
+        }
+        if !removed_elements.is_empty() {
+            self.record_set_edit(removed_elements, false, selection_before);
         }
         self.dirty = true;
         true
@@ -797,6 +964,704 @@ impl PlotDocument {
 
     pub fn visible_elements(&self) -> Vec<ElementId> {
         self.draw_list()
+    }
+
+    /// Update the element selection. Ids that do not exist are ignored.
+    pub fn select_elements(
+        &mut self,
+        ids: impl IntoIterator<Item = ElementId>,
+        mode: SelectionMode,
+    ) {
+        let existing: HashSet<ElementId> = self.elements.iter().map(|element| element.id()).collect();
+        let incoming: Vec<ElementId> = ids
+            .into_iter()
+            .filter(|id| existing.contains(id))
+            .collect();
+        match mode {
+            SelectionMode::Replace => {
+                self.selection.clear();
+                self.selection.extend(incoming);
+            }
+            SelectionMode::Add => self.selection.extend(incoming),
+            SelectionMode::Toggle => {
+                for id in incoming {
+                    if !self.selection.remove(&id) {
+                        self.selection.insert(id);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn selected_elements(&self) -> Vec<ElementId> {
+        self.elements
+            .iter()
+            .filter(|element| self.selection.contains(&element.id()))
+            .map(|element| element.id())
+            .collect()
+    }
+
+    fn selection_snapshot(&self) -> Vec<ElementId> {
+        self.selection.iter().copied().collect()
+    }
+
+    pub fn is_element_selected(&self, id: ElementId) -> bool {
+        self.selection.contains(&id)
+    }
+
+    pub fn clear_element_selection(&mut self) {
+        self.selection.clear();
+    }
+
+    /// Delete every selected element; parent deletion also removes descendants.
+    /// Returns the number of elements that disappeared.
+    pub fn delete_selected_elements(&mut self) -> usize {
+        let selected: Vec<ElementId> = self.selection.iter().copied().collect();
+        self.selection.clear();
+        let before = self.elements.len();
+        for id in selected {
+            self.remove_element(id);
+        }
+        before - self.elements.len()
+    }
+
+    /// Duplicate elements with fresh ids. Parent links are preserved only when
+    /// the parent is part of the copied set; business ids are intentionally not
+    /// copied so a duplicate cannot collide with the host's upsert key.
+    pub fn duplicate_elements(
+        &mut self,
+        ids: &[ElementId],
+        offset: [f64; 2],
+    ) -> Vec<ElementId> {
+        let wanted: HashSet<ElementId> = ids.iter().copied().collect();
+        let sources: Vec<PlotElement> = self
+            .elements
+            .iter()
+            .filter(|element| wanted.contains(&element.id()))
+            .cloned()
+            .collect();
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        let selection_before = self.selection_snapshot();
+        let mut mapping = HashMap::new();
+        for element in &sources {
+            mapping.insert(element.id(), self.allocate_element());
+        }
+        let mut created = Vec::with_capacity(sources.len());
+        for mut element in sources {
+            let old_id = element.id();
+            let new_id = mapping[&old_id];
+            element.common_mut().id = new_id;
+            element.common_mut().business = None;
+            if offset != [0.0, 0.0] {
+                element.translate(offset[0], offset[1]);
+            }
+            let old_parent = self.hierarchy.parent.get(&old_id).copied();
+            self.push_element(element);
+            created.push(new_id);
+            if let Some(parent) = old_parent
+                && let Some(mapped) = mapping.get(&parent).copied()
+            {
+                self.hierarchy.attach(new_id, mapped);
+            }
+        }
+        self.selection.clear();
+        self.selection.extend(created.iter().copied());
+        let added: Vec<PlotElement> = created
+            .iter()
+            .filter_map(|id| self.element(*id).cloned())
+            .collect();
+        self.record_set_edit(added, true, selection_before);
+        self.dirty = true;
+        created
+    }
+
+    /// Copy the current selection into the internal clipboard.
+    pub fn copy_selected(&mut self) -> usize {
+        self.clipboard = self
+            .elements
+            .iter()
+            .filter(|element| self.selection.contains(&element.id()))
+            .cloned()
+            .collect();
+        self.clipboard.len()
+    }
+
+    /// Paste the clipboard with fresh ids and an optional geographic offset.
+    pub fn paste_clipboard(&mut self, offset: [f64; 2]) -> Vec<ElementId> {
+        if self.clipboard.is_empty() {
+            return Vec::new();
+        }
+        let selection_before = self.selection_snapshot();
+        let sources = self.clipboard.clone();
+        let mut mapping = HashMap::new();
+        for element in &sources {
+            mapping.insert(element.id(), self.allocate_element());
+        }
+        let old_parents: HashMap<ElementId, ElementId> = sources
+            .iter()
+            .filter_map(|element| {
+                self.hierarchy
+                    .parent
+                    .get(&element.id())
+                    .copied()
+                    .map(|parent| (element.id(), parent))
+            })
+            .collect();
+        let mut created = Vec::with_capacity(sources.len());
+        for mut element in sources {
+            let old_id = element.id();
+            let new_id = mapping[&old_id];
+            element.common_mut().id = new_id;
+            element.common_mut().business = None;
+            if offset != [0.0, 0.0] {
+                element.translate(offset[0], offset[1]);
+            }
+            self.push_element(element);
+            if let Some(parent) = old_parents.get(&old_id).copied()
+                && let Some(mapped) = mapping.get(&parent).copied()
+            {
+                self.hierarchy.attach(new_id, mapped);
+            }
+            created.push(new_id);
+        }
+        self.selection.clear();
+        self.selection.extend(created.iter().copied());
+        let added: Vec<PlotElement> = created
+            .iter()
+            .filter_map(|id| self.element(*id).cloned())
+            .collect();
+        self.record_set_edit(added, true, selection_before);
+        self.dirty = true;
+        created
+    }
+
+    /// Put every given element into a new editing group. Groups are also the
+    /// existing visibility tag, so hiding the group hides all members.
+    pub fn group_elements(&mut self, ids: &[ElementId]) -> Option<GroupId> {
+        let existing: HashSet<ElementId> = self.elements.iter().map(|element| element.id()).collect();
+        let valid: Vec<ElementId> = ids
+            .iter()
+            .copied()
+            .filter(|id| existing.contains(id))
+            .collect();
+        if valid.is_empty() {
+            return None;
+        }
+        let selection_before = self.selection_snapshot();
+        let before: Vec<PlotElement> = valid
+            .iter()
+            .filter_map(|id| self.element(*id).cloned())
+            .collect();
+        let group = self
+            .layers
+            .add_group(format!("group {}", self.layers.groups().len() + 1));
+        for id in valid {
+            if let Some(element) = self.element_mut(id) {
+                element.add_group(group);
+            }
+        }
+        let after: Vec<PlotElement> = before
+            .iter()
+            .filter_map(|element| self.element(element.id()).cloned())
+            .collect();
+        if let Some(group_def) = self.layers.group(group).cloned() {
+            self.record_group_edit(group_def, before, after, selection_before, true);
+        }
+        self.dirty = true;
+        Some(group)
+    }
+
+    /// Remove a group from every element and from the layer table.
+    pub fn ungroup_elements(&mut self, group: GroupId) -> usize {
+        let selection_before = self.selection_snapshot();
+        let before: Vec<PlotElement> = self
+            .elements
+            .iter()
+            .filter(|element| element.groups().contains(&group))
+            .cloned()
+            .collect();
+        if before.is_empty() {
+            return 0;
+        }
+        let Some(group_def) = self.layers.group(group).cloned() else {
+            return 0;
+        };
+        let mut count = 0;
+        for element in &mut self.elements {
+            let prior = element.groups().len();
+            element.common_mut().groups.retain(|candidate| *candidate != group);
+            if element.groups().len() != prior {
+                count += 1;
+            }
+        }
+        let after: Vec<PlotElement> = before
+            .iter()
+            .filter_map(|element| self.element(element.id()).cloned())
+            .collect();
+        self.layers.remove_group(group);
+        self.record_group_edit(group_def, before, after, selection_before, false);
+        self.dirty = true;
+        count
+    }
+
+    /// Start a transaction over the given elements. Wrap style, geometry or
+    /// order edits; `commit_element_edit` records one undo step.
+    pub fn begin_element_edit(&mut self, ids: impl IntoIterator<Item = ElementId>) -> usize {
+        if self.pending_element_edit.is_some() {
+            return 0;
+        }
+        let mut seen = HashSet::new();
+        let mut before = Vec::new();
+        for id in ids {
+            if seen.insert(id)
+                && let Some(element) = self.element(id)
+            {
+                before.push(element.clone());
+            }
+        }
+        if before.is_empty() {
+            return 0;
+        }
+        let count = before.len();
+        self.pending_element_edit = Some(before);
+        count
+    }
+
+    pub fn commit_element_edit(&mut self) -> bool {
+        let Some(before) = self.pending_element_edit.take() else {
+            return false;
+        };
+        let mut after = Vec::with_capacity(before.len());
+        for element in &before {
+            let Some(current) = self.element(element.id()) else {
+                return false;
+            };
+            after.push(current.clone());
+        }
+        self.element_undo.push(ElementCommand::Modified(ElementEdit { before, after }));
+        if self.element_undo.len() > UNDO_DEPTH {
+            self.element_undo.remove(0);
+        }
+        self.element_redo.clear();
+        true
+    }
+
+    pub fn cancel_element_edit(&mut self) {
+        self.pending_element_edit = None;
+    }
+
+    pub fn undo_element_edit(&mut self) -> bool {
+        let Some(command) = self.element_undo.pop() else {
+            return false;
+        };
+        match &command {
+            ElementCommand::Modified(edit) => {
+                for element in &edit.before {
+                    if let Some(index) = self.index.get(&element.id()).copied() {
+                        self.elements[index] = element.clone();
+                    }
+                }
+            }
+            ElementCommand::Set(edit) => self.apply_set_edit(edit, true),
+            ElementCommand::Group(edit) => self.apply_group_edit(edit, true),
+        }
+        self.element_redo.push(command);
+        self.dirty = true;
+        true
+    }
+
+    pub fn redo_element_edit(&mut self) -> bool {
+        let Some(command) = self.element_redo.pop() else {
+            return false;
+        };
+        match &command {
+            ElementCommand::Modified(edit) => {
+                for element in &edit.after {
+                    if let Some(index) = self.index.get(&element.id()).copied() {
+                        self.elements[index] = element.clone();
+                    }
+                }
+            }
+            ElementCommand::Set(edit) => self.apply_set_edit(edit, false),
+            ElementCommand::Group(edit) => self.apply_group_edit(edit, false),
+        }
+        self.element_undo.push(command);
+        self.dirty = true;
+        true
+    }
+
+    fn apply_set_edit(&mut self, edit: &ElementSetEdit, undo: bool) {
+        let remove = if edit.added { undo } else { !undo };
+        let ids: HashSet<ElementId> = edit.elements.iter().map(|element| element.id()).collect();
+        if remove {
+            self.elements.retain(|element| !ids.contains(&element.id()));
+            self.rebuild_index();
+            for id in &ids {
+                self.hierarchy.parent.remove(id);
+                self.hierarchy.children.remove(id);
+                self.business.retain(|_, value| value != id);
+            }
+            self.selection = if undo { edit.selection_before.iter().copied().collect() } else { edit.selection_after.iter().copied().collect() };
+        } else {
+            for (element, parent) in edit.elements.iter().zip(&edit.parents) {
+                let id = element.id();
+                if self.index.contains_key(&id) {
+                    continue;
+                }
+                self.push_element(element.clone());
+                if let Some(parent) = parent.1 {
+                    self.hierarchy.attach(id, parent);
+                }
+            }
+            for (business, id) in &edit.business {
+                self.business.insert(business.clone(), *id);
+            }
+            self.selection = if undo { edit.selection_before.iter().copied().collect() } else { edit.selection_after.iter().copied().collect() };
+        }
+    }
+
+    fn record_set_edit(
+        &mut self,
+        elements: Vec<PlotElement>,
+        added: bool,
+        selection_before: Vec<ElementId>,
+    ) {
+        if !self.record_history || self.pending_element_edit.is_some() || elements.is_empty() {
+            return;
+        }
+        let parents = elements
+            .iter()
+            .map(|element| (element.id(), self.hierarchy.parent.get(&element.id()).copied()))
+            .collect();
+        let business = elements
+            .iter()
+            .filter_map(|element| element.common().business.clone().map(|business| (business, element.id())))
+            .collect();
+        let selection_after = self.selection_snapshot();
+        self.element_undo.push(ElementCommand::Set(ElementSetEdit {
+            elements,
+            parents,
+            business,
+            selection_before,
+            selection_after,
+            added,
+        }));
+        if self.element_undo.len() > UNDO_DEPTH {
+            self.element_undo.remove(0);
+        }
+        self.element_redo.clear();
+    }
+
+    pub fn element_undo_depth(&self) -> usize {
+        self.element_undo.len()
+    }
+
+    pub fn element_redo_depth(&self) -> usize {
+        self.element_redo.len()
+    }
+
+    pub fn clear_element_history(&mut self) {
+        self.element_undo.clear();
+        self.element_redo.clear();
+        self.pending_element_edit = None;
+    }
+
+    /// Control points for a line or area; `None` for other kinds.
+    pub fn element_vertices(&self, id: ElementId) -> Option<Vec<[f64; 2]>> {
+        match self.element(id)? {
+            PlotElement::Line(line) => Some(line.vertices().to_vec()),
+            PlotElement::Area(area) => Some(area.vertices().to_vec()),
+            PlotElement::Arrow(arrow) => Some(arrow.points().to_vec()),
+            PlotElement::Curve(curve) => Some(curve.points().to_vec()),
+            PlotElement::SearchArea(area) => area.control_points().map(|points| points.to_vec()),
+            _ => None,
+        }
+    }
+
+    pub fn insert_element_vertex(
+        &mut self,
+        id: ElementId,
+        index: usize,
+        point: [f64; 2],
+    ) -> Result<(), VertexEditError> {
+        let Some(element) = self.element_mut(id) else {
+            return Err(VertexEditError::NotFound);
+        };
+        let done = match element {
+            PlotElement::Line(line) => line.insert_vertex(index, point),
+            PlotElement::Area(area) => area.insert_vertex(index, point),
+            PlotElement::Arrow(arrow) => {
+                if index > arrow.points().len() {
+                    false
+                } else {
+                    let mut points = arrow.points().to_vec();
+                    points.insert(index, point);
+                    arrow.set_points(points);
+                    true
+                }
+            }
+            PlotElement::Curve(curve) => {
+                if index > curve.points().len() {
+                    false
+                } else {
+                    let mut points = curve.points().to_vec();
+                    points.insert(index, point);
+                    curve.set_points(points);
+                    true
+                }
+            }
+            PlotElement::SearchArea(area) => {
+                let Some(points) = area.control_points() else {
+                    return Err(VertexEditError::WrongKind);
+                };
+                if index > points.len() {
+                    false
+                } else {
+                    let mut points = points.to_vec();
+                    points.insert(index, point);
+                    area.set_control_points(points);
+                    true
+                }
+            }
+            _ => return Err(VertexEditError::WrongKind),
+        };
+        if done {
+            Ok(())
+        } else {
+            Err(VertexEditError::IndexOutOfBounds)
+        }
+    }
+
+    pub fn remove_element_vertex(
+        &mut self,
+        id: ElementId,
+        index: usize,
+    ) -> Result<(), VertexEditError> {
+        let Some(element) = self.element(id) else {
+            return Err(VertexEditError::NotFound);
+        };
+        let (len, minimum) = match element {
+            PlotElement::Line(line) => (line.vertices().len(), 2),
+            PlotElement::Area(area) => (area.vertices().len(), 3),
+            PlotElement::Arrow(arrow) => (arrow.points().len(), 2),
+            PlotElement::Curve(curve) => (curve.points().len(), 2),
+            _ => return Err(VertexEditError::WrongKind),
+        };
+        if index >= len {
+            return Err(VertexEditError::IndexOutOfBounds);
+        }
+        if len <= minimum {
+            return Err(VertexEditError::TooFewVertices);
+        }
+        let Some(element) = self.element_mut(id) else {
+            return Err(VertexEditError::NotFound);
+        };
+        let done = match element {
+            PlotElement::Line(line) => line.remove_vertex(index),
+            PlotElement::Area(area) => area.remove_vertex(index),
+            PlotElement::Arrow(arrow) => {
+                if arrow.points().len() <= 2 || index >= arrow.points().len() {
+                    false
+                } else {
+                    let mut points = arrow.points().to_vec();
+                    points.remove(index);
+                    arrow.set_points(points);
+                    true
+                }
+            }
+            PlotElement::Curve(curve) => {
+                if curve.points().len() <= 2 || index >= curve.points().len() {
+                    false
+                } else {
+                    let mut points = curve.points().to_vec();
+                    points.remove(index);
+                    curve.set_points(points);
+                    true
+                }
+            }
+            PlotElement::SearchArea(area) => {
+                let Some(points) = area.control_points() else {
+                    return Err(VertexEditError::WrongKind);
+                };
+                if points.len() <= 3 || index >= points.len() {
+                    false
+                } else {
+                    let mut points = points.to_vec();
+                    points.remove(index);
+                    area.set_control_points(points);
+                    true
+                }
+            }
+            _ => return Err(VertexEditError::WrongKind),
+        };
+        if done {
+            Ok(())
+        } else {
+            Err(VertexEditError::IndexOutOfBounds)
+        }
+    }
+
+    pub fn move_element_vertex(
+        &mut self,
+        id: ElementId,
+        index: usize,
+        point: [f64; 2],
+    ) -> Result<(), VertexEditError> {
+        let Some(element) = self.element_mut(id) else {
+            return Err(VertexEditError::NotFound);
+        };
+        let done = match element {
+            PlotElement::Line(line) => line.move_vertex(index, point),
+            PlotElement::Area(area) => area.move_vertex(index, point),
+            PlotElement::Arrow(arrow) => {
+                let mut points = arrow.points().to_vec();
+                match points.get_mut(index) {
+                    Some(vertex) => {
+                        *vertex = point;
+                        arrow.set_points(points);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            PlotElement::Curve(curve) => {
+                let mut points = curve.points().to_vec();
+                match points.get_mut(index) {
+                    Some(vertex) => {
+                        *vertex = point;
+                        curve.set_points(points);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            PlotElement::SearchArea(area) => {
+                let Some(existing) = area.control_points() else {
+                    return Err(VertexEditError::WrongKind);
+                };
+                let mut points = existing.to_vec();
+                match points.get_mut(index) {
+                    Some(vertex) => {
+                        *vertex = point;
+                        area.set_control_points(points);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => return Err(VertexEditError::WrongKind),
+        };
+        if done {
+            Ok(())
+        } else {
+            Err(VertexEditError::IndexOutOfBounds)
+        }
+    }
+
+    fn apply_group_edit(&mut self, edit: &GroupEdit, undo: bool) {
+        let target = if undo { &edit.before } else { &edit.after };
+        for element in target {
+            if let Some(index) = self.index.get(&element.id()).copied() {
+                self.elements[index] = element.clone();
+            }
+        }
+        let group_present = if edit.added { !undo } else { undo };
+        if group_present {
+            self.layers.insert_group(edit.group.clone());
+        } else {
+            self.layers.remove_group(edit.group.id);
+        }
+        self.selection = if undo {
+            edit.selection_before.iter().copied().collect()
+        } else {
+            edit.selection_after.iter().copied().collect()
+        };
+        self.dirty = true;
+    }
+
+    fn record_group_edit(
+        &mut self,
+        group: Group,
+        before: Vec<PlotElement>,
+        after: Vec<PlotElement>,
+        selection_before: Vec<ElementId>,
+        added: bool,
+    ) {
+        if !self.record_history || self.pending_element_edit.is_some() {
+            return;
+        }
+        self.element_undo.push(ElementCommand::Group(GroupEdit {
+            group,
+            before,
+            after,
+            selection_before,
+            selection_after: self.selection_snapshot(),
+            added,
+        }));
+        if self.element_undo.len() > UNDO_DEPTH {
+            self.element_undo.remove(0);
+        }
+        self.element_redo.clear();
+    }
+
+    fn record_modified(&mut self, before: Vec<PlotElement>) {
+        if !self.record_history || self.pending_element_edit.is_some() || before.is_empty() {
+            return;
+        }
+        let mut after = Vec::with_capacity(before.len());
+        for element in &before {
+            if let Some(current) = self.element(element.id()) {
+                after.push(current.clone());
+            }
+        }
+        self.element_undo
+            .push(ElementCommand::Modified(ElementEdit { before, after }));
+        if self.element_undo.len() > UNDO_DEPTH {
+            self.element_undo.remove(0);
+        }
+        self.element_redo.clear();
+    }
+
+    fn finish_added(&mut self, id: ElementId, selection_before: Vec<ElementId>) {
+        if let Some(element) = self.element(id).cloned() {
+            self.record_set_edit(vec![element], true, selection_before);
+        }
+    }
+
+    /// Replace the whole vertex list of a line or area.
+    pub fn replace_element_vertices(
+        &mut self,
+        id: ElementId,
+        vertices: Vec<[f64; 2]>,
+    ) -> Result<(), VertexEditError> {
+        let Some(element) = self.element_mut(id) else {
+            return Err(VertexEditError::NotFound);
+        };
+        match element {
+            PlotElement::Line(line) => line.set_points(vertices),
+            PlotElement::Area(area) => area.set_ring(vertices),
+            PlotElement::Arrow(arrow) => arrow.set_points(vertices),
+            PlotElement::Curve(curve) => curve.set_points(vertices),
+            PlotElement::SearchArea(area) => area.set_control_points(vertices),
+            _ => return Err(VertexEditError::WrongKind),
+        }
+        Ok(())
+    }
+
+    pub fn set_element_order(&mut self, id: ElementId, order: i32) -> bool {
+        let before = self.element(id).cloned();
+        match self.element_mut(id) {
+            Some(element) => {
+                element.set_order(order);
+                if let Some(before) = before {
+                    self.record_modified(vec![before]);
+                }
+                true
+            }
+            None => false,
+        }
     }
 
     /// Remove the element registered under `business`.
@@ -824,6 +1689,8 @@ impl PlotDocument {
         }
         let count = removed.len();
         self.elements.retain(|element| !removed.contains(&element.id()));
+        self.rebuild_index();
+        self.selection.retain(|element| !removed.contains(element));
         self.business.retain(|_, element| !removed.contains(element));
         for removed_id in &removed {
             self.hierarchy.parent.remove(removed_id);
@@ -836,8 +1703,16 @@ impl PlotDocument {
     /// Remove every authored element and legacy shape.
     pub fn clear_document(&mut self) {
         self.elements.clear();
+        self.index.clear();
         self.business.clear();
+        self.image_patterns.clear();
+        self.next_image_pattern = 0;
         self.hierarchy.clear();
+        self.selection.clear();
+        self.clipboard.clear();
+        self.element_undo.clear();
+        self.element_redo.clear();
+        self.pending_element_edit = None;
         self.shapes = DemoShapes::empty();
         self.ids = std::array::from_fn(|_| Vec::new());
         self.selected = None;
@@ -851,19 +1726,23 @@ impl PlotDocument {
         F: FnOnce(ElementId) -> PlotElement,
     {
         if let Some(existing) = self.business.get(&business).copied()
-            && let Some(index) = self.elements.iter().position(|element| element.id() == existing)
+            && let Some(index) = self.index.get(&existing).copied()
         {
+            let before = self.elements[index].clone();
             let mut element = make(existing);
             element.common_mut().business = Some(business);
             self.elements[index] = element;
+            self.record_modified(vec![before]);
             self.dirty = true;
             return existing;
         }
+        let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
         let mut element = make(id);
         element.common_mut().business = Some(business.clone());
-        self.elements.push(element);
+        self.push_element(element);
         self.business.insert(business, id);
+        self.finish_added(id, selection_before);
         id
     }
 
@@ -899,6 +1778,110 @@ impl PlotDocument {
     ) -> ElementId {
         self.upsert_element(business.into(), |id| {
             PlotElement::Area(AreaElement::new(id, layer, ring))
+        })
+    }
+
+    pub fn upsert_search_area(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        kind: SearchAreaKind,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::SearchArea(SearchAreaElement::new(id, layer, kind))
+        })
+    }
+
+    pub fn upsert_curve(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        points: Vec<[f64; 2]>,
+        kind: CurveKind,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Curve(CurveElement::new(id, layer, points, kind))
+        })
+    }
+
+    pub fn upsert_arc(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        radius_m: f64,
+        start_deg: f64,
+        end_deg: f64,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Arc(ArcElement::new(
+                id, layer, lon, lat, radius_m, start_deg, end_deg,
+            ))
+        })
+    }
+
+    pub fn upsert_ellipse(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        semi_major_m: f64,
+        semi_minor_m: f64,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Ellipse(EllipseElement::new(
+                id,
+                layer,
+                lon,
+                lat,
+                semi_major_m,
+                semi_minor_m,
+            ))
+        })
+    }
+
+    pub fn upsert_rectangle(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        width_m: f64,
+        height_m: f64,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Rectangle(RectangleElement::new(
+                id, layer, lon, lat, width_m, height_m,
+            ))
+        })
+    }
+
+    pub fn upsert_arrow_with_head(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        points: Vec<[f64; 2]>,
+        width_m: f64,
+        head: ArrowHead,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            let mut arrow = ArrowElement::new(id, layer, points, width_m);
+            arrow.set_head(head);
+            PlotElement::Arrow(arrow)
+        })
+    }
+
+    pub fn upsert_arrow(
+        &mut self,
+        business: impl Into<BusinessId>,
+        layer: LayerId,
+        points: Vec<[f64; 2]>,
+        width_m: f64,
+    ) -> ElementId {
+        self.upsert_element(business.into(), |id| {
+            PlotElement::Arrow(ArrowElement::new(id, layer, points, width_m))
         })
     }
 
@@ -967,32 +1950,212 @@ impl PlotDocument {
 
     /// Insert an element, assigning it a fresh id. The caller-built id is
     /// overwritten so two documents can never share one.
+    /// Insert many elements as one undo step. Each element is assigned a fresh
+    /// id; host business ids and parent links are left untouched.
+    pub fn add_elements(
+        &mut self,
+        elements: impl IntoIterator<Item = PlotElement>,
+    ) -> Vec<ElementId> {
+        let selection_before = self.selection_snapshot();
+        let mut created = Vec::new();
+        for mut element in elements {
+            let id = self.allocate_element();
+            element.common_mut().id = id;
+            self.push_element(element);
+            created.push(id);
+        }
+        if !created.is_empty() {
+            let added: Vec<PlotElement> = created
+                .iter()
+                .filter_map(|id| self.element(*id).cloned())
+                .collect();
+            self.record_set_edit(added, true, selection_before);
+            self.dirty = true;
+        }
+        created
+    }
+
+    /// Remove many elements and their descendants as one undo step.
+    pub fn remove_elements(&mut self, ids: impl IntoIterator<Item = ElementId>) -> usize {
+        let selection_before = self.selection_snapshot();
+        let mut removed: HashSet<ElementId> = HashSet::new();
+        for id in ids {
+            if self.element(id).is_none() {
+                continue;
+            }
+            removed.insert(id);
+            removed.extend(self.hierarchy.descendants(id));
+        }
+        if removed.is_empty() {
+            return 0;
+        }
+        let removed_elements: Vec<PlotElement> = removed
+            .iter()
+            .filter_map(|id| self.element(*id).cloned())
+            .collect();
+        let count = removed_elements.len();
+        self.elements.retain(|element| !removed.contains(&element.id()));
+        self.rebuild_index();
+        self.selection.retain(|id| !removed.contains(id));
+        self.business.retain(|_, id| !removed.contains(id));
+        for id in &removed {
+            self.hierarchy.parent.remove(id);
+            self.hierarchy.children.remove(id);
+        }
+        self.record_set_edit(removed_elements, false, selection_before);
+        self.dirty = true;
+        count
+    }
+
     pub fn add_element(&mut self, mut element: PlotElement) -> ElementId {
+        let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
         element.common_mut().id = id;
-        self.elements.push(element);
+        self.push_element(element);
+        self.finish_added(id, selection_before);
         id
     }
 
     pub fn add_point(&mut self, layer: LayerId, lon: f64, lat: f64, size_px: f32) -> ElementId {
+        let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
-        self.elements.push(PlotElement::Point(PointElement::new(
+        self.push_element(PlotElement::Point(PointElement::new(
             id, layer, lon, lat, size_px,
         )));
+        self.finish_added(id, selection_before);
         id
     }
 
     pub fn add_line(&mut self, layer: LayerId, points: Vec<[f64; 2]>) -> ElementId {
+        let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
-        self.elements
-            .push(PlotElement::Line(LineElement::new(id, layer, points)));
+        self.push_element(PlotElement::Line(LineElement::new(id, layer, points)));
+        self.finish_added(id, selection_before);
         id
     }
 
     pub fn add_area(&mut self, layer: LayerId, ring: Vec<[f64; 2]>) -> ElementId {
+        let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
-        self.elements
-            .push(PlotElement::Area(AreaElement::new(id, layer, ring)));
+        self.push_element(PlotElement::Area(AreaElement::new(id, layer, ring)));
+        self.finish_added(id, selection_before);
+        id
+    }
+
+    pub fn add_search_area(
+        &mut self,
+        layer: LayerId,
+        kind: SearchAreaKind,
+    ) -> ElementId {
+        let selection_before = self.selection_snapshot();
+        let id = self.allocate_element();
+        self.push_element(PlotElement::SearchArea(SearchAreaElement::new(
+            id, layer, kind,
+        )));
+        self.finish_added(id, selection_before);
+        id
+    }
+
+    pub fn add_curve(
+        &mut self,
+        layer: LayerId,
+        points: Vec<[f64; 2]>,
+        kind: CurveKind,
+    ) -> ElementId {
+        let selection_before = self.selection_snapshot();
+        let id = self.allocate_element();
+        self.push_element(PlotElement::Curve(CurveElement::new(
+            id, layer, points, kind,
+        )));
+        self.finish_added(id, selection_before);
+        id
+    }
+
+    pub fn add_arc(
+        &mut self,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        radius_m: f64,
+        start_deg: f64,
+        end_deg: f64,
+    ) -> ElementId {
+        let selection_before = self.selection_snapshot();
+        let id = self.allocate_element();
+        self.push_element(PlotElement::Arc(ArcElement::new(
+            id, layer, lon, lat, radius_m, start_deg, end_deg,
+        )));
+        self.finish_added(id, selection_before);
+        id
+    }
+
+    pub fn add_ellipse(
+        &mut self,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        semi_major_m: f64,
+        semi_minor_m: f64,
+    ) -> ElementId {
+        let selection_before = self.selection_snapshot();
+        let id = self.allocate_element();
+        self.push_element(PlotElement::Ellipse(EllipseElement::new(
+            id,
+            layer,
+            lon,
+            lat,
+            semi_major_m,
+            semi_minor_m,
+        )));
+        self.finish_added(id, selection_before);
+        id
+    }
+
+    pub fn add_rectangle(
+        &mut self,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        width_m: f64,
+        height_m: f64,
+    ) -> ElementId {
+        let selection_before = self.selection_snapshot();
+        let id = self.allocate_element();
+        self.push_element(PlotElement::Rectangle(RectangleElement::new(
+            id, layer, lon, lat, width_m, height_m,
+        )));
+        self.finish_added(id, selection_before);
+        id
+    }
+
+    pub fn add_arrow_with_head(
+        &mut self,
+        layer: LayerId,
+        points: Vec<[f64; 2]>,
+        width_m: f64,
+        head: ArrowHead,
+    ) -> ElementId {
+        let selection_before = self.selection_snapshot();
+        let id = self.allocate_element();
+        let mut arrow = ArrowElement::new(id, layer, points, width_m);
+        arrow.set_head(head);
+        self.push_element(PlotElement::Arrow(arrow));
+        self.finish_added(id, selection_before);
+        id
+    }
+
+    pub fn add_arrow(
+        &mut self,
+        layer: LayerId,
+        points: Vec<[f64; 2]>,
+        width_m: f64,
+    ) -> ElementId {
+        let selection_before = self.selection_snapshot();
+        let id = self.allocate_element();
+        self.push_element(PlotElement::Arrow(ArrowElement::new(
+            id, layer, points, width_m,
+        )));
+        self.finish_added(id, selection_before);
         id
     }
 
@@ -1005,10 +2168,12 @@ impl PlotDocument {
         start_deg: f64,
         end_deg: f64,
     ) -> ElementId {
+        let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
-        self.elements.push(PlotElement::Sector(SectorElement::new(
+        self.push_element(PlotElement::Sector(SectorElement::new(
             id, layer, lon, lat, radius_m, start_deg, end_deg,
         )));
+        self.finish_added(id, selection_before);
         id
     }
 
@@ -1020,18 +2185,22 @@ impl PlotDocument {
         size_px: f32,
         icon: u32,
     ) -> ElementId {
+        let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
-        self.elements.push(PlotElement::Icon(IconElement::new(
+        self.push_element(PlotElement::Icon(IconElement::new(
             id, layer, lon, lat, size_px, icon,
         )));
+        self.finish_added(id, selection_before);
         id
     }
 
     pub fn add_label(&mut self, layer: LayerId, lon: f64, lat: f64, spec: LabelSpec) -> ElementId {
+        let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
-        self.elements.push(PlotElement::Label(LabelElement::new(
+        self.push_element(PlotElement::Label(LabelElement::new(
             id, layer, lon, lat, spec,
         )));
+        self.finish_added(id, selection_before);
         id
     }
 
@@ -1039,6 +2208,8 @@ impl PlotDocument {
     /// imported Shapefile/GeoJSON/MVT scene uses the same authoring model
     /// (layers, groups, labels, picking) as hand-authored elements.
     pub fn import_shapes(&mut self, shapes: &DemoShapes) {
+        let history_was = self.record_history;
+        self.record_history = false;
         let imported = self.layers.add_layer("imported", 0);
         for point in &shapes.points {
             let id = self.add_point(imported, point.lon, point.lat, point.size_px);
@@ -1108,6 +2279,7 @@ impl PlotDocument {
                 self.elements.len()
             );
         }
+        self.record_history = history_was;
     }
     /// one emphasised element. Used by `EW_GIS_PLOT_LAYERS=1` and the tests.
     pub fn populate_layer_demo(&mut self) {
@@ -1301,6 +2473,30 @@ impl PlotDocument {
                     line.resolved_stroke_px() * 0.5 + 4.0,
                 ),
                 PlotElement::Area(area) => area_hit(&area.ring, point, &project),
+                PlotElement::Arrow(arrow) => area_hit(&arrow.ring(), point, &project),
+                PlotElement::Rectangle(rectangle) => {
+                    area_hit(&rectangle.ring(), point, &project)
+                }
+                PlotElement::Ellipse(ellipse) => area_hit(&ellipse.ring(), point, &project),
+                PlotElement::Arc(arc) => polyline_hit(
+                    &arc.path(),
+                    point,
+                    &project,
+                    arc.resolved_stroke_px() * 0.5 + 4.0,
+                ),
+                PlotElement::SearchArea(area) => area_hit(&area.ring(), point, &project),
+                PlotElement::Curve(curve) => {
+                    if curve.is_closed() {
+                        area_hit(&curve.ring(), point, &project)
+                    } else {
+                        polyline_hit(
+                            &curve.path(),
+                            point,
+                            &project,
+                            curve.resolved_stroke_px() * 0.5 + 4.0,
+                        )
+                    }
+                }
                 PlotElement::Sector(sector) => {
                     area_hit(&sector.ring(), point, &project)
                 }
@@ -1361,6 +2557,63 @@ impl PlotDocument {
             }
             None => false,
         }
+    }
+
+    /// Apply an arbitrary mutation to many elements as one undo step. Only the
+    /// touched elements are cloned, so bulk style/vertex updates stay cheap.
+    pub fn update_elements<F>(
+        &mut self,
+        ids: impl IntoIterator<Item = ElementId>,
+        mut update: F,
+    ) -> usize
+    where
+        F: FnMut(&mut PlotElement),
+    {
+        let wanted: HashSet<ElementId> = ids.into_iter().collect();
+        let before: Vec<PlotElement> = self
+            .elements
+            .iter()
+            .filter(|element| wanted.contains(&element.id()))
+            .cloned()
+            .collect();
+        if before.is_empty() {
+            return 0;
+        }
+        for element in &mut self.elements {
+            if wanted.contains(&element.id()) {
+                update(element);
+            }
+        }
+        self.record_modified(before);
+        self.dirty = true;
+        wanted.len()
+    }
+
+    /// Translate many elements as one undo step. Parent/child display
+    /// relationships are preserved; geometry remains absolute.
+    pub fn translate_elements(
+        &mut self,
+        ids: impl IntoIterator<Item = ElementId>,
+        dlon: f64,
+        dlat: f64,
+    ) -> usize {
+        self.update_elements(ids, |element| element.translate(dlon, dlat))
+    }
+
+    pub fn set_elements_style(
+        &mut self,
+        ids: impl IntoIterator<Item = ElementId>,
+        style: CommonStyle,
+    ) -> usize {
+        self.update_elements(ids, |element| element.set_style(style))
+    }
+
+    pub fn set_elements_visible(
+        &mut self,
+        ids: impl IntoIterator<Item = ElementId>,
+        visible: bool,
+    ) -> usize {
+        self.update_elements(ids, |element| element.set_visible(visible))
     }
 
     pub fn set_element_style(&mut self, id: ElementId, style: CommonStyle) -> bool {
@@ -1443,7 +2696,7 @@ impl PlotDocument {
     /// after the sort; a 10k-element document otherwise spends hundreds of
     /// milliseconds in repeated linear id lookups.
     pub fn draw_order(&self) -> Vec<usize> {
-        let mut entries: Vec<(i32, u8, u64, usize)> = self
+        let mut entries: Vec<(i32, i32, u8, u64, usize)> = self
             .elements
             .iter()
             .enumerate()
@@ -1451,14 +2704,15 @@ impl PlotDocument {
             .map(|(index, element)| {
                 (
                     self.layers.order_of(element.layer()),
+                    element.order(),
                     element.kind().phase(),
                     element.id().0,
                     index,
                 )
             })
             .collect();
-        entries.sort_unstable_by_key(|entry| (entry.0, entry.1, entry.2));
-        entries.into_iter().map(|entry| entry.3).collect()
+        entries.sort_unstable_by_key(|entry| (entry.0, entry.1, entry.2, entry.3));
+        entries.into_iter().map(|entry| entry.4).collect()
     }
 
     /// Elements whose bounding box intersects `rect`
@@ -1516,10 +2770,22 @@ pub struct PlotDocument {
     layers: Layers,
     /// Mixed element list; each type keeps its own struct and file.
     elements: Vec<PlotElement>,
+    /// Element id -> index in `elements`, for O(1) authoring lookups.
+    index: HashMap<ElementId, usize>,
     /// Host business id -> element, maintained by the upsert methods.
     business: HashMap<BusinessId, ElementId>,
+    image_patterns: HashMap<u16, ImagePattern>,
+    next_image_pattern: u16,
     /// Parent/child display tree.
     hierarchy: ElementHierarchy,
+    /// Currently selected element ids.
+    selection: HashSet<ElementId>,
+    /// Copy buffer for host copy/paste actions.
+    clipboard: Vec<PlotElement>,
+    element_undo: Vec<ElementCommand>,
+    element_redo: Vec<ElementCommand>,
+    record_history: bool,
+    pending_element_edit: Option<Vec<PlotElement>>,
     /// Monotonic element id source, never reused.
     next_element: u64,
     /// Set by every authoring mutation; [`PlotScene::update`] consumes it so an
@@ -1553,8 +2819,17 @@ impl PlotDocument {
             edits: 0,
             layers: Layers::new(),
             elements: Vec::new(),
+            index: HashMap::new(),
             business: HashMap::new(),
+            image_patterns: HashMap::new(),
+            next_image_pattern: 0,
             hierarchy: ElementHierarchy::default(),
+            selection: HashSet::new(),
+            clipboard: Vec::new(),
+            element_undo: Vec::new(),
+            element_redo: Vec::new(),
+            record_history: true,
+            pending_element_edit: None,
             next_element: 0,
             dirty: false,
         }
@@ -1957,7 +3232,7 @@ impl PlotGeometry {
     /// labels are carried by the model but their GPU passes are not wired yet,
     /// so they add no geometry and no draw calls.
     fn push_elements(&mut self, projector: &Projector, document: &PlotDocument) {
-        let mut current: Option<(u32, u8, BlendMode)> = None;
+        let mut current: Option<(u32, i32, u8, BlendMode)> = None;
         for index in document.draw_order() {
             let element = &document.elements()[index];
             let emphasis = element.emphasis();
@@ -1967,13 +3242,18 @@ impl PlotGeometry {
             let blend = layer
                 .map(|layer| layer.blend_mode)
                 .unwrap_or(BlendMode::Normal);
-            let key = (element.layer().0, element.kind().phase(), blend);
+            let key = (
+                element.layer().0,
+                element.order(),
+                element.kind().phase(),
+                blend,
+            );
             if current != Some(key) {
                 self.close_group();
                 self.groups.push(DrawGroup {
                     layer: key.0,
-                    phase: key.1,
-                    blend: key.2,
+                    phase: key.2,
+                    blend: key.3,
                     fill: (self.fill.len() as u32, self.fill.len() as u32),
                     lines: (self.lines.len() as u32, self.lines.len() as u32),
                     points: (self.points.len() as u32, self.points.len() as u32),
@@ -2017,6 +3297,31 @@ impl PlotGeometry {
                         dim(line.resolved_stroke()),
                         line.dash,
                     );
+                    if line.arrow_size_m > 0.0 && line.arrows != LineArrow::None {
+                        let color = dim(line.resolved_stroke());
+                        if line.arrows.end() {
+                            self.push_line_arrowhead(
+                                projector,
+                                center,
+                                &local,
+                                false,
+                                line.arrow_size_m,
+                                line.arrow_head_width_m,
+                                color,
+                            );
+                        }
+                        if line.arrows.start() {
+                            self.push_line_arrowhead(
+                                projector,
+                                center,
+                                &local,
+                                true,
+                                line.arrow_size_m,
+                                line.arrow_head_width_m,
+                                color,
+                            );
+                        }
+                    }
                 }
                 PlotElement::Area(area) => {
                     if area.ring.len() < 3 {
@@ -2024,14 +3329,248 @@ impl PlotGeometry {
                     }
                     let center = ring_center(&area.ring);
                     let local = local_path(projector, &area.ring, center);
-                    self.push_fill_styled(
+                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(area.fill_style, document) {
+                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                    } else {
+                        self.push_fill_styled(
+                            projector,
+                            center,
+                            &local,
+                            true,
+                            dim(area.resolved_fill()),
+                            area.fill_style,
+                        );
+                    }
+                    let mut outline = local.clone();
+                    outline.push(local[0]);
+                    self.push_segments_styled(
+                        projector,
+                        center,
+                        &outline,
+                        area.resolved_stroke_px(),
+                        dim(area.resolved_stroke()),
+                        area.dash,
+                    );
+                }
+                PlotElement::Arrow(arrow) => {
+                    let ring = arrow.ring();
+                    if ring.len() < 3 {
+                        continue;
+                    }
+                    let center = ring_center(&ring);
+                    let local = local_path(projector, &ring, center);
+                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(arrow.fill_style, document) {
+                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                    } else {
+                        self.push_fill_styled(
+                            projector,
+                            center,
+                            &local,
+                            true,
+                            dim(arrow.resolved_fill()),
+                            arrow.fill_style,
+                        );
+                    }
+                    let mut outline = local.clone();
+                    outline.push(local[0]);
+                    self.push_segments_styled(
+                        projector,
+                        center,
+                        &outline,
+                        arrow.resolved_stroke_px(),
+                        dim(arrow.resolved_stroke()),
+                        DashStyle::Solid,
+                    );
+                    if arrow.vertex_heads && arrow.points.len() > 2 {
+                        let color = dim(arrow.resolved_fill());
+                        let size = arrow.head_length_m.max(arrow.width_m * 4.0);
+                        let width = arrow.head_width_m.max(arrow.width_m * 1.6);
+                        for index in 1..arrow.points.len() - 1 {
+                            let pair = [arrow.points[index - 1], arrow.points[index]];
+                            self.push_line_arrowhead(
+                                projector,
+                                center,
+                                &pair,
+                                false,
+                                size,
+                                width,
+                                color,
+                            );
+                        }
+                    }
+                }
+                PlotElement::Rectangle(rectangle) => {
+                    let ring = rectangle.ring();
+                    if ring.len() < 3 {
+                        continue;
+                    }
+                    let center = ring_center(&ring);
+                    let local = local_path(projector, &ring, center);
+                    if let FillStyle::Image { pattern, tile, offset, rotation_deg } = rectangle.fill_style
+                        && document.image_pattern(pattern).is_some()
+                    {
+                        self.push_rectangle_image_gpu(
+                            projector,
+                            [rectangle.lon, rectangle.lat],
+                            rectangle.width_m,
+                            rectangle.height_m,
+                            rectangle.rotation_deg,
+                            tile,
+                            offset,
+                            rotation_deg,
+                        );
+                    } else {
+                        self.push_fill_styled(
+                            projector,
+                            center,
+                            &local,
+                            true,
+                            dim(rectangle.resolved_fill()),
+                            rectangle.fill_style,
+                        );
+                    }
+                    let mut outline = local.clone();
+                    outline.push(local[0]);
+                    self.push_segments_styled(
+                        projector,
+                        center,
+                        &outline,
+                        rectangle.resolved_stroke_px(),
+                        dim(rectangle.resolved_stroke()),
+                        rectangle.dash,
+                    );
+                }
+                PlotElement::Ellipse(ellipse) => {
+                    let ring = ellipse.ring();
+                    if ring.len() < 3 {
+                        continue;
+                    }
+                    let center = ring_center(&ring);
+                    let local = local_path(projector, &ring, center);
+                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(ellipse.fill_style, document) {
+                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                    } else {
+                        self.push_fill_styled(
+                            projector,
+                            center,
+                            &local,
+                            true,
+                            dim(ellipse.resolved_fill()),
+                            ellipse.fill_style,
+                        );
+                    }
+                    let mut outline = local.clone();
+                    outline.push(local[0]);
+                    self.push_segments_styled(
+                        projector,
+                        center,
+                        &outline,
+                        ellipse.resolved_stroke_px(),
+                        dim(ellipse.resolved_stroke()),
+                        ellipse.dash,
+                    );
+                }
+                PlotElement::Arc(arc) => {
+                    let path = arc.path();
+                    if path.len() < 2 {
+                        continue;
+                    }
+                    let center = arc.position();
+                    let local = local_path(projector, &path, center);
+                    self.push_segments_styled(
                         projector,
                         center,
                         &local,
-                        true,
-                        dim(area.resolved_fill()),
-                        area.fill_style,
+                        arc.resolved_stroke_px(),
+                        dim(arc.resolved_stroke()),
+                        arc.dash,
                     );
+                }
+                PlotElement::Curve(curve) => {
+                    let path = curve.path();
+                    if path.len() < 2 {
+                        continue;
+                    }
+                    let center = curve.position();
+                    let local = local_path(projector, &path, center);
+                    if curve.is_closed() {
+                        if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(curve.fill_style, document) {
+                            self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                        } else {
+                            self.push_fill_styled(
+                                projector,
+                                center,
+                                &local,
+                                true,
+                                dim(curve.resolved_fill()),
+                                curve.fill_style,
+                            );
+                        }
+                        let mut outline = local.clone();
+                        outline.push(local[0]);
+                        self.push_segments_styled(
+                            projector,
+                            center,
+                            &outline,
+                            curve.resolved_stroke_px(),
+                            dim(curve.resolved_stroke()),
+                            curve.dash,
+                        );
+                    } else {
+                        self.push_segments_styled(
+                            projector,
+                            center,
+                            &local,
+                            curve.resolved_stroke_px(),
+                            dim(curve.resolved_stroke()),
+                            curve.dash,
+                        );
+                        if curve.arrow_size_m > 0.0 && curve.arrows != LineArrow::None {
+                            let color = dim(curve.resolved_stroke());
+                            if curve.arrows.end() {
+                                self.push_line_arrowhead(
+                                    projector,
+                                    center,
+                                    &local,
+                                    false,
+                                    curve.arrow_size_m,
+                                    curve.arrow_head_width_m,
+                                    color,
+                                );
+                            }
+                            if curve.arrows.start() {
+                                self.push_line_arrowhead(
+                                    projector,
+                                    center,
+                                    &local,
+                                    true,
+                                    curve.arrow_size_m,
+                                    curve.arrow_head_width_m,
+                                    color,
+                                );
+                            }
+                        }
+                    }
+                }
+                PlotElement::SearchArea(area) => {
+                    let ring = area.ring();
+                    if ring.len() < 3 {
+                        continue;
+                    }
+                    let center = ring_center(&ring);
+                    let local = local_path(projector, &ring, center);
+                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(area.fill_style, document) {
+                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                    } else {
+                        self.push_fill_styled(
+                            projector,
+                            center,
+                            &local,
+                            true,
+                            dim(area.resolved_fill()),
+                            area.fill_style,
+                        );
+                    }
                     let mut outline = local.clone();
                     outline.push(local[0]);
                     self.push_segments_styled(
@@ -2046,6 +3585,22 @@ impl PlotGeometry {
                 PlotElement::Sector(sector) => {
                     let ring = sector.ring();
                     if ring.len() < 3 {
+                        continue;
+                    }
+                    if let Some((_image, tile, offset, rotation)) = Self::image_for_fill(sector.fill_style, document) {
+                        let center = ring_center(&ring);
+                        let local = local_path(projector, &ring, center);
+                        self.push_polygon_image_gpu(projector, center, &local, tile, offset, rotation);
+                        let mut outline = local.clone();
+                        outline.push(local[0]);
+                        self.push_segments_styled(
+                            projector,
+                            center,
+                            &outline,
+                            sector.resolved_stroke_px(),
+                            dim(sector.resolved_stroke()),
+                            sector.dash,
+                        );
                         continue;
                     }
                     if projector.mode == SceneMode::Globe {
@@ -2379,37 +3934,134 @@ impl PlotGeometry {
         if count < 3 {
             return;
         }
+        let gradient = match fill_style {
+            FillStyle::LinearGradient {
+                start,
+                end,
+                angle_deg,
+            } => Some((start, end, angle_deg.to_radians())),
+            _ => None,
+        };
+        let (axis_sin, axis_cos) = gradient
+            .map(|(_, _, angle)| angle.sin_cos())
+            .unwrap_or((0.0, 1.0));
+        let (mut min_projection, mut max_projection) = (f64::INFINITY, f64::NEG_INFINITY);
+        if gradient.is_some() {
+            for offset in ring {
+                let projection = offset[0] * axis_cos as f64 + offset[1] * axis_sin as f64;
+                min_projection = min_projection.min(projection);
+                max_projection = max_projection.max(projection);
+            }
+        }
+        let gradient_color = |offset: [f64; 2]| {
+            let (start, end) = gradient.map(|(start, end, _)| (start, end))?;
+            let span = (max_projection - min_projection).max(1.0);
+            let projection = offset[0] * axis_cos as f64 + offset[1] * axis_sin as f64;
+            let t = ((projection - min_projection) / span).clamp(0.0, 1.0) as f32;
+            Some([
+                start[0] + (end[0] - start[0]) * t,
+                start[1] + (end[1] - start[1]) * t,
+                start[2] + (end[2] - start[2]) * t,
+                start[3] + (end[3] - start[3]) * t,
+            ])
+        };
         let steps = FILL_RADIAL_STEPS.max(1);
+        let mut local_rings: Vec<Vec<[f64; 2]>> = Vec::with_capacity(steps + 1);
         let mut rings: Vec<Vec<[f32; 3]>> = Vec::with_capacity(steps + 1);
         for step in 0..=steps {
             let t = step as f64 / steps as f64;
+            let locals: Vec<[f64; 2]> = ring.iter().map(|offset| [offset[0] * t, offset[1] * t]).collect();
             rings.push(
-                ring.iter()
+                locals
+                    .iter()
                     .map(|offset| {
-                        projector.project(
-                            center[0],
-                            center[1],
-                            offset[0] * t,
-                            offset[1] * t,
-                            LIFT_FILL_M,
-                        )
+                        projector.project(center[0], center[1], offset[0], offset[1], LIFT_FILL_M)
                     })
                     .collect(),
             );
+            local_rings.push(locals);
         }
 
         let shared = rings[0][0];
+        let shared_local = local_rings[0][0];
         let span = if full { count } else { count - 1 };
         for index in 0..span {
             let next = (index + 1) % count;
-            self.push_triangle(shared, rings[1][index], rings[1][next], color, params);
+            if let Some(gradient) = gradient {
+                let _ = gradient;
+                let c0 = gradient_color(shared_local).unwrap_or(color);
+                let c1 = gradient_color(local_rings[1][index]).unwrap_or(color);
+                let c2 = gradient_color(local_rings[1][next]).unwrap_or(color);
+                self.push_triangle_colored(shared, rings[1][index], rings[1][next], c0, c1, c2, params);
+            } else {
+                self.push_triangle(shared, rings[1][index], rings[1][next], color, params);
+            }
             for step in 1..steps {
                 let inner = &rings[step];
                 let outer = &rings[step + 1];
-                self.push_triangle(inner[index], outer[index], outer[next], color, params);
-                self.push_triangle(inner[index], outer[next], inner[next], color, params);
+                if let Some(_gradient) = gradient {
+                    let c0 = gradient_color(local_rings[step][index]).unwrap_or(color);
+                    let c1 = gradient_color(local_rings[step + 1][index]).unwrap_or(color);
+                    let c2 = gradient_color(local_rings[step + 1][next]).unwrap_or(color);
+                    let c3 = gradient_color(local_rings[step][next]).unwrap_or(color);
+                    self.push_triangle_colored(
+                        inner[index],
+                        outer[index],
+                        outer[next],
+                        c0,
+                        c1,
+                        c2,
+                        params,
+                    );
+                    self.push_triangle_colored(
+                        inner[index],
+                        outer[next],
+                        inner[next],
+                        c0,
+                        c2,
+                        c3,
+                        params,
+                    );
+                } else {
+                    self.push_triangle(inner[index], outer[index], outer[next], color, params);
+                    self.push_triangle(inner[index], outer[next], inner[next], color, params);
+                }
             }
         }
+    }
+
+    fn push_triangle_colored(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        c: [f32; 3],
+        ca: [f32; 4],
+        cb: [f32; 4],
+        cc: [f32; 4],
+        params: [f32; 4],
+    ) {
+        self.fill.push(PlotVertex { position: a, color: ca, params, uv: [0.0, 0.0] });
+        self.fill.push(PlotVertex { position: b, color: cb, params, uv: [0.0, 0.0] });
+        self.fill.push(PlotVertex { position: c, color: cc, params, uv: [0.0, 0.0] });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_triangle_uv(
+        &mut self,
+        a: [f32; 3],
+        b: [f32; 3],
+        c: [f32; 3],
+        ca: [f32; 4],
+        cb: [f32; 4],
+        cc: [f32; 4],
+        params: [f32; 4],
+        ua: [f32; 2],
+        ub: [f32; 2],
+        uc: [f32; 2],
+    ) {
+        self.fill.push(PlotVertex { position: a, color: ca, params, uv: ua });
+        self.fill.push(PlotVertex { position: b, color: cb, params, uv: ub });
+        self.fill.push(PlotVertex { position: c, color: cc, params, uv: uc });
     }
 
     /// One screen-space segment. On the globe a long chord is split so the line
@@ -2460,6 +4112,294 @@ impl PlotGeometry {
     /// and is valid across the poles, so project it directly instead of going
     /// through a local east/north frame.
     #[allow(clippy::too_many_arguments)]
+fn sample_image(
+    image: &ImagePattern,
+    u: f32,
+    v: f32,
+    tile: f32,
+    offset: [f32; 2],
+    rotation_deg: f32,
+) -> [f32; 4] {
+    let (sin, cos) = rotation_deg.to_radians().sin_cos();
+    let du = u - 0.5;
+    let dv = v - 0.5;
+    let ru = du * cos - dv * sin + 0.5 + offset[0];
+    let rv = du * sin + dv * cos + 0.5 + offset[1];
+    image.sample_bilinear(
+        (ru * tile).rem_euclid(1.0),
+        (rv * tile).rem_euclid(1.0),
+    )
+}
+
+    fn image_for_fill<'a>(
+        style: FillStyle,
+        document: &'a PlotDocument,
+    ) -> Option<(&'a ImagePattern, f32, [f32; 2], f32)> {
+        match style {
+            FillStyle::Image { pattern, tile, offset, rotation_deg } => document
+            .image_pattern(pattern)
+            .map(|image| (image, tile, offset, rotation_deg)),
+            _ => None,
+        }
+    }
+
+    /// GPU texture path: same ring/cell test as the CPU fallback, but emits UVs
+    /// and a texture-style parameter so the fragment shader samples the image.
+    fn push_polygon_image_gpu(
+        &mut self,
+        projector: &Projector,
+        center: [f64; 2],
+        ring: &[[f64; 2]],
+        tile: f32,
+        offset: [f32; 2],
+        uv_rotation_deg: f32,
+    ) {
+        if ring.len() < 3 {
+            return;
+        }
+        let mut min = [f64::INFINITY; 2];
+        let mut max = [f64::NEG_INFINITY; 2];
+        for point in ring {
+            min[0] = min[0].min(point[0]);
+            min[1] = min[1].min(point[1]);
+            max[0] = max[0].max(point[0]);
+            max[1] = max[1].max(point[1]);
+        }
+        let width = (max[0] - min[0]).max(1.0);
+        let height = (max[1] - min[1]).max(1.0);
+        let cells = 32usize;
+        let (uv_sin, uv_cos) = uv_rotation_deg.to_radians().sin_cos();
+        let params = [5.0, 0.0, 0.0, 0.0];
+        let color = [1.0, 1.0, 1.0, 1.0];
+        for row in 0..cells {
+            for column in 0..cells {
+                let u0 = column as f64 / cells as f64;
+                let u1 = (column + 1) as f64 / cells as f64;
+                let v0 = row as f64 / cells as f64;
+                let v1 = (row + 1) as f64 / cells as f64;
+                let x0 = min[0] + width * u0;
+                let x1 = min[0] + width * u1;
+                let y0 = min[1] + height * v0;
+                let y1 = min[1] + height * v1;
+                if !point_in_ring(ring, [(x0 + x1) * 0.5, (y0 + y1) * 0.5]) {
+                    continue;
+                }
+                let a = projector.project(center[0], center[1], x0, y0, LIFT_FILL_M);
+                let b = projector.project(center[0], center[1], x1, y0, LIFT_FILL_M);
+                let c = projector.project(center[0], center[1], x1, y1, LIFT_FILL_M);
+                let d = projector.project(center[0], center[1], x0, y1, LIFT_FILL_M);
+                let uv = |u: f64, v: f64| {
+                    let du = u as f32 - 0.5;
+                    let dv = v as f32 - 0.5;
+                    let ru = du * uv_cos - dv * uv_sin + 0.5 + offset[0];
+                    let rv = du * uv_sin + dv * uv_cos + 0.5 + offset[1];
+                    [(ru * tile).rem_euclid(1.0), (rv * tile).rem_euclid(1.0)]
+                };
+                let (ua, ub, uc, ud) = (uv(u0, v0), uv(u1, v0), uv(u1, v1), uv(u0, v1));
+                self.push_triangle_uv(a, b, c, color, color, color, params, ua, ub, uc);
+                self.push_triangle_uv(a, c, d, color, color, color, params, ua, uc, ud);
+            }
+        }
+    }
+
+    /// Approximate a bitmap fill over an arbitrary local ring. Cells are kept
+    /// when their centre is inside the ring; this is a CPU rasterisation path,
+    /// not a GPU texture sample.
+    #[allow(dead_code)]
+    fn push_polygon_image_fill(
+        &mut self,
+        projector: &Projector,
+        center: [f64; 2],
+        ring: &[[f64; 2]],
+        image: &ImagePattern,
+        tile: f32,
+        offset: [f32; 2],
+        rotation_deg: f32,
+    ) {
+        if ring.len() < 3 {
+            return;
+        }
+        let mut min = [f64::INFINITY; 2];
+        let mut max = [f64::NEG_INFINITY; 2];
+        for point in ring {
+            min[0] = min[0].min(point[0]);
+            min[1] = min[1].min(point[1]);
+            max[0] = max[0].max(point[0]);
+            max[1] = max[1].max(point[1]);
+        }
+        let width = (max[0] - min[0]).max(1.0);
+        let height = (max[1] - min[1]).max(1.0);
+        let cells = 32usize;
+        let params = [0.0, 0.0, 0.0, 0.0];
+        for row in 0..cells {
+            for column in 0..cells {
+                let u0 = column as f64 / cells as f64;
+                let u1 = (column + 1) as f64 / cells as f64;
+                let v0 = row as f64 / cells as f64;
+                let v1 = (row + 1) as f64 / cells as f64;
+                let x0 = min[0] + width * u0;
+                let x1 = min[0] + width * u1;
+                let y0 = min[1] + height * v0;
+                let y1 = min[1] + height * v1;
+                let centre = [(x0 + x1) * 0.5, (y0 + y1) * 0.5];
+                if !point_in_ring(ring, centre) {
+                    continue;
+                }
+                let a = projector.project(center[0], center[1], x0, y0, LIFT_FILL_M);
+                let b = projector.project(center[0], center[1], x1, y0, LIFT_FILL_M);
+                let c = projector.project(center[0], center[1], x1, y1, LIFT_FILL_M);
+                let d = projector.project(center[0], center[1], x0, y1, LIFT_FILL_M);
+                let ca = Self::sample_image(image, u0 as f32, v0 as f32, tile, offset, rotation_deg);
+                let cb = Self::sample_image(image, u1 as f32, v0 as f32, tile, offset, rotation_deg);
+                let cc = Self::sample_image(image, u1 as f32, v1 as f32, tile, offset, rotation_deg);
+                let cd = Self::sample_image(image, u0 as f32, v1 as f32, tile, offset, rotation_deg);
+                self.push_triangle_colored(a, b, c, ca, cb, cc, params);
+                self.push_triangle_colored(a, c, d, ca, cc, cd, params);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_rectangle_image_gpu(
+        &mut self,
+        projector: &Projector,
+        center: [f64; 2],
+        width_m: f64,
+        height_m: f64,
+        rotation_deg: f64,
+        tile: f32,
+        offset: [f32; 2],
+        uv_rotation_deg: f32,
+    ) {
+        let cells = 32usize;
+        let (sin, cos) = rotation_deg.to_radians().sin_cos();
+        let (uv_sin, uv_cos) = uv_rotation_deg.to_radians().sin_cos();
+        let hw = width_m * 0.5;
+        let hh = height_m * 0.5;
+        let mut points = Vec::with_capacity((cells + 1) * (cells + 1));
+        let mut uvs = Vec::with_capacity((cells + 1) * (cells + 1));
+        for row in 0..=cells {
+            for column in 0..=cells {
+                let u = column as f64 / cells as f64;
+                let v = row as f64 / cells as f64;
+                let local_x = -hw + u * width_m;
+                let local_y = -hh + v * height_m;
+                let east = local_x * cos - local_y * sin;
+                let north = local_x * sin + local_y * cos;
+                points.push(projector.project(center[0], center[1], east, north, LIFT_FILL_M));
+                let du = u as f32 - 0.5;
+                let dv = v as f32 - 0.5;
+                let ru = du * uv_cos - dv * uv_sin + 0.5 + offset[0];
+                let rv = du * uv_sin + dv * uv_cos + 0.5 + offset[1];
+                uvs.push([(ru * tile).rem_euclid(1.0), (rv * tile).rem_euclid(1.0)]);
+            }
+        }
+        let stride = cells + 1;
+        let params = [5.0, 0.0, 0.0, 0.0];
+        let color = [1.0, 1.0, 1.0, 1.0];
+        for row in 0..cells {
+            for column in 0..cells {
+                let a = row * stride + column;
+                let b = a + 1;
+                let c = a + stride;
+                let d = c + 1;
+                self.push_triangle_uv(
+                    points[a], points[b], points[c], color, color, color, params, uvs[a], uvs[b], uvs[c],
+                );
+                self.push_triangle_uv(
+                    points[b], points[d], points[c], color, color, color, params, uvs[b], uvs[d], uvs[c],
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, dead_code)]
+    fn push_rectangle_image_fill(
+        &mut self,
+        projector: &Projector,
+        center: [f64; 2],
+        width_m: f64,
+        height_m: f64,
+        rotation_deg: f64,
+        image: &ImagePattern,
+        tile: f32,
+        offset: [f32; 2],
+        uv_rotation_deg: f32,
+    ) {
+        let cells = 32usize;
+        let (sin, cos) = rotation_deg.to_radians().sin_cos();
+        let hw = width_m * 0.5;
+        let hh = height_m * 0.5;
+        let mut points = Vec::with_capacity((cells + 1) * (cells + 1));
+        let mut colors = Vec::with_capacity((cells + 1) * (cells + 1));
+        for row in 0..=cells {
+            for column in 0..=cells {
+                let u = column as f64 / cells as f64;
+                let v = row as f64 / cells as f64;
+                let local_x = -hw + u * width_m;
+                let local_y = -hh + v * height_m;
+                let east = local_x * cos - local_y * sin;
+                let north = local_x * sin + local_y * cos;
+                points.push(projector.project(
+                    center[0],
+                    center[1],
+                    east,
+                    north,
+                    LIFT_FILL_M,
+                ));
+                colors.push(Self::sample_image(image, u as f32, v as f32, tile, offset, uv_rotation_deg));
+            }
+        }
+        let stride = cells + 1;
+        let params = [0.0, 0.0, 0.0, 0.0];
+        for row in 0..cells {
+            for column in 0..cells {
+                let a = row * stride + column;
+                let b = a + 1;
+                let c = a + stride;
+                let d = c + 1;
+                self.push_triangle_colored(
+                    points[a], points[b], points[c], colors[a], colors[b], colors[c], params,
+                );
+                self.push_triangle_colored(
+                    points[b], points[d], points[c], colors[b], colors[d], colors[c], params,
+                );
+            }
+        }
+    }
+
+    fn push_line_arrowhead(
+        &mut self,
+        projector: &Projector,
+        center: [f64; 2],
+        path: &[[f64; 2]],
+        start: bool,
+        size_m: f64,
+        head_width_m: f64,
+        color: [f32; 4],
+    ) {
+        if path.len() < 2 {
+            return;
+        }
+        let (tip, previous) = if start {
+            (path[0], path[1])
+        } else {
+            (path[path.len() - 1], path[path.len() - 2])
+        };
+        let dx = tip[0] - previous[0];
+        let dy = tip[1] - previous[1];
+        let length = dx.hypot(dy).max(1.0e-9);
+        let ux = dx / length;
+        let uy = dy / length;
+        let base = [tip[0] - ux * size_m, tip[1] - uy * size_m];
+        let wing_width = if head_width_m > 0.0 { head_width_m * 0.5 } else { size_m * 0.55 };
+        let wing = [-uy * wing_width, ux * wing_width];
+        let a = projector.project(center[0], center[1], base[0] + wing[0], base[1] + wing[1], LIFT_FILL_M);
+        let b = projector.project(center[0], center[1], tip[0], tip[1], LIFT_FILL_M);
+        let c = projector.project(center[0], center[1], base[0] - wing[0], base[1] - wing[1], LIFT_FILL_M);
+        self.push_triangle(a, b, c, color, FillStyle::Solid.params());
+    }
+
     fn push_globe_sector(
         &mut self,
         projector: &Projector,
@@ -2559,6 +4499,7 @@ impl PlotGeometry {
                 position,
                 color,
                 params,
+                uv: [0.0, 0.0],
             });
         }
     }
@@ -2733,6 +4674,22 @@ fn arc_offsets(radius_m: f64, start_deg: f64, end_deg: f64, segments: usize) -> 
 
 /// Longitude/latitude centre of a ring, using a circular mean so a ring that
 /// straddles the antimeridian lands on the seam (180°) instead of 0°.
+fn point_in_ring(ring: &[[f64; 2]], point: [f64; 2]) -> bool {
+    let mut inside = false;
+    let mut previous = ring.len() - 1;
+    for current in 0..ring.len() {
+        let a = ring[current];
+        let b = ring[previous];
+        if (a[1] > point[1]) != (b[1] > point[1])
+            && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            inside = !inside;
+        }
+        previous = current;
+    }
+    inside
+}
+
 pub(crate) fn ring_center(ring: &[[f64; 2]]) -> [f64; 2] {
     if ring.is_empty() {
         return [0.0, 0.0];
@@ -3378,6 +5335,812 @@ mod tests {
         assert!(document.set_element_stroke(id, [0.0, 1.0, 0.0, 1.0]));
         assert!(document.set_element_stroke_px(id, 3.0));
         assert!(document.set_element_style(id, CommonStyle::default()));
+    }
+
+    #[test]
+    fn should_undo_and_redo_group_and_ungroup() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let a = document.add_point(layer, 0.0, 0.0, 4.0);
+        let b = document.add_point(layer, 1.0, 1.0, 4.0);
+        document.clear_element_history();
+        let group = document.group_elements(&[a, b]).unwrap();
+        assert!(document.element(a).unwrap().groups().contains(&group));
+        assert!(document.undo_element_edit());
+        assert!(document.element(a).unwrap().groups().is_empty());
+        assert!(document.layers().group(group).is_none());
+        assert!(document.redo_element_edit());
+        assert!(document.element(a).unwrap().groups().contains(&group));
+        assert!(document.layers().group(group).is_some());
+
+        document.clear_element_history();
+        assert_eq!(document.ungroup_elements(group), 2);
+        assert!(document.element(a).unwrap().groups().is_empty());
+        assert!(document.undo_element_edit());
+        assert!(document.element(a).unwrap().groups().contains(&group));
+        assert!(document.layers().group(group).is_some());
+    }
+
+    #[test]
+    fn should_undo_and_redo_an_added_element() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        document.clear_element_history();
+        let id = document.add_point(layer, 3.0, 4.0, 5.0);
+        assert_eq!(document.element_undo_depth(), 1);
+        assert!(document.element(id).is_some());
+        assert!(document.undo_element_edit());
+        assert!(document.element(id).is_none());
+        assert!(document.redo_element_edit());
+        assert!(document.element(id).is_some());
+    }
+
+    #[test]
+    fn should_undo_and_redo_duplicate_and_remove() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let source = document.add_point(layer, 1.0, 2.0, 5.0);
+        document.clear_element_history();
+        let copies = document.duplicate_elements(&[source], [1.0, 1.0]);
+        assert_eq!(copies.len(), 1);
+        assert!(document.element(copies[0]).is_some());
+        assert!(document.undo_element_edit());
+        assert!(document.element(copies[0]).is_none());
+        assert!(document.redo_element_edit());
+        assert!(document.element(copies[0]).is_some());
+
+        document.clear_element_history();
+        assert!(document.remove_element(source));
+        assert!(document.element(source).is_none());
+        assert!(document.undo_element_edit());
+        assert!(document.element(source).is_some());
+        assert!(document.redo_element_edit());
+        assert!(document.element(source).is_none());
+    }
+
+    #[test]
+    fn should_undo_a_paste() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let source = document.add_point(layer, 0.0, 0.0, 4.0);
+        document.select_elements([source], SelectionMode::Replace);
+        document.copy_selected();
+        document.clear_element_history();
+        let pasted = document.paste_clipboard([2.0, 2.0]);
+        assert_eq!(pasted.len(), 1);
+        assert!(document.element(pasted[0]).is_some());
+        assert!(document.undo_element_edit());
+        assert!(document.element(pasted[0]).is_none());
+        assert!(document.redo_element_edit());
+        assert!(document.element(pasted[0]).is_some());
+    }
+
+    #[test]
+    fn should_edit_line_and_area_vertices() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let line = document.add_line(layer, vec![[0.0, 0.0], [1.0, 1.0]]);
+        assert_eq!(
+            document.insert_element_vertex(line, 1, [0.5, 0.25]),
+            Ok(())
+        );
+        assert_eq!(
+            document.element_vertices(line),
+            Some(vec![[0.0, 0.0], [0.5, 0.25], [1.0, 1.0]])
+        );
+        assert_eq!(
+            document.move_element_vertex(line, 0, [-1.0, -1.0]),
+            Ok(())
+        );
+        assert_eq!(
+            document.remove_element_vertex(line, 1),
+            Ok(())
+        );
+        assert_eq!(document.element_vertices(line).unwrap().len(), 2);
+        assert_eq!(
+            document.remove_element_vertex(line, 0),
+            Err(VertexEditError::TooFewVertices)
+        );
+        assert_eq!(
+            document.insert_element_vertex(line, 9, [9.0, 9.0]),
+            Err(VertexEditError::IndexOutOfBounds)
+        );
+
+        let area = document.add_area(
+            layer,
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+        );
+        assert_eq!(
+            document.insert_element_vertex(area, 3, [0.0, 1.0]),
+            Ok(())
+        );
+        assert_eq!(document.element_vertices(area).unwrap().len(), 4);
+        assert_eq!(
+            document.remove_element_vertex(area, 0),
+            Ok(())
+        );
+        assert_eq!(
+            document.remove_element_vertex(area, 0),
+            Err(VertexEditError::TooFewVertices)
+        );
+
+        let sector = document.add_sector(layer, 0.0, 0.0, 1_000.0, 0.0, 90.0);
+        assert_eq!(
+            document.move_element_vertex(sector, 0, [0.0, 0.0]),
+            Err(VertexEditError::WrongKind)
+        );
+        assert_eq!(
+            document.move_element_vertex(ElementId(999), 0, [0.0, 0.0]),
+            Err(VertexEditError::NotFound)
+        );
+    }
+
+    #[test]
+    fn should_undo_a_vertex_edit_inside_a_transaction() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let line = document.add_line(layer, vec![[0.0, 0.0], [1.0, 1.0]]);
+        document.clear_element_history();
+        assert_eq!(document.begin_element_edit([line]), 1);
+        document.move_element_vertex(line, 0, [5.0, 5.0]).unwrap();
+        assert!(document.commit_element_edit());
+        assert_eq!(
+            document.element_vertices(line).unwrap()[0],
+            [5.0, 5.0]
+        );
+        assert!(document.undo_element_edit());
+        assert_eq!(
+            document.element_vertices(line).unwrap()[0],
+            [0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn should_undo_and_redo_an_element_transaction() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_point(layer, 1.0, 2.0, 5.0);
+        document.clear_element_history();
+        let original = document.element(id).unwrap().style();
+        assert_eq!(document.begin_element_edit([id]), 1);
+        document.set_element_fill(id, [1.0, 0.0, 0.0, 1.0]);
+        document.set_element_stroke_px(id, 7.0);
+        assert!(document.commit_element_edit());
+        assert_eq!(document.element_undo_depth(), 1);
+
+        assert!(document.undo_element_edit());
+        assert_eq!(document.element(id).unwrap().style(), original);
+        assert_eq!(document.element_undo_depth(), 0);
+        assert_eq!(document.element_redo_depth(), 1);
+
+        assert!(document.redo_element_edit());
+        assert_eq!(document.element(id).unwrap().style().stroke_px, 7.0);
+        assert_eq!(document.element_redo_depth(), 0);
+    }
+
+    #[test]
+    fn should_keep_the_element_index_consistent_after_removal() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let a = document.add_point(layer, 0.0, 0.0, 4.0);
+        let b = document.add_point(layer, 1.0, 1.0, 4.0);
+        let c = document.add_point(layer, 2.0, 2.0, 4.0);
+        assert_eq!(document.element(c).unwrap().layer(), layer);
+        assert!(document.remove_element(b));
+        assert!(document.element(b).is_none());
+        assert_eq!(document.element(c).unwrap().layer(), layer);
+        let d = document.add_point(layer, 3.0, 3.0, 4.0);
+        assert!(document.element(a).is_some());
+        assert!(document.element(c).is_some());
+        assert!(document.element(d).is_some());
+    }
+
+    #[test]
+    fn should_update_many_elements_in_one_batch() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let ids: Vec<_> = (0..1_000)
+            .map(|index| document.add_point(layer, index as f64 * 0.1, 39.0, 4.0))
+            .collect();
+        document.clear_element_history();
+        let style = CommonStyle {
+            fill: [1.0, 0.0, 0.0, 1.0],
+            stroke: [0.0, 1.0, 0.0, 1.0],
+            stroke_px: 5.0,
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(document.set_elements_style(ids.clone(), style), 1_000);
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(elapsed < 250.0, "batch style took {elapsed:.1} ms");
+        assert!(ids.iter().all(|id| document.element(*id).unwrap().style() == style));
+        assert_eq!(document.element_undo_depth(), 1);
+        assert!(document.undo_element_edit());
+        assert!(ids.iter().all(|id| document.element(*id).unwrap().style() != style));
+    }
+
+    #[test]
+    fn should_handle_one_hundred_thousand_elements_in_a_batch() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        document.clear_element_history();
+        let elements = (0..100_000).map(|index| {
+            PlotElement::Point(PointElement::new(
+                ElementId(0),
+                layer,
+                (index % 360) as f64 - 180.0,
+                (index / 360) as f64 * 0.1 - 80.0,
+                4.0,
+            ))
+        });
+        let started = std::time::Instant::now();
+        let ids = document.add_elements(elements);
+        let insert_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(ids.len(), 100_000);
+        assert!(insert_ms < 5_000.0, "100k insert took {insert_ms:.1} ms");
+
+        let started = std::time::Instant::now();
+        assert_eq!(document.translate_elements(ids.clone(), 1.0, 0.5), 100_000);
+        let translate_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(translate_ms < 5_000.0, "100k translate took {translate_ms:.1} ms");
+
+        let started = std::time::Instant::now();
+        assert_eq!(document.remove_elements(ids), 100_000);
+        let remove_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(remove_ms < 5_000.0, "100k remove took {remove_ms:.1} ms");
+        assert!(document.undo_element_edit());
+        assert_eq!(document.elements().len(), 100_000);
+    }
+
+    #[test]
+    fn should_insert_and_remove_elements_in_one_batch() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        document.clear_element_history();
+        let elements = (0..10_000).map(|index| {
+            PlotElement::Point(PointElement::new(
+                ElementId(0),
+                layer,
+                (index % 360) as f64 - 180.0,
+                (index / 360) as f64 - 80.0,
+                4.0,
+            ))
+        });
+        let started = std::time::Instant::now();
+        let ids = document.add_elements(elements);
+        let insert_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(ids.len(), 10_000);
+        assert_eq!(document.elements().len(), 10_000);
+        assert_eq!(document.element_undo_depth(), 1);
+        assert!(insert_ms < 1_000.0, "batch insert took {insert_ms:.1} ms");
+
+        let started = std::time::Instant::now();
+        assert_eq!(document.remove_elements(ids), 10_000);
+        let remove_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(document.elements().is_empty());
+        assert!(remove_ms < 1_000.0, "batch remove took {remove_ms:.1} ms");
+        assert!(document.undo_element_edit());
+        assert_eq!(document.elements().len(), 10_000);
+    }
+
+    #[test]
+    fn should_fill_a_sector_with_a_bitmap_pattern() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let pattern = document
+            .add_image_pattern_rgba(
+                2,
+                2,
+                vec![
+                    255, 0, 0, 255, 0, 255, 0, 255,
+                    0, 0, 255, 255, 255, 255, 0, 255,
+                ],
+            )
+            .unwrap();
+        let layer = document.layers().default_layer();
+        let id = document.add_sector(layer, 116.0, 39.0, 100_000.0, 0.0, 90.0);
+        if let Some(PlotElement::Sector(sector)) = document.element_mut(id) {
+            sector.set_fill_style(FillStyle::Image { pattern, tile: 1.0, offset: [0.0, 0.0], rotation_deg: 0.0 });
+        }
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(geometry.fill.len() / 3 > 100);
+    }
+
+    #[test]
+    fn should_fill_area_and_ellipse_with_a_bitmap_pattern() {
+        use std::collections::HashSet;
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let pattern = document
+            .add_image_pattern_rgba(
+                2,
+                2,
+                vec![
+                    255, 0, 0, 255, 0, 255, 0, 255,
+                    0, 0, 255, 255, 255, 255, 0, 255,
+                ],
+            )
+            .unwrap();
+        let layer = document.layers().default_layer();
+        let area = document.add_area(
+            layer,
+            vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+        );
+        if let Some(PlotElement::Area(area)) = document.element_mut(area) {
+            area.set_fill_style(FillStyle::Image { pattern, tile: 1.0, offset: [0.0, 0.0], rotation_deg: 0.0 });
+        }
+        let ellipse = document.add_ellipse(layer, 5.0, 5.0, 30_000.0, 15_000.0);
+        if let Some(PlotElement::Ellipse(ellipse)) = document.element_mut(ellipse) {
+            ellipse.set_fill_style(FillStyle::Image { pattern, tile: 1.0, offset: [0.0, 0.0], rotation_deg: 0.0 });
+        }
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let uvs: HashSet<[u32; 2]> = geometry
+            .fill
+            .iter()
+            .map(|vertex| vertex.uv.map(f32::to_bits))
+            .collect();
+        assert!(uvs.len() > 1);
+        assert!(geometry.fill.iter().all(|vertex| vertex.params[0] == 5.0));
+        assert!(geometry.fill.len() / 3 > 100);
+    }
+
+    #[test]
+    fn should_fill_a_rectangle_with_a_bitmap_pattern() {
+        use std::collections::HashSet;
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let pattern = document
+            .add_image_pattern_rgba(
+                2,
+                2,
+                vec![
+                    255, 0, 0, 255, 0, 255, 0, 255,
+                    0, 0, 255, 255, 255, 255, 0, 255,
+                ],
+            )
+            .expect("pattern");
+        let layer = document.layers().default_layer();
+        let id = document.add_rectangle(layer, 116.0, 39.0, 100_000.0, 50_000.0);
+        if let Some(PlotElement::Rectangle(rect)) = document.element_mut(id) {
+            rect.set_fill_style(FillStyle::Image { pattern, tile: 1.0, offset: [0.0, 0.0], rotation_deg: 0.0 });
+        }
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let uvs: HashSet<[u32; 2]> = geometry
+            .fill
+            .iter()
+            .map(|vertex| vertex.uv.map(f32::to_bits))
+            .collect();
+        assert!(uvs.len() > 1);
+        assert!(geometry.fill.iter().all(|vertex| vertex.params[0] == 5.0));
+        assert!(geometry.fill.len() / 3 > 100);
+    }
+
+    #[test]
+    fn checker_fill_exposes_shader_parameters() {
+        let style = FillStyle::Checker { cell_px: 12.0 };
+        assert_eq!(style.code(), 4.0);
+        assert_eq!(style.params(), [4.0, 12.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn should_interpolate_a_linear_gradient_fill() {
+        use std::collections::HashSet;
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_rectangle(layer, 116.0, 39.0, 100_000.0, 50_000.0);
+        if let Some(PlotElement::Rectangle(rect)) = document.element_mut(id) {
+            rect.set_fill_style(FillStyle::LinearGradient {
+                start: [1.0, 0.0, 0.0, 1.0],
+                end: [0.0, 0.0, 1.0, 1.0],
+                angle_deg: 0.0,
+            });
+        }
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let colors: HashSet<[u32; 4]> = geometry
+            .fill
+            .iter()
+            .map(|vertex| vertex.color.map(f32::to_bits))
+            .collect();
+        assert!(colors.len() > 1, "gradient produced {} colors", colors.len());
+    }
+
+    #[test]
+    fn should_render_curve_end_arrowheads() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_curve(
+            layer,
+            vec![[116.0, 39.0], [117.0, 40.0], [118.0, 39.5], [119.0, 40.5]],
+            CurveKind::Cardinal,
+        );
+        if let Some(PlotElement::Curve(curve)) = document.element_mut(id) {
+            curve.set_arrows(LineArrow::Both, 20_000.0);
+        }
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(!geometry.fill.is_empty());
+        assert!(!geometry.lines.is_empty());
+    }
+
+    #[test]
+    fn should_add_render_search_areas() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let kinds = [
+            SearchAreaKind::polygon(vec![
+                [116.0, 39.0],
+                [117.0, 39.0],
+                [117.0, 40.0],
+            ]),
+            SearchAreaKind::parallel(vec![[116.0, 39.0], [117.0, 40.0]], 20_000.0),
+            SearchAreaKind::sector(116.0, 39.0, 100_000.0, 0.0, 90.0),
+            SearchAreaKind::cluster(116.0, 39.0, 50_000.0),
+        ];
+        for kind in kinds {
+            let id = document.add_search_area(layer, kind);
+            assert_eq!(
+                document.element(id).unwrap().kind(),
+                ElementKind::SearchArea
+            );
+        }
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(!geometry.fill.is_empty());
+        assert!(!geometry.lines.is_empty());
+
+        let parallel = document.add_search_area(
+            layer,
+            SearchAreaKind::parallel(vec![[0.0, 0.0], [1.0, 1.0]], 10_000.0),
+        );
+        assert_eq!(document.element_vertices(parallel).unwrap().len(), 2);
+        let first = document.upsert_search_area(
+            "search-1",
+            layer,
+            SearchAreaKind::cluster(0.0, 0.0, 10_000.0),
+        );
+        let second = document.upsert_search_area(
+            "search-1",
+            layer,
+            SearchAreaKind::sector(1.0, 1.0, 20_000.0, 0.0, 180.0),
+        );
+        assert_eq!(first, second);
+        assert!(matches!(
+            document.element(second),
+            Some(PlotElement::SearchArea(SearchAreaElement {
+                kind: SearchAreaKind::Sector { .. },
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn should_add_render_and_edit_curves() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let points = vec![[116.0, 39.0], [117.0, 40.0], [118.0, 39.5], [119.0, 40.5]];
+        let open = document.add_curve(layer, points.clone(), CurveKind::Cardinal);
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(!geometry.lines.is_empty());
+        assert!(geometry.fill.is_empty());
+
+        let closed = document.add_curve(layer, points, CurveKind::Closed);
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(!geometry.fill.is_empty());
+
+        let first =
+            document.upsert_curve("curve-1", layer, vec![[0.0, 0.0], [1.0, 1.0]], CurveKind::Bezier);
+        let second = document.upsert_curve(
+            "curve-1",
+            layer,
+            vec![[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]],
+            CurveKind::Closed,
+        );
+        assert_eq!(first, second);
+        assert!(matches!(
+            document.element(second),
+            Some(PlotElement::Curve(curve)) if curve.is_closed()
+        ));
+        assert_eq!(document.element_vertices(open).unwrap().len(), 4);
+        assert_eq!(document.element_vertices(closed).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn should_add_render_and_upsert_an_arc() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_arc(layer, 116.0, 39.0, 100_000.0, 0.0, 90.0);
+        assert_eq!(document.element(id).unwrap().kind(), ElementKind::Arc);
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(!geometry.lines.is_empty());
+        assert!(geometry.fill.is_empty());
+
+        let first = document.upsert_arc("arc-1", layer, 117.0, 40.0, 80_000.0, 30.0, 120.0);
+        let second = document.upsert_arc("arc-1", layer, 118.0, 41.0, 60_000.0, 10.0, 80.0);
+        assert_eq!(first, second);
+        if let Some(PlotElement::Arc(arc)) = document.element(second) {
+            assert_eq!(arc.position(), [118.0, 41.0]);
+            assert_eq!(arc.radius_m, 60_000.0);
+        } else {
+            panic!("expected arc");
+        }
+    }
+
+    #[test]
+    fn should_add_render_and_upsert_an_ellipse() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_ellipse(layer, 116.0, 39.0, 100_000.0, 40_000.0);
+        assert_eq!(document.element(id).unwrap().kind(), ElementKind::Ellipse);
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(!geometry.fill.is_empty());
+        assert!(!geometry.lines.is_empty());
+
+        let first =
+            document.upsert_ellipse("ellipse-1", layer, 117.0, 40.0, 80_000.0, 30_000.0);
+        let second =
+            document.upsert_ellipse("ellipse-1", layer, 118.0, 41.0, 60_000.0, 20_000.0);
+        assert_eq!(first, second);
+        if let Some(PlotElement::Ellipse(ellipse)) = document.element(second) {
+            assert_eq!(ellipse.position(), [118.0, 41.0]);
+            assert_eq!(ellipse.semi_major_m, 60_000.0);
+        } else {
+            panic!("expected ellipse");
+        }
+    }
+
+    #[test]
+    fn should_add_render_and_upsert_a_rectangle() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_rectangle(layer, 116.0, 39.0, 100_000.0, 50_000.0);
+        assert_eq!(
+            document.element(id).unwrap().kind(),
+            ElementKind::Rectangle
+        );
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(!geometry.fill.is_empty());
+        assert!(!geometry.lines.is_empty());
+
+        let first = document.upsert_rectangle(
+            "box-1",
+            layer,
+            117.0,
+            40.0,
+            80_000.0,
+            40_000.0,
+        );
+        let second = document.upsert_rectangle(
+            "box-1",
+            layer,
+            118.0,
+            41.0,
+            60_000.0,
+            30_000.0,
+        );
+        assert_eq!(first, second);
+        if let Some(PlotElement::Rectangle(rect)) = document.element(second) {
+            assert_eq!(rect.position(), [118.0, 41.0]);
+            assert_eq!(rect.width_m, 60_000.0);
+        } else {
+            panic!("expected rectangle");
+        }
+    }
+
+    #[test]
+    fn should_render_line_end_arrowheads() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_line(layer, vec![[116.0, 39.0], [118.0, 40.0]]);
+        if let Some(PlotElement::Line(line)) = document.element_mut(id) {
+            line.set_arrows(LineArrow::End, 20_000.0);
+        }
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(!geometry.fill.is_empty());
+        assert!(!geometry.lines.is_empty());
+
+        if let Some(PlotElement::Line(line)) = document.element_mut(id) {
+            line.set_arrows(LineArrow::Both, 20_000.0);
+            line.set_arrow_head_width_m(30_000.0);
+        }
+        let both =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(both.fill.len() > geometry.fill.len());
+
+        if let Some(PlotElement::Line(line)) = document.element_mut(id) {
+            line.set_arrows(LineArrow::None, 0.0);
+        }
+        let none =
+            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert!(none.fill.is_empty());
+    }
+
+    #[test]
+    fn should_add_a_double_headed_arrow() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_arrow_with_head(
+            layer,
+            vec![[116.0, 39.0], [118.0, 40.0]],
+            20_000.0,
+            ArrowHead::Both,
+        );
+        if let Some(PlotElement::Arrow(arrow)) = document.element(id) {
+            assert_eq!(arrow.head, ArrowHead::Both);
+        } else {
+            panic!("expected arrow");
+        }
+        let single = document.add_arrow(
+            layer,
+            vec![[116.0, 39.0], [118.0, 40.0]],
+            20_000.0,
+        );
+        if let Some(PlotElement::Arrow(arrow)) = document.element(single) {
+            assert_eq!(arrow.head, ArrowHead::End);
+        }
+    }
+
+    #[test]
+    fn should_add_render_and_edit_an_arrow() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let id = document.add_arrow(
+            layer,
+            vec![[116.0, 39.0], [117.0, 39.5], [118.0, 40.0]],
+            20_000.0,
+        );
+        assert_eq!(document.element(id).unwrap().kind(), ElementKind::Arrow);
+        let geometry =
+            PlotGeometry::from_document(&document, SceneMode::Globe, Ellipsoid::WGS84);
+        assert!(!geometry.fill.is_empty());
+        assert!(!geometry.lines.is_empty());
+
+        let vertices = document.element_vertices(id).expect("arrow vertices");
+        assert_eq!(vertices.len(), 3);
+        document.clear_element_history();
+        assert_eq!(document.begin_element_edit([id]), 1);
+        document
+            .move_element_vertex(id, 1, [117.5, 39.7])
+            .expect("move vertex");
+        assert!(document.commit_element_edit());
+        assert_eq!(
+            document.element_vertices(id).unwrap()[1],
+            [117.5, 39.7]
+        );
+        assert!(document.undo_element_edit());
+        assert_eq!(document.element_vertices(id).unwrap()[1], vertices[1]);
+    }
+
+    #[test]
+    fn should_upsert_an_arrow_by_business_id() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let first = document.upsert_arrow(
+            "axis-1",
+            layer,
+            vec![[116.0, 39.0], [117.0, 40.0]],
+            10_000.0,
+        );
+        let second = document.upsert_arrow(
+            "axis-1",
+            layer,
+            vec![[118.0, 40.0], [119.0, 41.0]],
+            30_000.0,
+        );
+        assert_eq!(first, second);
+        assert_eq!(
+            document.element_vertices(second).unwrap(),
+            vec![[118.0, 40.0], [119.0, 41.0]]
+        );
+    }
+
+    #[test]
+    fn should_order_elements_inside_a_layer() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let first = document.add_point(layer, 0.0, 0.0, 4.0);
+        let second = document.add_point(layer, 1.0, 1.0, 4.0);
+        assert!(document.set_element_order(first, 10));
+        assert!(document.set_element_order(second, -10));
+        assert_eq!(document.draw_list(), vec![second, first]);
+        assert!(!document.set_element_order(ElementId(999), 0));
+    }
+
+    #[test]
+    fn should_replace_add_and_toggle_the_element_selection() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let a = document.add_point(layer, 0.0, 0.0, 4.0);
+        let b = document.add_point(layer, 1.0, 1.0, 4.0);
+        let c = document.add_point(layer, 2.0, 2.0, 4.0);
+
+        document.select_elements([a, b], SelectionMode::Replace);
+        assert_eq!(document.selected_elements(), vec![a, b]);
+        document.select_elements([c], SelectionMode::Add);
+        assert_eq!(document.selected_elements(), vec![a, b, c]);
+        document.select_elements([b, ElementId(999)], SelectionMode::Toggle);
+        assert_eq!(document.selected_elements(), vec![a, c]);
+        assert!(document.is_element_selected(a));
+        document.select_elements([b], SelectionMode::Replace);
+        assert_eq!(document.selected_elements(), vec![b]);
+        document.clear_element_selection();
+        assert!(document.selected_elements().is_empty());
+    }
+
+    #[test]
+    fn should_duplicate_elements_and_copy_the_internal_hierarchy() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let parent = document.upsert_point("parent", layer, 0.0, 0.0, 4.0);
+        let child = document.add_point(layer, 1.0, 1.0, 4.0);
+        document.set_parent(child, Some(parent)).unwrap();
+
+        let copies = document.duplicate_elements(&[parent, child], [2.0, 3.0]);
+        assert_eq!(copies.len(), 2);
+        assert_eq!(document.parent(copies[1]), Some(copies[0]));
+        assert_eq!(document.element(copies[0]).unwrap().business_id(), None);
+        assert_eq!(document.selected_elements(), copies);
+        assert_ne!(copies[0], parent);
+
+        let child_only = document.duplicate_elements(&[child], [0.0, 0.0]);
+        assert_eq!(child_only.len(), 1);
+        assert_eq!(document.parent(child_only[0]), None);
+    }
+
+    #[test]
+    fn should_copy_and_paste_the_selection() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let a = document.add_point(layer, 0.0, 0.0, 4.0);
+        let b = document.add_point(layer, 1.0, 1.0, 4.0);
+        document.select_elements([a, b], SelectionMode::Replace);
+        assert_eq!(document.copy_selected(), 2);
+        let pasted = document.paste_clipboard([5.0, 6.0]);
+        assert_eq!(pasted.len(), 2);
+        assert_eq!(document.selected_elements(), pasted);
+        assert!(document.element(pasted[0]).is_some());
+        assert!(document.element(pasted[1]).is_some());
+    }
+
+    #[test]
+    fn should_group_and_ungroup_elements() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let a = document.add_point(layer, 0.0, 0.0, 4.0);
+        let b = document.add_point(layer, 1.0, 1.0, 4.0);
+        let group = document.group_elements(&[a, b]).expect("group");
+        assert_eq!(document.element(a).unwrap().groups(), &[group]);
+        assert_eq!(document.element(b).unwrap().groups(), &[group]);
+
+        document.layers_mut().set_group_visible(group, false);
+        document.touch();
+        assert!(!document.draw_list().contains(&a));
+        assert!(!document.draw_list().contains(&b));
+
+        document.layers_mut().set_group_visible(group, true);
+        document.touch();
+        assert_eq!(document.ungroup_elements(group), 2);
+        assert!(document.layers().group(group).is_none());
+        assert!(document.element(a).unwrap().groups().is_empty());
+    }
+
+    #[test]
+    fn should_delete_selected_descendants_once() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let parent = document.add_point(layer, 0.0, 0.0, 4.0);
+        let child = document.add_point(layer, 1.0, 1.0, 4.0);
+        document.set_parent(child, Some(parent)).unwrap();
+        document.select_elements([parent, child], SelectionMode::Replace);
+        assert_eq!(document.delete_selected_elements(), 2);
+        assert!(document.element(parent).is_none());
+        assert!(document.element(child).is_none());
+        assert!(document.selected_elements().is_empty());
     }
 
     #[test]

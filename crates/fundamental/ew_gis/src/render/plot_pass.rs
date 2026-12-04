@@ -16,7 +16,7 @@ use crate::gpu::pipelines::{
     PlotUniform, create_plot_fill_pipeline, create_plot_line_pipeline, create_plot_point_pipeline,
     make_pipeline_layout, plot_bind_group_layout,
 };
-use crate::scene::plot::{BlendMode, PlotCamera, PlotScene};
+use crate::scene::plot::{BlendMode, ImagePattern, PlotCamera, PlotScene};
 
 /// Maximum number of world copies of the plot geometry in one frame. The plane
 /// camera clamp keeps the visible span under two worlds, so two is enough and
@@ -29,6 +29,10 @@ pub struct PlotPass {
     point_pipelines: [wgpu::RenderPipeline; 4],
     bind_groups: [wgpu::BindGroup; PLOT_COPY_SLOTS],
     uniforms: [wgpu::Buffer; PLOT_COPY_SLOTS],
+    bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    image_view: wgpu::TextureView,
+    image_id: Option<u16>,
 }
 
 impl PlotPass {
@@ -67,14 +71,60 @@ impl PlotPass {
                 mapped_at_creation: false,
             })
         });
+        let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ew_gis plot image sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let white = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ew_gis plot white image"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &white,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        let image_view = white.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_groups = std::array::from_fn(|slot| {
             gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ew_gis plot bind group"),
                 layout: &layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniforms[slot].as_entire_binding(),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniforms[slot].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&image_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
             })
         });
         Self {
@@ -83,6 +133,73 @@ impl PlotPass {
             point_pipelines,
             bind_groups,
             uniforms,
+            bind_group_layout: layout,
+            sampler,
+            image_view,
+            image_id: None,
+        }
+    }
+
+    /// Upload the active image pattern used by `FillStyle::Image`. Geometry that
+    /// carries UVs samples this texture; non-image fills never read it.
+    pub fn set_image(&mut self, gpu: &GpuContext, id: u16, image: &ImagePattern) {
+        if self.image_id == Some(id) {
+            return;
+        }
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ew_gis plot image"),
+            size: wgpu::Extent3d {
+                width: image.width.max(1),
+                height: image.height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &image.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(image.width * 4),
+                rows_per_image: Some(image.height),
+            },
+            wgpu::Extent3d {
+                width: image.width.max(1),
+                height: image.height.max(1),
+                depth_or_array_layers: 1,
+            },
+        );
+        self.image_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.image_id = Some(id);
+        for slot in 0..PLOT_COPY_SLOTS {
+            self.bind_groups[slot] = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ew_gis plot bind group"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniforms[slot].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&self.image_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
         }
     }
 

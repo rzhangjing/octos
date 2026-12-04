@@ -28,7 +28,7 @@
 //! reachable through [`crate::gpu::GpuContext::new`] only, which a host that
 //! embeds the viewer never calls.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -269,6 +269,38 @@ struct Flight {
 }
 
 /// The windowless EW GIS scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransformKind {
+    Scale,
+    Rotate,
+}
+
+#[derive(Clone, Debug)]
+struct TransformFrame {
+    min: [f32; 2],
+    max: [f32; 2],
+    center: [f32; 2],
+}
+
+#[derive(Clone, Debug)]
+struct TransformDrag {
+    kind: TransformKind,
+    originals: Vec<(ElementId, Vec<[f64; 2]>)>,
+    center_lonlat: [f64; 2],
+    center_px: [f32; 2],
+    start_px: [f32; 2],
+    transaction: bool,
+    moved: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VertexDrag {
+    id: ElementId,
+    index: usize,
+    moved: bool,
+    transaction: bool,
+}
+
 pub struct Viewer {
     pub gpu: GpuContext,
     pub tiles: TileSystem,
@@ -302,8 +334,15 @@ pub struct Viewer {
     label_boxes: Vec<LabelBox>,
     /// Label being dragged: its element id and the cursor at grab time.
     label_drag: Option<(ElementId, [f32; 2])>,
+    /// Vertex handle being dragged, if any.
+    vertex_drag: Option<VertexDrag>,
+    /// Bounding-box scale/rotate handle being dragged.
+    transform_drag: Option<TransformDrag>,
     /// Element picked by the last click (draw emphasis `Selected`).
     selected: Option<ElementId>,
+    /// Full multi-selection set; `selected` is the anchor/first id for legacy
+    /// callers and drag handling.
+    selected_ids: HashSet<ElementId>,
     /// Element under the cursor (draw emphasis `Hover`).
     hovered: Option<ElementId>,
     /// Screen rectangle of an in-progress shift box selection.
@@ -926,7 +965,10 @@ impl Viewer {
             text,
             label_boxes: Vec::new(),
             label_drag: None,
+            vertex_drag: None,
+            transform_drag: None,
             selected: None,
+            selected_ids: HashSet::new(),
             hovered: None,
             selection_box: None,
             box_anchor: None,
@@ -1174,6 +1216,255 @@ impl Viewer {
         })
     }
 
+    fn selected_transform_frame(&self) -> Option<TransformFrame> {
+        let projection = self.projection()?;
+        let mut min = [f32::INFINITY; 2];
+        let mut max = [f32::NEG_INFINITY; 2];
+        let mut any = false;
+        for id in &self.selected_ids {
+            let Some(vertices) = self.plot.document().element_vertices(*id) else {
+                continue;
+            };
+            for vertex in vertices {
+                let Some(pixel) = projection.project_lonlat(vertex[0], vertex[1]) else {
+                    continue;
+                };
+                min[0] = min[0].min(pixel[0]);
+                min[1] = min[1].min(pixel[1]);
+                max[0] = max[0].max(pixel[0]);
+                max[1] = max[1].max(pixel[1]);
+                any = true;
+            }
+        }
+        if !any {
+            return None;
+        }
+        Some(TransformFrame {
+            min,
+            max,
+            center: [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5],
+        })
+    }
+
+    fn transform_handle_instances(&self) -> Vec<TextInstance> {
+        let Some(frame) = self.selected_transform_frame() else {
+            return Vec::new();
+        };
+        let uv = self.text.white_uv();
+        let (min, max) = (frame.min, frame.max);
+        let width = (max[0] - min[0]).max(1.0);
+        let height = (max[1] - min[1]).max(1.0);
+        let mut instances = Vec::with_capacity(12);
+        let border = [0.35, 0.95, 1.0, 0.75];
+        for (cx, cy, w, h) in [
+            ((min[0] + max[0]) * 0.5, min[1], width, 1.0),
+            ((min[0] + max[0]) * 0.5, max[1], width, 1.0),
+            (min[0], (min[1] + max[1]) * 0.5, 1.0, height),
+            (max[0], (min[1] + max[1]) * 0.5, 1.0, height),
+        ] {
+            instances.push(TextInstance {
+                center_size: [cx, cy, w, h],
+                rot_pad: [0.0; 4],
+                uv_rect: uv,
+                color: border,
+            });
+        }
+        let rotation = [frame.center[0], min[1] - 24.0];
+        instances.push(TextInstance {
+            center_size: [frame.center[0], (min[1] + rotation[1]) * 0.5, 1.0, 24.0],
+            rot_pad: [0.0; 4],
+            uv_rect: uv,
+            color: border,
+        });
+        for (x, y) in [
+            (min[0], min[1]),
+            (max[0], min[1]),
+            (min[0], max[1]),
+            (max[0], max[1]),
+        ] {
+            instances.push(TextInstance {
+                center_size: [x, y, 9.0, 9.0],
+                rot_pad: [0.0; 4],
+                uv_rect: uv,
+                color: [0.05, 0.15, 0.22, 0.95],
+            });
+            instances.push(TextInstance {
+                center_size: [x, y, 5.0, 5.0],
+                rot_pad: [0.0; 4],
+                uv_rect: uv,
+                color: [0.9, 1.0, 1.0, 1.0],
+            });
+        }
+        instances.push(TextInstance {
+            center_size: [rotation[0], rotation[1], 9.0, 9.0],
+            rot_pad: [0.0; 4],
+            uv_rect: uv,
+            color: [0.05, 0.15, 0.22, 0.95],
+        });
+        instances.push(TextInstance {
+            center_size: [rotation[0], rotation[1], 5.0, 5.0],
+            rot_pad: [0.0; 4],
+            uv_rect: uv,
+            color: [1.0, 0.85, 0.35, 1.0],
+        });
+        instances
+    }
+
+    fn transform_handle_at(&self, point: [f32; 2]) -> Option<TransformKind> {
+        let frame = self.selected_transform_frame()?;
+        let rotation = [frame.center[0], frame.min[1] - 24.0];
+        let close = |a: [f32; 2]| {
+            ((a[0] - point[0]).powi(2) + (a[1] - point[1]).powi(2)).sqrt() <= 10.0
+        };
+        if close(rotation) {
+            return Some(TransformKind::Rotate);
+        }
+        if [(frame.min[0], frame.min[1]), (frame.max[0], frame.min[1]), (frame.min[0], frame.max[1]), (frame.max[0], frame.max[1])]
+            .into_iter()
+            .any(|(x, y)| close([x, y]))
+        {
+            return Some(TransformKind::Scale);
+        }
+        None
+    }
+
+    fn begin_transform_drag(&mut self, point: [f32; 2], kind: TransformKind) -> bool {
+        let Some(frame) = self.selected_transform_frame() else {
+            return false;
+        };
+        let ids: Vec<ElementId> = self.selected_ids.iter().copied().collect();
+        let mut originals = Vec::new();
+        let mut lon_sum = 0.0;
+        let mut lat_sum = 0.0;
+        let mut count = 0usize;
+        for id in &ids {
+            let Some(vertices) = self.plot.document().element_vertices(*id) else {
+                continue;
+            };
+            for vertex in &vertices {
+                lon_sum += vertex[0];
+                lat_sum += vertex[1];
+                count += 1;
+            }
+            if !vertices.is_empty() {
+                originals.push((*id, vertices));
+            }
+        }
+        if originals.is_empty() || count == 0 {
+            return false;
+        }
+        let center_lonlat = [lon_sum / count as f64, lat_sum / count as f64];
+        let transaction = self.plot.document_mut().begin_element_edit(ids.clone()) > 0;
+        self.transform_drag = Some(TransformDrag {
+            kind,
+            originals,
+            center_lonlat,
+            center_px: frame.center,
+            start_px: point,
+            transaction,
+            moved: false,
+        });
+        true
+    }
+
+    fn apply_transform_drag(&mut self, point: [f32; 2]) {
+        let Some(mut drag) = self.transform_drag.take() else {
+            return;
+        };
+        let start_dx = drag.start_px[0] - drag.center_px[0];
+        let start_dy = drag.start_px[1] - drag.center_px[1];
+        let dx = point[0] - drag.center_px[0];
+        let dy = point[1] - drag.center_px[1];
+        let start_distance = start_dx.hypot(start_dy).max(1.0);
+        let distance = dx.hypot(dy);
+        let scale = (distance / start_distance).clamp(0.05, 50.0) as f64;
+        let rotation = dy.atan2(dx) - start_dy.atan2(start_dx);
+        let (sin, cos) = rotation.sin_cos();
+        let (sin, cos) = (sin as f64, cos as f64);
+        for (id, vertices) in &drag.originals {
+            let transformed: Vec<[f64; 2]> = vertices
+                .iter()
+                .map(|[lon, lat]| {
+                    let mut x = lon - drag.center_lonlat[0];
+                    x -= 360.0 * (x / 360.0).round();
+                    let mut y = lat - drag.center_lonlat[1];
+                    match drag.kind {
+                        TransformKind::Scale => {
+                            x *= scale;
+                            y *= scale;
+                        }
+                        TransformKind::Rotate => {
+                            let nx = x * cos - y * sin;
+                            let ny = x * sin + y * cos;
+                            x = nx;
+                            y = ny;
+                        }
+                    }
+                    let lon = ((drag.center_lonlat[0] + x + 180.0).rem_euclid(360.0)) - 180.0;
+                    [lon, (drag.center_lonlat[1] + y).clamp(-90.0, 90.0)]
+                })
+                .collect();
+            let _ = self
+                .plot
+                .document_mut()
+                .replace_element_vertices(*id, transformed);
+        }
+        drag.moved = true;
+        self.transform_drag = Some(drag);
+    }
+
+    /// One square per visible vertex of every selected line/area.
+    fn vertex_control_instances(&self) -> Vec<TextInstance> {
+        let Some(projection) = self.projection() else {
+            return Vec::new();
+        };
+        let uv = self.text.white_uv();
+        let mut instances = Vec::new();
+        for id in &self.selected_ids {
+            let Some(vertices) = self.plot.document().element_vertices(*id) else {
+                continue;
+            };
+            for vertex in vertices {
+                let Some(pixel) = projection.project_lonlat(vertex[0], vertex[1]) else {
+                    continue;
+                };
+                instances.push(TextInstance {
+                    center_size: [pixel[0], pixel[1], 10.0, 10.0],
+                    rot_pad: [0.0; 4],
+                    uv_rect: uv,
+                    color: [0.05, 0.15, 0.22, 0.95],
+                });
+                instances.push(TextInstance {
+                    center_size: [pixel[0], pixel[1], 6.0, 6.0],
+                    rot_pad: [0.0; 4],
+                    uv_rect: uv,
+                    color: [0.55, 0.95, 1.0, 1.0],
+                });
+            }
+        }
+        instances
+    }
+
+    fn vertex_at(&self, point: [f32; 2]) -> Option<(ElementId, usize)> {
+        let projection = self.projection()?;
+        let mut best: Option<(f32, ElementId, usize)> = None;
+        for id in &self.selected_ids {
+            let Some(vertices) = self.plot.document().element_vertices(*id) else {
+                continue;
+            };
+            for (index, vertex) in vertices.into_iter().enumerate() {
+                let Some(pixel) = projection.project_lonlat(vertex[0], vertex[1]) else {
+                    continue;
+                };
+                let distance = ((pixel[0] - point[0]).powi(2) + (pixel[1] - point[1]).powi(2)).sqrt();
+                if distance <= 9.0 && best.is_none_or(|(best, _, _)| distance < best) {
+                    best = Some((distance, *id, index));
+                }
+            }
+        }
+        best.map(|(_, id, index)| (id, index))
+    }
+
     /// Lay out this frame's labels, upload the atlas when it changed, and keep
     /// the label rectangles for hit-testing.
     fn refresh_labels(&mut self, camera: &PlotCamera, copies: &[f64], screen: [f32; 2]) {
@@ -1216,6 +1507,8 @@ impl Viewer {
             .text
             .set_screen(&self.gpu, screen[0], screen[1]);
         frame.instances.extend(self.selection_box_instances());
+        frame.instances.extend(self.vertex_control_instances());
+        frame.instances.extend(self.transform_handle_instances());
         self.renderer.text.upload(&self.gpu, &frame.instances);
     }
 
@@ -1360,7 +1653,7 @@ impl Viewer {
             .map(|element| element.id())
             .collect();
         for id in ids {
-            let emphasis = if Some(id) == self.selected {
+            let emphasis = if self.selected_ids.contains(&id) {
                 Emphasis::Selected
             } else if Some(id) == self.hovered {
                 Emphasis::Hover
@@ -1375,21 +1668,68 @@ impl Viewer {
     /// selection. Returns the picked id.
     pub fn select_at(&mut self, point: [f32; 2]) -> Option<ElementId> {
         let camera = self.current_plot_camera();
-        let previous = self.selected;
+        let previous: Vec<ElementId> = self.selected_ids.iter().copied().collect();
         let id = self.element_at(point, &camera);
-        self.selected = id;
+        match id {
+            Some(id) if self.shift => {
+                if !self.selected_ids.remove(&id) {
+                    self.selected_ids.insert(id);
+                }
+            }
+            Some(id) => {
+                self.selected_ids.clear();
+                self.selected_ids.insert(id);
+            }
+            None if !self.shift => self.selected_ids.clear(),
+            None => {}
+        }
+        self.selected = id.filter(|id| self.selected_ids.contains(id))
+            .or_else(|| self.selected_ids.iter().next().copied());
         self.hovered = None;
         self.apply_emphasis();
-        if previous != id {
-            self.push_event(ViewerEvent::SelectionChanged(id.into_iter().collect()));
+        if previous != self.selected_ids.iter().copied().collect::<Vec<_>>() {
+            self.push_event(ViewerEvent::SelectionChanged(
+                self.selected_ids.iter().copied().collect(),
+            ));
         }
         log::info!("select at ({:.0},{:.0}) -> {id:?}", point[0], point[1]);
         id
     }
 
+    pub fn selected_elements(&self) -> Vec<ElementId> {
+        self.selected_ids.iter().copied().collect()
+    }
+
+    /// Replace the multi-selection with `ids` and refresh emphasis.
+    pub fn select_elements(&mut self, ids: impl IntoIterator<Item = ElementId>) {
+        self.selected_ids.clear();
+        self.selected_ids.extend(ids);
+        self.selected = self.selected_ids.iter().next().copied();
+        self.hovered = None;
+        self.apply_emphasis();
+        self.push_event(ViewerEvent::SelectionChanged(
+            self.selected_ids.iter().copied().collect(),
+        ));
+    }
+
+    /// Delete every selected element (cascading through the document's
+    /// parent/child rule) and clear the selection.
+    pub fn delete_selected_elements(&mut self) -> usize {
+        if self.selected_ids.is_empty() {
+            return 0;
+        }
+        let removed = self.plot.document_mut().delete_selected_elements();
+        self.selected_ids.clear();
+        self.selected = None;
+        self.apply_emphasis();
+        self.push_event(ViewerEvent::SelectionChanged(Vec::new()));
+        removed
+    }
+
     /// Clear the selection (all elements drop to `Emphasis::None`).
     pub fn clear_selection(&mut self) {
-        let had = self.selected.is_some();
+        let had = !self.selected_ids.is_empty();
+        self.selected_ids.clear();
         self.selected = None;
         self.hovered = None;
         self.apply_emphasis();
@@ -1441,8 +1781,10 @@ impl Viewer {
             };
             self.plot.document_mut().set_element_emphasis(id, emphasis);
         }
+        self.selected_ids = selected.iter().copied().collect();
         self.selected = selected.first().copied();
         self.hovered = None;
+        self.apply_emphasis();
         self.push_event(ViewerEvent::SelectionChanged(selected.clone()));
         log::info!(
             "box select {}x{} px: {} element(s) {:?}",
@@ -1464,6 +1806,29 @@ impl Viewer {
             if dx != 0.0 || dy != 0.0 {
                 self.plot.document_mut().drag_label(id, dx, dy);
                 self.label_drag = Some((id, [x, y]));
+            }
+            self.cursor = Some([x, y]);
+            return;
+        }
+        if self.transform_drag.is_some() {
+            self.apply_transform_drag([x, y]);
+            self.cursor = Some([x, y]);
+            return;
+        }
+        if let Some(mut drag) = self.vertex_drag {
+            let Some(projection) = self.projection() else {
+                return;
+            };
+            if let Some(lonlat) = projection.pixel_to_lonlat([x, y]) {
+                if self
+                    .plot
+                    .document_mut()
+                    .move_element_vertex(drag.id, drag.index, lonlat)
+                    .is_ok()
+                {
+                    drag.moved = true;
+                    self.vertex_drag = Some(drag);
+                }
             }
             self.cursor = Some([x, y]);
             return;
@@ -1597,6 +1962,24 @@ impl Viewer {
                 log::debug!("label {id:?} grabbed at ({x:.0},{y:.0})");
                 return;
             }
+            if let Some(kind) = self.transform_handle_at([x, y]) {
+                if self.begin_transform_drag([x, y], kind) {
+                    self.drag_button = Some(button);
+                    return;
+                }
+            }
+            if let Some((id, index)) = self.vertex_at([x, y]) {
+                let transaction = self.plot.document_mut().begin_element_edit([id]) > 0;
+                self.vertex_drag = Some(VertexDrag {
+                    id,
+                    index,
+                    moved: false,
+                    transaction,
+                });
+                self.drag_button = Some(button);
+                log::debug!("vertex {index} of {id:?} grabbed at ({x:.0},{y:.0})");
+                return;
+            }
             if self.shift {
                 // Shift drag rubber-bands a selection instead of panning.
                 self.box_anchor = Some([x, y]);
@@ -1643,6 +2026,28 @@ impl Viewer {
     /// so releasing a stray right click cannot cancel a middle-button drag.
     pub fn mouse_up_button(&mut self, button: PointerButton) {
         if self.drag_button != Some(button) {
+            return;
+        }
+        if let Some(drag) = self.transform_drag.take() {
+            if drag.transaction {
+                if drag.moved {
+                    self.plot.document_mut().commit_element_edit();
+                } else {
+                    self.plot.document_mut().cancel_element_edit();
+                }
+            }
+            self.drag_button = None;
+            return;
+        }
+        if let Some(drag) = self.vertex_drag.take() {
+            if drag.transaction {
+                if drag.moved {
+                    self.plot.document_mut().commit_element_edit();
+                } else {
+                    self.plot.document_mut().cancel_element_edit();
+                }
+            }
+            self.drag_button = None;
             return;
         }
         if button == PointerButton::Left {
@@ -1992,6 +2397,14 @@ impl Viewer {
                 // plot uniform is rewritten per frame.
                 self.plot
                     .update(gpu, SceneMode::Plane, self.globe.ellipsoid());
+                if let Some((id, image)) = self
+                    .plot
+                    .document()
+                    .first_image_pattern()
+                    .map(|(id, image)| (id, image.clone()))
+                {
+                    self.renderer.set_plot_image(gpu, id, &image);
+                }
                 let offsets = self
                     .plot
                     .plane_copy_offsets(&self.plane_camera, gpu.aspect());
@@ -2123,6 +2536,14 @@ impl Viewer {
     pub fn render_rgba(&mut self) -> Result<FrameRgba, String> {
         let time = self.started.elapsed().as_secs_f32();
         self.update(time);
+        if let Some((id, image)) = self
+            .plot
+            .document()
+            .first_image_pattern()
+            .map(|(id, image)| (id, image.clone()))
+        {
+            self.renderer.set_plot_image(&self.gpu, id, &image);
+        }
         screenshot::render_rgba_into(
             &self.gpu,
             &self.target,
@@ -2337,6 +2758,11 @@ impl Viewer {
     }
 
     fn delete_selected_plot(&mut self) {
+        if !self.selected_ids.is_empty() {
+            let removed = self.delete_selected_elements();
+            log::info!("plot: deleted {removed} selected element(s)");
+            return;
+        }
         let before = self.plot.document().len();
         match self.plot.delete_selected() {
             Some(id) => log::info!(
@@ -2350,12 +2776,28 @@ impl Viewer {
         }
     }
 
+    /// Undo the newest element transaction, otherwise the legacy shape undo.
+    pub fn undo(&mut self) -> bool {
+        if self.plot.document().element_undo_depth() > 0 {
+            return self.plot.document_mut().undo_element_edit();
+        }
+        self.plot.undo()
+    }
+
+    /// Redo the newest element transaction.
+    pub fn redo(&mut self) -> bool {
+        if self.plot.document().element_redo_depth() == 0 {
+            return false;
+        }
+        self.plot.document_mut().redo_element_edit()
+    }
+
     fn undo_plot(&mut self) {
-        if self.plot.undo() {
+        if self.undo() {
             log::info!(
-                "plot: undo -> {} shapes, {} undo steps left",
+                "plot: undo -> {} shapes, {} element undo steps left",
                 self.plot.document().len(),
-                self.plot.document().undo_depth()
+                self.plot.document().element_undo_depth()
             );
         } else {
             log::info!("plot: Ctrl+Z ignored, nothing to undo");
@@ -2673,6 +3115,186 @@ mod tests {
         viewer.mouse_up();
         viewer.update(0.016);
         let _ = viewer.drain_events();
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
+    fn headless_viewer_renders_one_hundred_thousand_lines() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 800,
+            height: 600,
+            mode: SceneMode::Plane,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let layer = viewer.document().layers().default_layer();
+        let elements = (0..100_000).map(|index| {
+            let lon = (index % 360) as f64 - 180.0;
+            let lat = (index / 360) as f64 * 0.1 - 80.0;
+            crate::scene::plot::PlotElement::Line(crate::scene::plot::LineElement::new(
+                crate::scene::plot::ElementId(0),
+                layer,
+                vec![[lon, lat], [lon + 0.05, lat + 0.05]],
+            ))
+        });
+        let started = std::time::Instant::now();
+        viewer.document_mut().add_elements(elements);
+        viewer.update(0.0);
+        let frame = viewer.render_rgba().expect("100k lines frame");
+        let elapsed = started.elapsed().as_secs_f64();
+        assert!(frame.bytes.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        assert!(elapsed < 15.0, "100k lines frame took {elapsed:.2} s");
+        eprintln!("100k lines frame: {elapsed:.2} s");
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
+    fn headless_viewer_samples_an_image_fill_texture() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 400,
+            height: 300,
+            mode: SceneMode::Plane,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let pattern = viewer
+            .document_mut()
+            .add_image_pattern_rgba(
+                2,
+                2,
+                vec![
+                    255, 0, 0, 255, 0, 0, 255, 255,
+                    0, 255, 0, 255, 255, 255, 255, 255,
+                ],
+            )
+            .unwrap();
+        let layer = viewer.document().layers().default_layer();
+        let center = viewer.view_state().center;
+        let id = viewer
+            .document_mut()
+            .add_rectangle(layer, center[0], center[1], 200_000.0, 120_000.0);
+        if let Some(crate::scene::plot::PlotElement::Rectangle(rect)) =
+            viewer.document_mut().element_mut(id)
+        {
+            rect.set_fill_style(crate::scene::plot::FillStyle::Image {
+                pattern,
+                tile: 1.0,
+                offset: [0.0, 0.0],
+                rotation_deg: 0.0,
+            });
+        }
+        let frame = viewer.render_rgba().expect("image frame");
+        assert!(frame.bytes.chunks_exact(4).any(|pixel| pixel[0] > 0 && pixel[1] > 0));
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
+    fn headless_viewer_renders_one_hundred_thousand_points() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 800,
+            height: 600,
+            mode: SceneMode::Plane,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let layer = viewer.document().layers().default_layer();
+        let elements = (0..100_000).map(|index| {
+            crate::scene::plot::PlotElement::Point(crate::scene::plot::PointElement::new(
+                crate::scene::plot::ElementId(0),
+                layer,
+                (index % 360) as f64 - 180.0,
+                (index / 360) as f64 * 0.1 - 80.0,
+                4.0,
+            ))
+        });
+        let started = std::time::Instant::now();
+        viewer.document_mut().add_elements(elements);
+        viewer.update(0.0);
+        let frame = viewer.render_rgba().expect("100k frame");
+        let elapsed = started.elapsed().as_secs_f64();
+        assert!(frame.bytes.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        assert!(elapsed < 10.0, "100k frame took {elapsed:.2} s");
+        eprintln!("100k points frame: {elapsed:.2} s");
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
+    fn headless_viewer_scales_a_selected_area() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 640,
+            height: 480,
+            mode: SceneMode::Plane,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let center = viewer.view_state().center;
+        let layer = viewer.document().layers().default_layer();
+        let area = viewer.document_mut().add_area(
+            layer,
+            vec![
+                [center[0] - 1.0, center[1] - 1.0],
+                [center[0] + 1.0, center[1] - 1.0],
+                [center[0] + 1.0, center[1] + 1.0],
+                [center[0] - 1.0, center[1] + 1.0],
+            ],
+        );
+        viewer.select_elements([area]);
+        viewer.update(0.0);
+        let frame = viewer.selected_transform_frame().expect("frame");
+        let before = viewer.document().element_vertices(area).unwrap();
+        let corner = [frame.max[0], frame.max[1]];
+        viewer.mouse_down_button(corner[0], corner[1], PointerButton::Left);
+        viewer.mouse_move(corner[0] + 30.0, corner[1] + 20.0);
+        viewer.mouse_up_button(PointerButton::Left);
+        let after = viewer.document().element_vertices(area).unwrap();
+        assert_ne!(before, after);
+        assert!(viewer.undo());
+        assert_eq!(viewer.document().element_vertices(area).unwrap(), before);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
+    fn headless_viewer_drags_a_vertex_handle() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 640,
+            height: 480,
+            mode: SceneMode::Plane,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let center = viewer.view_state().center;
+        let layer = viewer.document().layers().default_layer();
+        let line = viewer.document_mut().add_line(
+            layer,
+            vec![center, [center[0] + 0.2, center[1] + 0.1]],
+        );
+        viewer.select_elements([line]);
+        viewer.update(0.0);
+        let projection = viewer.projection().expect("projection");
+        let vertex = viewer
+            .document()
+            .element_vertices(line)
+            .unwrap()[0];
+        let pixel = projection.project_lonlat(vertex[0], vertex[1]).expect("vertex pixel");
+        assert_eq!(viewer.vertex_at(pixel), Some((line, 0)));
+        viewer.mouse_down_button(pixel[0], pixel[1], PointerButton::Left);
+        viewer.mouse_move(pixel[0] + 12.0, pixel[1] + 8.0);
+        viewer.mouse_up_button(PointerButton::Left);
+        let moved = viewer.document().element_vertices(line).unwrap()[0];
+        assert_ne!(moved, vertex);
+        assert!(viewer.undo());
+        let restored = viewer.document().element_vertices(line).unwrap()[0];
+        assert_eq!(restored, vertex);
     }
 
     #[test]

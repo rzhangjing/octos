@@ -154,6 +154,21 @@ impl Layers {
         self.groups.iter().find(|group| group.id == id)
     }
 
+    pub fn insert_group(&mut self, group: Group) -> bool {
+        if self.groups.iter().any(|existing| existing.id == group.id) {
+            return false;
+        }
+        self.next_group = self.next_group.max(group.id.0 + 1);
+        self.groups.push(group);
+        true
+    }
+
+    pub fn remove_group(&mut self, id: GroupId) -> bool {
+        let before = self.groups.len();
+        self.groups.retain(|group| group.id != id);
+        self.groups.len() != before
+    }
+
     pub fn group_mut(&mut self, id: GroupId) -> Option<&mut Group> {
         self.groups.iter_mut().find(|group| group.id == id)
     }

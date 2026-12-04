@@ -51,6 +51,34 @@ pub fn document_geojson(document: &PlotDocument) -> Result<String, String> {
                     area.ring.clone(),
                 )])))
             }
+            PlotElement::Arrow(arrow) => Some(Geometry::new(Value::Polygon(vec![
+                close_ring(arrow.ring()),
+            ]))),
+            PlotElement::Rectangle(rectangle) => Some(Geometry::new(Value::Polygon(vec![
+                close_ring(rectangle.ring()),
+            ]))),
+            PlotElement::Ellipse(ellipse) => Some(Geometry::new(Value::Polygon(vec![
+                close_ring(ellipse.ring()),
+            ]))),
+            PlotElement::Arc(arc) => Some(Geometry::new(Value::LineString(
+                arc.path().into_iter().map(|[lon, lat]| vec![lon, lat]).collect(),
+            ))),
+            PlotElement::SearchArea(area) => Some(Geometry::new(Value::Polygon(vec![
+                close_ring(area.ring()),
+            ]))),
+            PlotElement::Curve(curve) => {
+                if curve.is_closed() {
+                    Some(Geometry::new(Value::Polygon(vec![close_ring(curve.ring())])))
+                } else {
+                    Some(Geometry::new(Value::LineString(
+                        curve
+                            .path()
+                            .into_iter()
+                            .map(|[lon, lat]| vec![lon, lat])
+                            .collect(),
+                    )))
+                }
+            }
             PlotElement::Sector(sector) => Some(Geometry::new(Value::Polygon(vec![
                 close_ring(sector.ring()),
             ]))),

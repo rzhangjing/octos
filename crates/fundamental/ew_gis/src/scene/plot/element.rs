@@ -67,6 +67,12 @@ pub struct ElementId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ElementKind {
     Area,
+    Arrow,
+    Rectangle,
+    Ellipse,
+    Arc,
+    Curve,
+    SearchArea,
     Sector,
     Line,
     Point,
@@ -75,13 +81,32 @@ pub enum ElementKind {
 }
 
 impl ElementKind {
-    pub const ALL: [Self; 6] =
-        [Self::Area, Self::Sector, Self::Line, Self::Point, Self::Icon, Self::Label];
+    pub const ALL: [Self; 12] = [
+        Self::Area,
+        Self::Arrow,
+        Self::Rectangle,
+        Self::Ellipse,
+        Self::Arc,
+        Self::Curve,
+        Self::SearchArea,
+        Self::Sector,
+        Self::Line,
+        Self::Point,
+        Self::Icon,
+        Self::Label,
+    ];
 
     /// Draw phase inside a layer: lower values are drawn first.
     pub fn phase(self) -> u8 {
         match self {
-            Self::Area | Self::Sector => 0,
+            Self::Area
+            | Self::Arrow
+            | Self::Rectangle
+            | Self::Ellipse
+            | Self::Curve
+            | Self::SearchArea
+            | Self::Sector => 0,
+            Self::Arc => 1,
             Self::Line => 1,
             Self::Point => 2,
             Self::Icon => 3,
@@ -92,6 +117,12 @@ impl ElementKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Area => "area",
+            Self::Arrow => "arrow",
+            Self::Rectangle => "rectangle",
+            Self::Ellipse => "ellipse",
+            Self::Arc => "arc",
+            Self::Curve => "curve",
+            Self::SearchArea => "search_area",
             Self::Sector => "sector",
             Self::Line => "line",
             Self::Point => "point",
@@ -199,6 +230,27 @@ pub enum FillStyle {
         spacing_px: f32,
         radius_px: f32,
     },
+    /// Two-color linear gradient. Interpolated per vertex, so it works on any
+    /// fill geometry without a second colour attribute.
+    LinearGradient {
+        start: [f32; 4],
+        end: [f32; 4],
+        angle_deg: f32,
+    },
+    /// Screen-space checkerboard texture; `cell_px` is one square.
+    Checker {
+        cell_px: f32,
+    },
+    /// Bitmap pattern, authored through `PlotDocument::add_image_pattern_*`.
+    Image {
+        pattern: u16,
+        /// Number of texture repeats along each axis; `1.0` is one image.
+        tile: f32,
+        /// UV offset, in texture units.
+        offset: [f32; 2],
+        /// UV rotation around the image centre, degrees.
+        rotation_deg: f32,
+    },
 }
 
 impl Default for FillStyle {
@@ -215,6 +267,9 @@ impl FillStyle {
             Self::Hatch { .. } => 1.0,
             Self::CrossHatch { .. } => 2.0,
             Self::Dots { .. } => 3.0,
+            Self::LinearGradient { .. } => 0.0,
+            Self::Checker { .. } => 4.0,
+            Self::Image { .. } => 0.0,
         }
     }
 
@@ -247,6 +302,9 @@ impl FillStyle {
                 spacing_px,
                 radius_px,
             } => [3.0, spacing_px.max(3.0), radius_px.clamp(0.5, 8.0), 0.0],
+            Self::LinearGradient { .. } => [0.0, 0.0, 0.0, 0.0],
+            Self::Checker { cell_px } => [4.0, cell_px.max(2.0), 0.0, 0.0],
+            Self::Image { .. } => [0.0, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -326,14 +384,34 @@ pub struct LabelSpec {
     pub offset_px: [f32; 2],
     /// Higher values win the label declutter pass before lower ones.
     pub priority: i32,
+    /// Whole-label rotation in degrees around its centre.
+    pub rotation_deg: f32,
+    /// Orient the label along the attached line/curve direction.
+    pub follow_path: bool,
+    /// Keep only glyphs whose centre is inside the attached filled shape.
+    pub clip_to_shape: bool,
+    /// Lay each character along the attached line/curve path.
+    pub path_text: bool,
+    /// Perpendicular offset from the path for path text.
+    pub path_offset_px: f32,
+    /// Extra spacing between path-text characters.
+    pub path_letter_spacing_px: f32,
+    /// Trim each body line with an ellipsis when it exceeds this width.
+    pub max_width_px: Option<f32>,
+    /// Maximum number of rendered lines; later lines are dropped.
+    pub max_lines: Option<usize>,
     pub mode: LabelMode,
     pub visible: bool,
     /// Draw the leader line from the label box to `anchor`.
     pub leader: bool,
+    /// Inline mode: no plate/border, text is drawn directly at the anchor.
+    pub inline: bool,
     /// Element-local style override; `None` inherits the element style.
     pub style: Option<CommonStyle>,
     /// Text size in pixels; `None` uses the pass default (13 px).
     pub font_px: Option<f32>,
+    /// Font family name; `None` uses the viewer's loaded family.
+    pub font_family: Option<String>,
     /// Detail-table title size in pixels; `None` uses `font_px + 1`.
     pub title_px: Option<f32>,
     /// Plate fill; `None` uses the default glass colour.
@@ -342,6 +420,10 @@ pub struct LabelSpec {
     pub border: Option<[f32; 4]>,
     /// Body text colour; `None` uses near-white.
     pub text_color: Option<[f32; 4]>,
+    /// Optional glyph outline colour; drawn under the body text.
+    pub text_outline: Option<[f32; 4]>,
+    /// Glyph outline thickness in pixels; `None` uses 1.5.
+    pub outline_px: Option<f32>,
     /// Title colour; `None` uses the body text colour.
     pub title_color: Option<[f32; 4]>,
     /// Inner padding in pixels; `None` uses 6 x 4.
@@ -361,15 +443,27 @@ impl Default for LabelSpec {
             columns: 1,
             offset_px: [0.0, 0.0],
             priority: 0,
+            rotation_deg: 0.0,
+            follow_path: false,
+            clip_to_shape: false,
+            path_text: false,
+            path_offset_px: 0.0,
+            path_letter_spacing_px: 0.0,
+            max_width_px: None,
+            max_lines: None,
             mode: LabelMode::Simple,
             visible: true,
             leader: true,
+            inline: false,
             style: None,
             font_px: None,
+            font_family: None,
             title_px: None,
             plate: None,
             border: None,
             text_color: None,
+            text_outline: None,
+            outline_px: None,
             title_color: None,
             padding: None,
             leader_color: None,
@@ -429,6 +523,8 @@ pub struct ElementCommon {
     /// Host-owned upsert key, when the element was created through an upsert.
     pub business: Option<BusinessId>,
     pub layer: LayerId,
+    /// Draw order inside the layer; lower values are drawn first.
+    pub order: i32,
     pub groups: Vec<GroupId>,
     /// Turned on by the caller; a disabled element never draws or picks.
     pub enabled: bool,
@@ -445,6 +541,7 @@ impl ElementCommon {
             id,
             business: None,
             layer,
+            order: 0,
             groups: Vec::new(),
             enabled: true,
             visible: true,
@@ -474,6 +571,14 @@ pub trait Element {
 
     fn set_layer(&mut self, layer: LayerId) {
         self.common_mut().layer = layer;
+    }
+
+    fn order(&self) -> i32 {
+        self.common().order
+    }
+
+    fn set_order(&mut self, order: i32) {
+        self.common_mut().order = order;
     }
 
     fn groups(&self) -> &[GroupId] {
@@ -589,6 +694,14 @@ pub trait Element {
 #[cfg(test)]
 mod priority_tests {
     use super::*;
+
+    #[test]
+    fn labels_can_select_a_font_family() {
+        let mut label = LabelSpec::simple("target");
+        assert_eq!(label.font_family, None);
+        label.font_family = Some("Microsoft YaHei".to_owned());
+        assert_eq!(label.font_family.as_deref(), Some("Microsoft YaHei"));
+    }
 
     #[test]
     fn labels_default_to_zero_priority_and_can_be_ranked() {

@@ -77,6 +77,15 @@ impl Renderer {
             .upload(gpu, plane.instance_bytes(), plane.instances.len());
     }
 
+    pub fn set_plot_image(
+        &mut self,
+        gpu: &GpuContext,
+        id: u16,
+        image: &crate::scene::plot::ImagePattern,
+    ) {
+        self.plot.set_image(gpu, id, image);
+    }
+
     pub fn set_icon_count(&mut self, count: usize) {
         self.icon.set_count(count);
     }

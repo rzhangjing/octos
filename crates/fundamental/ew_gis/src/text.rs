@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache};
+use std::collections::HashMap;
 
 /// Atlas edge in texels. 1024² at ~16 px covers a few thousand glyphs.
 pub const ATLAS_SIZE: u32 = 1024;
@@ -158,6 +159,7 @@ pub struct TextEngine {
     swash_cache: SwashCache,
     atlas: Atlas,
     family: Family<'static>,
+    families: HashMap<String, Family<'static>>,
     font_label: String,
     font_px: f32,
     line_px: f32,
@@ -204,6 +206,7 @@ impl TextEngine {
             swash_cache: SwashCache::new(),
             atlas: Atlas::new(),
             family,
+            families: HashMap::new(),
             font_label,
             font_px,
             line_px,
@@ -246,6 +249,18 @@ impl TextEngine {
         self.atlas.pack_rgba(width, height, rgba)
     }
 
+    pub fn family_for(&mut self, name: Option<&str>) -> Family<'static> {
+        let Some(name) = name.filter(|name| !name.is_empty()) else {
+            return self.family.clone();
+        };
+        if let Some(family) = self.families.get(name) {
+            return family.clone();
+        }
+        let family = Family::Name(Box::leak(name.to_owned().into_boxed_str()));
+        self.families.insert(name.to_owned(), family.clone());
+        family
+    }
+
     /// Lay out one line at the given pixel size, returning quads relative to
     /// `origin` plus the advance width and line height.
     pub fn layout_line(
@@ -254,6 +269,17 @@ impl TextEngine {
         px: f32,
         color: [f32; 4],
         origin: [f32; 2],
+    ) -> TextLineLayout {
+        self.layout_line_with_family(text, px, color, origin, None)
+    }
+
+    pub fn layout_line_with_family(
+        &mut self,
+        text: &str,
+        px: f32,
+        color: [f32; 4],
+        origin: [f32; 2],
+        family: Option<&str>,
     ) -> TextLineLayout {
         let mut layout = TextLineLayout {
             quads: Vec::new(),
@@ -264,13 +290,14 @@ impl TextEngine {
             return layout;
         }
 
+        let family = self.family_for(family);
         let metrics = Metrics::new(px, layout.height);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         buffer.set_size(&mut self.font_system, None, None);
         buffer.set_text(
             &mut self.font_system,
             text,
-            Attrs::new().family(self.family.clone()),
+            Attrs::new().family(family),
             Shaping::Advanced,
         );
         buffer.shape_until_scroll(&mut self.font_system, false);
@@ -345,6 +372,20 @@ impl ClearQuads for Vec<GlyphQuad> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_can_select_a_named_family() {
+        let mut engine = TextEngine::new(None, 14.0);
+        let layout = engine.layout_line_with_family(
+            "Unit A",
+            14.0,
+            [1.0; 4],
+            [0.0, 0.0],
+            Some("Microsoft YaHei"),
+        );
+        assert!(layout.width > 0.0);
+        assert!(!layout.quads.is_empty());
+    }
 
     #[test]
     fn line_layout_reports_width_and_quads() {

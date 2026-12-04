@@ -34,6 +34,71 @@ impl LabelElement {
             .text = text.into();
     }
 
+    pub fn set_max_lines(&mut self, max_lines: usize) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.max_lines = Some(max_lines.max(1));
+        }
+    }
+
+    pub fn set_max_width(&mut self, max_width_px: f32) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.max_width_px = Some(max_width_px.max(1.0));
+        }
+    }
+
+    pub fn set_path_layout(&mut self, offset_px: f32, letter_spacing_px: f32) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.path_offset_px = offset_px;
+            label.path_letter_spacing_px = letter_spacing_px;
+        }
+    }
+
+    pub fn set_path_text(&mut self, path_text: bool) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.path_text = path_text;
+        }
+    }
+
+    pub fn set_clip_to_shape(&mut self, clip_to_shape: bool) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.clip_to_shape = clip_to_shape;
+        }
+    }
+
+    pub fn set_follow_path(&mut self, follow_path: bool) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.follow_path = follow_path;
+        }
+    }
+
+    pub fn set_rotation(&mut self, rotation_deg: f32) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.rotation_deg = rotation_deg;
+        }
+    }
+
+    pub fn set_inline(&mut self, inline: bool) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.inline = inline;
+            if inline {
+                label.leader = false;
+            }
+        }
+    }
+
+    pub fn set_text_outline(&mut self, color: [f32; 4], px: f32) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.text_outline = Some(color);
+            label.outline_px = Some(px.max(0.5));
+        }
+    }
+
+    pub fn set_font_family(&mut self, family: impl Into<String>) {
+        if let Some(label) = self.common.label.as_mut() {
+            label.font_family = Some(family.into());
+        }
+    }
+
     pub fn set_priority(&mut self, priority: i32) {
         if let Some(label) = self.common.label.as_mut() {
             label.priority = priority;
@@ -87,5 +152,134 @@ impl Element for LabelElement {
 
     fn kind(&self) -> ElementKind {
         ElementKind::Label
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_max_lines_can_be_set() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_max_lines(2);
+        assert_eq!(label.label().unwrap().max_lines, Some(2));
+    }
+
+    #[test]
+    fn label_max_width_can_be_set() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_max_width(80.0);
+        assert_eq!(label.label().unwrap().max_width_px, Some(80.0));
+    }
+
+    #[test]
+    fn path_text_layout_has_offset_and_spacing() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_path_layout(3.0, 2.0);
+        let spec = label.label().unwrap();
+        assert_eq!(spec.path_offset_px, 3.0);
+        assert_eq!(spec.path_letter_spacing_px, 2.0);
+    }
+
+    #[test]
+    fn label_can_layout_text_along_a_path() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_path_text(true);
+        assert!(label.label().unwrap().path_text);
+    }
+
+    #[test]
+    fn label_can_clip_to_the_attached_shape() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_clip_to_shape(true);
+        assert!(label.label().unwrap().clip_to_shape);
+    }
+
+    #[test]
+    fn label_can_follow_the_attached_path() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_follow_path(true);
+        assert!(label.label().unwrap().follow_path);
+    }
+
+    #[test]
+    fn label_rotation_can_be_set() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_rotation(30.0);
+        assert_eq!(label.label().unwrap().rotation_deg, 30.0);
+    }
+
+    #[test]
+    fn label_inline_mode_removes_the_leader() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_inline(true);
+        let spec = label.label().unwrap();
+        assert!(spec.inline);
+        assert!(!spec.leader);
+    }
+
+    #[test]
+    fn label_text_outline_can_be_set() {
+        let mut label = LabelElement::new(
+            ElementId(1),
+            LayerId(0),
+            116.0,
+            39.0,
+            LabelSpec::simple("target"),
+        );
+        label.set_text_outline([0.0, 0.0, 0.0, 1.0], 2.0);
+        let spec = label.label().unwrap();
+        assert_eq!(spec.text_outline, Some([0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(spec.outline_px, Some(2.0));
     }
 }

@@ -4,6 +4,25 @@ use crate::scene::plot::GeoPolyline;
 use crate::scene::plot::element::{DashStyle, Element, ElementCommon, ElementId, ElementKind};
 use crate::scene::plot::layers::LayerId;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineArrow {
+    #[default]
+    None,
+    Start,
+    End,
+    Both,
+}
+
+impl LineArrow {
+    pub fn start(self) -> bool {
+        matches!(self, Self::Start | Self::Both)
+    }
+
+    pub fn end(self) -> bool {
+        matches!(self, Self::End | Self::Both)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineElement {
     pub common: ElementCommon,
@@ -11,6 +30,11 @@ pub struct LineElement {
     /// Stroke pattern; `Solid` unless the document asks for a dashed or dotted
     /// line.
     pub dash: DashStyle,
+    pub arrows: LineArrow,
+    /// Arrowhead length in metres. Zero disables arrowheads.
+    pub arrow_size_m: f64,
+    /// Arrowhead width in metres; zero derives it from the length.
+    pub arrow_head_width_m: f64,
 }
 
 impl LineElement {
@@ -19,7 +43,49 @@ impl LineElement {
             common: ElementCommon::new(id, layer),
             points,
             dash: DashStyle::Solid,
+            arrows: LineArrow::None,
+            arrow_size_m: 0.0,
+            arrow_head_width_m: 0.0,
         }
+    }
+
+    pub fn set_arrows(&mut self, arrows: LineArrow, size_m: f64) {
+        self.arrows = arrows;
+        self.arrow_size_m = size_m.max(0.0);
+    }
+
+    pub fn set_arrow_head_width_m(&mut self, width_m: f64) {
+        self.arrow_head_width_m = width_m.max(0.0);
+    }
+
+    pub fn insert_vertex(&mut self, index: usize, point: [f64; 2]) -> bool {
+        if index > self.points.len() {
+            return false;
+        }
+        self.points.insert(index, point);
+        true
+    }
+
+    pub fn remove_vertex(&mut self, index: usize) -> bool {
+        if self.points.len() <= 2 || index >= self.points.len() {
+            return false;
+        }
+        self.points.remove(index);
+        true
+    }
+
+    pub fn move_vertex(&mut self, index: usize, point: [f64; 2]) -> bool {
+        match self.points.get_mut(index) {
+            Some(vertex) => {
+                *vertex = point;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn vertices(&self) -> &[[f64; 2]] {
+        &self.points
     }
 
     pub fn set_points(&mut self, points: Vec<[f64; 2]>) {
