@@ -10,7 +10,12 @@ pub fn cases() -> Vec<Case> {
             id: "app.config_defaults",
             category: Category::App,
             name: "Config 默认值",
-            apis: &["Config::default", "Config::width", "Config::height", "Config::mode"],
+            apis: &[
+                "Config::default",
+                "Config::width",
+                "Config::height",
+                "Config::mode",
+            ],
             run: config,
         },
         Case {

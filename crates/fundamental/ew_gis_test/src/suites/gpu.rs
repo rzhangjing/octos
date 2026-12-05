@@ -9,7 +9,12 @@ pub fn cases() -> Vec<Case> {
         id: "gpu.headless",
         category: Category::Gpu,
         name: "GpuContext 无头创建、尺寸、aspect",
-        apis: &["GpuContext::new_headless", "GpuContext::width", "GpuContext::height", "GpuContext::aspect"],
+        apis: &[
+            "GpuContext::new_headless",
+            "GpuContext::width",
+            "GpuContext::height",
+            "GpuContext::aspect",
+        ],
         run,
     }]
 }
@@ -22,7 +27,12 @@ fn run(settings: &Settings) -> CaseResult {
         Ok(context) => {
             result.eq("GPU 宽", context.width, width);
             result.eq("GPU 高", context.height, height);
-            result.close("GPU aspect", context.aspect(), width as f64 / height as f64, 1e-6);
+            result.close(
+                "GPU aspect",
+                context.aspect(),
+                width as f64 / height as f64,
+                1e-6,
+            );
         }
         Err(error) => result.note(format!("SKIP: no GPU adapter: {error}")),
     }

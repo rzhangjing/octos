@@ -71,7 +71,7 @@ cargo run -p ew_gis_test -- --category point
 
 A case is registered only when it exercises a real public API path, not a
 private helper. The `apis` field is the review artifact: adding a public API
-should add a case and its paths. The current registry contains 39 cases across 26 categories, covering the element types,
+should add a case and its paths. The current registry contains 40 cases across 26 categories, covering the element types,
 document/selection/layer/history surfaces, styles, geometry, menu core, math,
 tiles, data import/export, events, performance, GPU/viewer and screenshot/PNG.
 Run `cargo run -p ew_gis_test -- --list` for the exact inventory.

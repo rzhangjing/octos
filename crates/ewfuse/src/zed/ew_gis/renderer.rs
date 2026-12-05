@@ -24,10 +24,10 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
 use ew_gis::gpu::shared::{SharedFrame, SharedTarget};
+use ew_gis::menu::{CommandId, MenuModifiers, MenuPointer, MenuProvider, MenuTarget, ResolvedMenu};
 use ew_gis::scene::SceneMode;
 use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::{Viewer, ViewerKey, ViewerOptions};
-use ew_gis::menu::{CommandId, MenuModifiers, MenuPointer, MenuProvider, MenuTarget, ResolvedMenu};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 
@@ -209,15 +209,15 @@ pub enum FrameMessage {
 #[derive(Debug, Clone)]
 pub enum MenuMessage {
     /// 菜单位置解析完成；`menu` 是 owned 的、可直接交给 GPUI 的树。
-    Opened {
-        token: u64,
-        menu: ResolvedMenu,
-    },
+    Opened { token: u64, menu: ResolvedMenu },
     /// 标绘命令执行完成。
     CommandFinished {
         token: u64,
         result: Result<(), String>,
     },
+    /// The document changed while the menu was open; the host must dismiss or
+    /// rebuild it.
+    Invalidated { token: u64, revision: u64 },
 }
 
 /// The menu side of [`Renderer`]: what the GPUI window awaits.
@@ -296,11 +296,7 @@ impl Renderer {
     /// been created, which takes a moment.
     /// `prefer_shared` is false for a dock panel: resizing the shared target
     /// while the host still samples it deadlocks, so panels use readback.
-    pub fn start_with(
-        width: u32,
-        height: u32,
-        prefer_shared: bool,
-    ) -> (Self, FrameFeed, MenuFeed) {
+    pub fn start_with(width: u32, height: u32, prefer_shared: bool) -> (Self, FrameFeed, MenuFeed) {
         let (frame_tx, frames) = mpsc::channel(1);
         let (menu_tx, menu_rx) = mpsc::unbounded();
         let (input, input_rx) = mpsc::unbounded();
@@ -469,6 +465,7 @@ fn run(
     let mut next = Instant::now();
     let mut window_started = Instant::now();
     let mut window_frames = 0u32;
+    let mut menu_open: Option<(u64, u64)> = None;
     let mut measured_frames = 0u64;
     let mut reported_frames = 0u64;
     let mut report_from = Instant::now();
@@ -495,9 +492,25 @@ fn run(
             ) {
                 // The embedded dock uses the CPU readback loop; menu probes
                 // must be handled here too, not only in `run_shared`.
+                let probe_token = match &input {
+                    ViewerInput::MenuProbe { token, .. } => Some(*token),
+                    _ => None,
+                };
+                let revision = viewer.menu_revision();
                 handle_menu_input(&mut viewer, &menu_tx, input);
+                menu_open = probe_token.map(|token| (token, revision));
             } else {
                 apply(&mut viewer, input);
+            }
+        }
+
+        if let Some((token, revision)) = menu_open {
+            if viewer.menu_revision() != revision {
+                let _ = menu_tx.unbounded_send(MenuMessage::Invalidated {
+                    token,
+                    revision: viewer.menu_revision(),
+                });
+                menu_open = None;
             }
         }
 
@@ -617,6 +630,7 @@ fn run_shared(
     let mut sent = 0u64;
     let mut measured_from = Instant::now();
     let mut pending_resize: Option<(u32, u32)> = None;
+    let mut menu_open: Option<(u64, u64)> = None;
     while running.load(Ordering::Relaxed) {
         while let Ok(event) = input.try_recv() {
             match event {
@@ -633,11 +647,27 @@ fn run_shared(
                         ViewerInput::MenuProbe { .. } | ViewerInput::MenuCommand { .. }
                     );
                     if is_menu {
+                        let probe_token = match &other {
+                            ViewerInput::MenuProbe { token, .. } => Some(*token),
+                            _ => None,
+                        };
+                        let revision = viewer.menu_revision();
                         handle_menu_input(viewer, &menu_tx, other);
+                        menu_open = probe_token.map(|token| (token, revision));
                     } else {
                         apply(viewer, other);
                     }
                 }
+            }
+        }
+
+        if let Some((token, revision)) = menu_open {
+            if viewer.menu_revision() != revision {
+                let _ = menu_tx.unbounded_send(MenuMessage::Invalidated {
+                    token,
+                    revision: viewer.menu_revision(),
+                });
+                menu_open = None;
             }
         }
 

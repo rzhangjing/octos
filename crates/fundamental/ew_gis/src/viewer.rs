@@ -118,6 +118,10 @@ use crate::gpu::frame::OffscreenTarget;
 use crate::gpu::pipelines::TextInstance;
 use crate::math::camera::{GlobeCamera, PlaneCamera};
 use crate::math::geo::{EARTH_CIRCUMFERENCE, EARTH_RADIUS, GeoRect, TileId, lonlat_to_plane};
+use crate::menu::{
+    CommandId, MenuContext, MenuModifiers, MenuPointer, MenuProvider, MenuRegistry, MenuTarget,
+    PlotCommand, PlotCommandRegistry, ResolvedMenu,
+};
 use crate::render::Renderer;
 use crate::scene::SceneMode;
 use crate::scene::globe::GlobeScene;
@@ -127,10 +131,6 @@ use crate::scene::mvt_layer::{self, MvtLayer};
 use crate::scene::pick::{self, ScreenProjection};
 use crate::scene::plane::PlaneScene;
 use crate::scene::plot::element::{Element, Emphasis};
-use crate::menu::{
-    CommandId, MenuContext, MenuModifiers, MenuPointer, MenuRegistry, MenuTarget, PlotCommand,
-    MenuProvider, PlotCommandRegistry, ResolvedMenu,
-};
 use crate::scene::plot::{DemoShapes, ElementId, PlotCamera, PlotDocument, PlotScene, PlotStats};
 use crate::screenshot::{self, FrameRgba};
 use crate::text::TextEngine;
@@ -1117,6 +1117,18 @@ impl Viewer {
     /// 已创作的标绘文档（只读），用于按业务 id upsert 与直接编辑图层。
     ///
     /// 文档的修改方法自己负责把文档标记为脏；拿到只读引用无法改状态。
+    /// Stable document fingerprint used to invalidate an open context menu.
+    pub fn menu_revision(&self) -> u64 {
+        let mut hash = self.document().undo_depth() as u64;
+        hash = hash
+            .wrapping_mul(31)
+            .wrapping_add(self.document().elements().len() as u64);
+        hash = hash
+            .wrapping_mul(31)
+            .wrapping_add(self.selected_elements().len() as u64);
+        hash
+    }
+
     pub fn document(&self) -> &crate::scene::plot::PlotDocument {
         self.plot.document()
     }
@@ -2318,12 +2330,7 @@ impl Viewer {
     /// 该方法是菜单 probe 的唯一入口：它完成命中测试、按修饰键更新选择，
     /// 然后让 `MenuRegistry` 解析出 owned 的 [`ResolvedMenu`]。菜单构建期间
     /// 不持有 `Viewer` 的可变借用，也不启动任何相机或拖拽状态。
-    pub fn context_menu(
-        &mut self,
-        x: f32,
-        y: f32,
-        modifiers: MenuModifiers,
-    ) -> ResolvedMenu {
+    pub fn context_menu(&mut self, x: f32, y: f32, modifiers: MenuModifiers) -> ResolvedMenu {
         let point = [x, y];
         let camera = self.current_plot_camera();
 
@@ -2402,13 +2409,9 @@ impl Viewer {
         selection: &[ElementId],
         pointer: MenuPointer,
     ) -> Result<(), String> {
-        let result = self.plot_commands.execute(
-            id,
-            target,
-            selection,
-            pointer,
-            self.plot.document_mut(),
-        );
+        let result =
+            self.plot_commands
+                .execute(id, target, selection, pointer, self.plot.document_mut());
         if result.is_ok() {
             self.selected_ids = self
                 .plot
@@ -4523,7 +4526,7 @@ mod tests {
         // 构建上下文需要 GPU，所以这里只检查 API 的“形状”：`surface` 字段
         // 正是 `app` 用来分支的那个 `Option`。
         /// 从 GPU 上下文取得窗口 surface；headless 目标没有 surface 时返回 `None`。
-fn surface(ctx: &GpuContext) -> Option<&wgpu::Surface<'static>> {
+        fn surface(ctx: &GpuContext) -> Option<&wgpu::Surface<'static>> {
             ctx.surface.as_ref()
         }
         let _ = surface;

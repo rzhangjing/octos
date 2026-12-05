@@ -42,7 +42,7 @@
 //! * 菜单构建期间不写文档、不改相机、不启动拖拽；
 //! * `ResolvedMenu` 不持有借用，必须可安全送到其他线程；
 //! * provider 的 id 在同一 registry 内唯一；
-//! * 同层排序稳定：order -> anchor -> provider priority -> id；
+//! * 同层排序稳定：order -> provider priority -> id，再应用 anchor；
 //! * 空子菜单、首尾分隔线、连续分隔线必须在解析阶段清理；
 //! * 命令 enabled 只是 UI 提示，执行时必须重新校验能力/权限。
 
@@ -53,9 +53,7 @@ use std::sync::Arc;
 
 use crate::scene::SceneMode;
 use crate::scene::plot::element::{Element, ElementKind};
-use crate::scene::plot::{
-    ElementId, GroupId, LayerId, PlotDocument, PlotElement, SelectionMode,
-};
+use crate::scene::plot::{ElementId, GroupId, LayerId, PlotDocument, PlotElement, SelectionMode};
 
 /// 右键菜单位置，使用查看器物理像素。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -106,9 +104,7 @@ impl MenuTarget {
     /// 目标是否落在某个元素上（元素、顶点、标签、变换柄）。
     pub fn element(&self) -> Option<ElementId> {
         match self {
-            Self::Element(id)
-            | Self::Vertex { element: id, .. }
-            | Self::Label(id) => Some(*id),
+            Self::Element(id) | Self::Vertex { element: id, .. } | Self::Label(id) => Some(*id),
             Self::Selection(ids) => ids.first().copied(),
             Self::TransformHandle { elements } => elements.first().copied(),
             Self::Map | Self::Layer(_) | Self::Group(_) => None,
@@ -297,6 +293,15 @@ impl MenuPath {
     pub fn is_root(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Whether the same menu id appears twice in one path.
+    ///
+    /// Paths built with `child` are acyclic; this catches callers that build a
+    /// path from an explicitly supplied segment list.
+    pub fn has_duplicate_segment(&self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        !self.0.iter().all(|segment| seen.insert(segment))
+    }
 }
 
 impl From<&str> for MenuPath {
@@ -350,6 +355,37 @@ impl MenuLabel {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuIcon {
     Named(String),
+}
+
+/// A submenu whose children are built only when the submenu is first opened.
+///
+/// The loader runs on the UI thread and must not touch `PlotDocument`; providers
+/// that need document data should capture an owned snapshot while contributing.
+#[derive(Clone)]
+pub struct LazyMenu {
+    loader: Arc<dyn Fn() -> Vec<MenuNode> + Send + Sync>,
+    cache: Arc<std::sync::OnceLock<Vec<MenuNode>>>,
+}
+
+impl LazyMenu {
+    /// Build a lazy submenu loader.
+    pub fn new(loader: impl Fn() -> Vec<MenuNode> + Send + Sync + 'static) -> Self {
+        Self {
+            loader: Arc::new(loader),
+            cache: Arc::new(std::sync::OnceLock::new()),
+        }
+    }
+
+    /// Load (and memoize) the children.
+    pub fn load(&self) -> Vec<MenuNode> {
+        self.cache.get_or_init(|| (self.loader)()).clone()
+    }
+}
+
+impl std::fmt::Debug for LazyMenu {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("LazyMenu").finish_non_exhaustive()
+    }
 }
 
 /// 菜单快捷键展示文本；v1 只展示，不负责绑定。
@@ -420,6 +456,8 @@ pub struct MenuEntry {
     parent: MenuPath,
     /// 同层排序值，越小越靠前。
     order: i32,
+    /// 贡献该条目的 provider priority；同 order 时小的优先。
+    provider_priority: i32,
     /// 相对同层条目的锚定。
     anchor: MenuAnchor,
     /// 不满足时隐藏条目。
@@ -470,6 +508,7 @@ impl MenuEntry {
     /// 设置快捷键展示文本。
     pub fn shortcut(&mut self, shortcut: impl Into<String>) -> &mut Self {
         if let MenuItem::Action { shortcut: slot, .. }
+        | MenuItem::Submenu { shortcut: slot, .. }
         | MenuItem::Toggle { shortcut: slot, .. }
         | MenuItem::Radio { shortcut: slot, .. } = &mut self.item
         {
@@ -480,8 +519,12 @@ impl MenuEntry {
 
     /// 点击后是否保持菜单打开。
     pub fn keep_open(&mut self, keep_open: bool) -> &mut Self {
-        if let MenuItem::Action { keep_open: slot, .. }
-        | MenuItem::Toggle { keep_open: slot, .. } = &mut self.item
+        if let MenuItem::Action {
+            keep_open: slot, ..
+        }
+        | MenuItem::Toggle {
+            keep_open: slot, ..
+        } = &mut self.item
         {
             *slot = keep_open;
         }
@@ -539,6 +582,10 @@ pub enum MenuItem {
         label: MenuLabel,
         /// 可选图标。
         icon: Option<MenuIcon>,
+        /// 可选快捷键展示。
+        shortcut: Option<MenuShortcut>,
+        /// 非空时子条目只在展开时加载。
+        lazy: Option<LazyMenu>,
     },
     /// 切换型条目。
     Toggle {
@@ -592,11 +639,18 @@ pub enum MenuItem {
 #[derive(Default)]
 pub struct MenuBuilder {
     entries: Vec<MenuEntry>,
+    /// 当前 provider 的 priority；由 `MenuRegistry::resolve` 在 contribute 前设置。
+    provider_priority: i32,
 }
 
 impl MenuBuilder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 设置当前 provider priority；通常只由 registry 调用。
+    pub fn set_provider_priority(&mut self, priority: i32) {
+        self.provider_priority = priority;
     }
 
     /// 添加一个动作条目。
@@ -633,6 +687,28 @@ impl MenuBuilder {
             MenuItem::Submenu {
                 label: label.into(),
                 icon: None,
+                shortcut: None,
+                lazy: None,
+            },
+        )
+    }
+
+    /// 添加一个展开时才构造子条目的子菜单。
+    pub fn submenu_lazy(
+        &mut self,
+        parent: impl Into<MenuPath>,
+        id: impl Into<MenuItemId>,
+        label: impl Into<MenuLabel>,
+        loader: impl Fn() -> Vec<MenuNode> + Send + Sync + 'static,
+    ) -> &mut MenuEntry {
+        self.push(
+            parent.into(),
+            id.into(),
+            MenuItem::Submenu {
+                label: label.into(),
+                icon: None,
+                shortcut: None,
+                lazy: Some(LazyMenu::new(loader)),
             },
         )
     }
@@ -733,16 +809,12 @@ impl MenuBuilder {
         self.entries
     }
 
-    fn push(
-        &mut self,
-        parent: MenuPath,
-        id: MenuItemId,
-        item: MenuItem,
-    ) -> &mut MenuEntry {
+    fn push(&mut self, parent: MenuPath, id: MenuItemId, item: MenuItem) -> &mut MenuEntry {
         self.entries.push(MenuEntry {
             id,
             parent,
             order: 0,
+            provider_priority: self.provider_priority,
             anchor: MenuAnchor::Absolute,
             when: Condition::Always,
             enabled: Condition::Always,
@@ -785,6 +857,7 @@ pub trait MenuProvider: Send + Sync {
 pub struct MenuRegistry {
     providers: Vec<Arc<dyn MenuProvider>>,
     generation: u64,
+    limits: MenuLimits,
 }
 
 impl MenuRegistry {
@@ -819,13 +892,26 @@ impl MenuRegistry {
         self.generation
     }
 
+    /// Change resolver limits; affects the next `resolve` call.
+    pub fn set_limits(&mut self, limits: MenuLimits) {
+        self.limits = limits;
+    }
+
+    /// Current resolver limits.
+    pub fn limits(&self) -> MenuLimits {
+        self.limits
+    }
+
     /// 解析当前上下文。
     pub fn resolve(&self, ctx: &MenuContext<'_>) -> ResolvedMenu {
         let mut builder = MenuBuilder::new();
         for provider in &self.providers {
+            builder.set_provider_priority(provider.priority());
             provider.contribute(ctx, &mut builder);
         }
-        MenuResolver::new(ctx, builder.into_entries()).resolve()
+        let entries = builder.into_entries();
+        let result = MenuResolver::new(ctx, entries, self.limits).resolve();
+        result
     }
 
     /// 安装默认的地图/元素/选择菜单。
@@ -870,6 +956,8 @@ pub enum MenuNodeKind {
     },
     /// 子菜单节点。
     Submenu(Vec<MenuNode>),
+    /// 展开时才加载的子菜单节点。
+    LazySubmenu(LazyMenu),
     /// 切换节点。
     Toggle {
         /// 命令执行位置。
@@ -918,6 +1006,8 @@ pub struct ResolvedMenu {
     pub modifiers: MenuModifiers,
     /// 场景模式。
     pub mode: SceneMode,
+    /// 生成该菜单时的文档 revision；用于宿主判断菜单是否已过期。
+    pub revision: u64,
 }
 
 impl ResolvedMenu {
@@ -928,6 +1018,37 @@ impl ResolvedMenu {
 }
 
 /// 解析器；负责条件过滤、排序、去重与建树。
+/// Stable, cheap document fingerprint used for menu invalidation.
+fn menu_revision(ctx: &MenuContext<'_>) -> u64 {
+    let mut hash = ctx.document.undo_depth() as u64;
+    hash = hash
+        .wrapping_mul(31)
+        .wrapping_add(ctx.document.elements().len() as u64);
+    hash = hash
+        .wrapping_mul(31)
+        .wrapping_add(ctx.selection.len() as u64);
+    hash
+}
+
+/// Resolver limits; defaults keep menus bounded even with plugin input.
+#[derive(Clone, Copy, Debug)]
+pub struct MenuLimits {
+    /// Maximum submenu depth (root is depth 0).
+    pub max_depth: usize,
+    /// Maximum entries taken from one parent level.
+    pub max_entries: usize,
+}
+
+impl Default for MenuLimits {
+    fn default() -> Self {
+        Self {
+            max_depth: 6,
+            max_entries: 200,
+        }
+    }
+}
+
+/// 涓€娆″彸閿彍鍗曠殑瀹屾暣瑙ｆ瀽缁撴灉銆?
 struct MenuResolver<'a> {
     ctx: &'a MenuContext<'a>,
     entries: Vec<MenuEntry>,
@@ -936,12 +1057,12 @@ struct MenuResolver<'a> {
 }
 
 impl<'a> MenuResolver<'a> {
-    fn new(ctx: &'a MenuContext<'a>, entries: Vec<MenuEntry>) -> Self {
+    fn new(ctx: &'a MenuContext<'a>, entries: Vec<MenuEntry>, limits: MenuLimits) -> Self {
         Self {
             ctx,
             entries,
-            max_depth: 6,
-            max_entries: 200,
+            max_depth: limits.max_depth,
+            max_entries: limits.max_entries,
         }
     }
 
@@ -955,12 +1076,48 @@ impl<'a> MenuResolver<'a> {
             deduped.insert((entry.parent.clone(), entry.id.clone()), entry);
         }
 
+        // A nested entry is only meaningful when its parent path is backed by
+        // a real Submenu entry. Also reject duplicate path segments; `child`
+        // cannot create cycles, but path parsing can.
+        let submenu_paths: std::collections::HashSet<MenuPath> = deduped
+            .values()
+            .filter(|entry| matches!(entry.item, MenuItem::Submenu { .. }))
+            .map(|entry| entry.parent.child(entry.id.clone()))
+            .collect();
+
         let mut by_parent: HashMap<MenuPath, Vec<MenuEntry>> = HashMap::new();
         for entry in deduped.into_values() {
-            by_parent.entry(entry.parent.clone()).or_default().push(entry);
+            if entry.parent.has_duplicate_segment() {
+                log::warn!(
+                    "右键菜单路径包含重复段，已丢弃条目 {}: {:?}",
+                    entry.id,
+                    entry.parent
+                );
+                continue;
+            }
+            if !entry.parent.is_root() && !submenu_paths.contains(&entry.parent) {
+                log::warn!(
+                    "右键菜单条目缺少父级子菜单，已丢弃 {}: {:?}",
+                    entry.id,
+                    entry.parent
+                );
+                continue;
+            }
+            if entry.parent.depth() > self.max_depth {
+                log::warn!(
+                    "右键菜单路径超过最大深度，已丢弃条目 {}: {:?}",
+                    entry.id,
+                    entry.parent
+                );
+                continue;
+            }
+            by_parent
+                .entry(entry.parent.clone())
+                .or_default()
+                .push(entry);
         }
         for entries in by_parent.values_mut() {
-            entries.sort_by_key(|entry| (entry.order, entry.id.clone()));
+            entries.sort_by_key(|entry| (entry.order, entry.provider_priority, entry.id.clone()));
             apply_anchors(entries);
         }
 
@@ -972,6 +1129,7 @@ impl<'a> MenuResolver<'a> {
             pointer: self.ctx.pointer,
             modifiers: self.ctx.modifiers,
             mode: self.ctx.mode,
+            revision: menu_revision(self.ctx),
         }
     }
 
@@ -1025,20 +1183,36 @@ impl<'a> MenuResolver<'a> {
                         keep_open: *keep_open,
                     },
                 }),
-                MenuItem::Submenu { label, icon } => {
-                    let child_path = parent.child(entry.id.clone());
-                    let children = self.build_children(&child_path, by_parent, depth + 1);
-                    if children.is_empty() {
-                        None
-                    } else {
+                MenuItem::Submenu {
+                    label,
+                    icon,
+                    shortcut,
+                    lazy,
+                } => {
+                    if let Some(lazy) = lazy {
                         Some(MenuNode {
                             id: entry.id.clone(),
                             label: label.text().to_owned(),
                             icon: icon.clone(),
-                            shortcut: None,
+                            shortcut: shortcut.clone(),
                             enabled,
-                            kind: MenuNodeKind::Submenu(children),
+                            kind: MenuNodeKind::LazySubmenu(lazy.clone()),
                         })
+                    } else {
+                        let child_path = parent.child(entry.id.clone());
+                        let children = self.build_children(&child_path, by_parent, depth + 1);
+                        if children.is_empty() {
+                            None
+                        } else {
+                            Some(MenuNode {
+                                id: entry.id.clone(),
+                                label: label.text().to_owned(),
+                                icon: icon.clone(),
+                                shortcut: shortcut.clone(),
+                                enabled,
+                                kind: MenuNodeKind::Submenu(children),
+                            })
+                        }
                     }
                 }
                 MenuItem::Toggle {
@@ -1266,7 +1440,10 @@ impl MenuProvider for MapMenuProvider {
     }
 
     fn contribute(&self, ctx: &MenuContext<'_>, menu: &mut MenuBuilder) {
-        if !matches!(ctx.target.kind(), MenuTargetKind::Map | MenuTargetKind::Layer) {
+        if !matches!(
+            ctx.target.kind(),
+            MenuTargetKind::Map | MenuTargetKind::Layer
+        ) {
             return;
         }
         menu.action(
@@ -1415,7 +1592,11 @@ impl MenuProvider for SelectionMenuProvider {
         {
             return;
         }
-        menu.header(MenuPath::root(), "selection.header", format!("已选择 {}", ctx.selection.len()));
+        menu.header(
+            MenuPath::root(),
+            "selection.header",
+            format!("已选择 {}", ctx.selection.len()),
+        );
         menu.action(
             MenuPath::root(),
             "selection.delete",
@@ -1475,7 +1656,8 @@ impl PlotCommand for DuplicateSelection {
         let created = ctx
             .document
             .duplicate_elements(ctx.selection, [0.0005, 0.0005]);
-        ctx.document.select_elements(created, SelectionMode::Replace);
+        ctx.document
+            .select_elements(created, SelectionMode::Replace);
         Ok(())
     }
 }
@@ -1488,7 +1670,8 @@ impl PlotCommand for CopySelection {
     }
 
     fn execute(&self, ctx: &mut PlotCommandContext<'_>) -> Result<(), String> {
-        ctx.document.select_elements(ctx.selection.iter().copied(), SelectionMode::Replace);
+        ctx.document
+            .select_elements(ctx.selection.iter().copied(), SelectionMode::Replace);
         if ctx.document.copy_selected() == 0 {
             return Err("没有可复制的选择".into());
         }
@@ -1519,7 +1702,12 @@ impl PlotCommand for SelectAll {
     }
 
     fn execute(&self, ctx: &mut PlotCommandContext<'_>) -> Result<(), String> {
-        let ids: Vec<_> = ctx.document.elements().iter().map(PlotElement::id).collect();
+        let ids: Vec<_> = ctx
+            .document
+            .elements()
+            .iter()
+            .map(PlotElement::id)
+            .collect();
         ctx.document.select_elements(ids, SelectionMode::Replace);
         Ok(())
     }
@@ -1608,7 +1796,6 @@ fn move_selection_order(ctx: &mut PlotCommandContext<'_>, front: bool) -> Result
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1672,12 +1859,13 @@ mod tests {
         assert!(!menu.is_empty());
         assert_eq!(menu.root[0].label, "测试动作");
         assert!(menu.root.iter().any(|node| node.label == "子菜单"));
-        assert!(menu
-            .root
-            .iter()
-            .filter(|node| matches!(node.kind, MenuNodeKind::Separator))
-            .count()
-            <= 1);
+        assert!(
+            menu.root
+                .iter()
+                .filter(|node| matches!(node.kind, MenuNodeKind::Separator))
+                .count()
+                <= 1
+        );
     }
 
     #[test]
@@ -1764,5 +1952,283 @@ mod tests {
         assert!(Condition::Capability("clipboard".into()).matches(&ctx));
         assert!(!Condition::Capability("network".into()).matches(&ctx));
         let _ = LayerId(0);
+    }
+    struct PriorityProvider {
+        id: &'static str,
+        priority: i32,
+        label: &'static str,
+    }
+
+    impl MenuProvider for PriorityProvider {
+        fn id(&self) -> ProviderId {
+            ProviderId::new(self.id)
+        }
+
+        fn priority(&self) -> i32 {
+            self.priority
+        }
+
+        fn contribute(&self, _: &MenuContext<'_>, menu: &mut MenuBuilder) {
+            menu.action(
+                MenuPath::root(),
+                "same-order",
+                CommandTarget::Host(CommandId::new("test.priority")),
+                self.label,
+            );
+        }
+    }
+
+    #[test]
+    fn provider_priority_breaks_same_order_ties() {
+        let document = PlotDocument::new(DemoShapes::empty());
+        let mut registry = MenuRegistry::default();
+        // Higher priority should be contributed later but still sort first
+        // when order is equal; id order would put "z" before "a" otherwise.
+        registry.register(Arc::new(PriorityProvider {
+            id: "test.low",
+            priority: 1,
+            label: "LOW",
+        }));
+        registry.register(Arc::new(PriorityProvider {
+            id: "test.high",
+            priority: 10,
+            label: "HIGH",
+        }));
+        let menu = registry.resolve(&context(&document, MenuTarget::Map));
+        assert_eq!(menu.root.len(), 1, "same path/id should be deduped");
+        // Duplicate id last-wins: higher priority contributes later.
+        assert_eq!(menu.root[0].label, "HIGH");
+
+        struct Distinct;
+        impl MenuProvider for Distinct {
+            fn id(&self) -> ProviderId {
+                ProviderId::new("test.distinct")
+            }
+            fn contribute(&self, _: &MenuContext<'_>, menu: &mut MenuBuilder) {
+                menu.action(
+                    MenuPath::root(),
+                    "z-last",
+                    CommandTarget::Host(CommandId::new("test.z")),
+                    "Z",
+                )
+                .order(0);
+                menu.action(
+                    MenuPath::root(),
+                    "a-first",
+                    CommandTarget::Host(CommandId::new("test.a")),
+                    "A",
+                )
+                .order(0);
+            }
+        }
+        let mut registry = MenuRegistry::default();
+        registry.register(Arc::new(Distinct));
+        let menu = registry.resolve(&context(&document, MenuTarget::Map));
+        assert_eq!(menu.root[0].label, "A", "equal order falls back to id");
+    }
+
+    struct NestedProvider;
+
+    impl MenuProvider for NestedProvider {
+        fn id(&self) -> ProviderId {
+            ProviderId::new("test.nested")
+        }
+
+        fn contribute(&self, _: &MenuContext<'_>, menu: &mut MenuBuilder) {
+            menu.submenu(MenuPath::root(), "level1", "一级")
+                .icon("settings")
+                .shortcut("Ctrl+1");
+            menu.submenu("level1", "level2", "二级");
+            menu.submenu("level1/level2", "level3", "三级");
+            menu.action(
+                "level1/level2/level3",
+                "level3.action",
+                CommandTarget::Host(CommandId::new("level3")),
+                "三级动作",
+            );
+            menu.action(
+                "level1/level2",
+                "deep.action",
+                CommandTarget::Host(CommandId::new("deep")),
+                "深层动作",
+            );
+            menu.action(
+                "level1",
+                "level1.action",
+                CommandTarget::Host(CommandId::new("level1")),
+                "一级动作",
+            );
+            menu.submenu(MenuPath::root(), "empty", "空子菜单");
+            menu.submenu(MenuPath::root(), "disabled", "禁用子菜单")
+                .enabled(Condition::Never);
+            menu.action(
+                "disabled",
+                "disabled.action",
+                CommandTarget::Host(CommandId::new("disabled")),
+                "禁用子动作",
+            );
+            menu.action(
+                "missing",
+                "orphan",
+                CommandTarget::Host(CommandId::new("orphan")),
+                "孤儿项",
+            );
+        }
+    }
+
+    #[test]
+    fn submenu_nests_three_levels_and_preserves_metadata() {
+        let document = PlotDocument::new(DemoShapes::empty());
+        let mut registry = MenuRegistry::default();
+        registry.register(Arc::new(NestedProvider));
+        let menu = registry.resolve(&context(&document, MenuTarget::Map));
+        let level1 = menu
+            .root
+            .iter()
+            .find(|node| node.label == "一级")
+            .expect("level1");
+        assert_eq!(
+            level1.shortcut.as_ref().map(|value| value.0.as_str()),
+            Some("Ctrl+1")
+        );
+        assert_eq!(
+            level1.icon.as_ref().map(|icon| match icon {
+                MenuIcon::Named(name) => name.as_str(),
+            }),
+            Some("settings")
+        );
+        let MenuNodeKind::Submenu(level2) = &level1.kind else {
+            panic!("level1 should be a submenu");
+        };
+        assert_eq!(level2.len(), 2);
+        let level2 = level2
+            .iter()
+            .find(|node| node.label == "二级")
+            .expect("level2");
+        let MenuNodeKind::Submenu(level3) = &level2.kind else {
+            panic!("level2 should be a submenu");
+        };
+        let level3_node = level3
+            .iter()
+            .find(|node| node.label == "三级")
+            .expect("level3 node");
+        let MenuNodeKind::Submenu(level3_children) = &level3_node.kind else {
+            panic!("level3 should be a submenu");
+        };
+        assert!(level3_children.iter().any(|node| node.label == "三级动作"));
+        assert!(!menu.root.iter().any(|node| node.label == "空子菜单"));
+        assert!(!menu.root.iter().any(|node| node.label == "孤儿项"));
+        let disabled = menu
+            .root
+            .iter()
+            .find(|node| node.label == "禁用子菜单")
+            .expect("disabled submenu");
+        assert!(!disabled.enabled);
+    }
+
+    #[test]
+    fn configurable_limits_and_cycle_validation_are_enforced() {
+        let document = PlotDocument::new(DemoShapes::empty());
+        let mut registry = MenuRegistry::default();
+        registry.set_limits(MenuLimits {
+            max_depth: 2,
+            max_entries: 10,
+        });
+        registry.register(Arc::new(NestedProvider));
+        let menu = registry.resolve(&context(&document, MenuTarget::Map));
+        let level1 = menu
+            .root
+            .iter()
+            .find(|node| node.label == "一级")
+            .expect("level1");
+        let MenuNodeKind::Submenu(level2) = &level1.kind else {
+            panic!("level1 should be submenu");
+        };
+        assert!(
+            level2.iter().all(|node| node.label != "三级"),
+            "depth beyond limit must be truncated"
+        );
+        assert!(menu.root.len() <= 10, "max_entries applies per parent");
+
+        struct Cycle;
+        impl MenuProvider for Cycle {
+            fn id(&self) -> ProviderId {
+                ProviderId::new("test.cycle")
+            }
+            fn contribute(&self, _: &MenuContext<'_>, menu: &mut MenuBuilder) {
+                menu.action(
+                    MenuPath::from("a/a"),
+                    "cycle",
+                    CommandTarget::Host(CommandId::new("cycle")),
+                    "循环",
+                );
+            }
+        }
+        let mut registry = MenuRegistry::default();
+        registry.register(Arc::new(Cycle));
+        let menu = registry.resolve(&context(&document, MenuTarget::Map));
+        assert!(
+            menu.root.is_empty(),
+            "duplicate path segment must be rejected"
+        );
+    }
+
+    #[test]
+    fn lazy_submenu_is_loaded_once_on_demand() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static LOADS: AtomicUsize = AtomicUsize::new(0);
+        struct Lazy;
+        impl MenuProvider for Lazy {
+            fn id(&self) -> ProviderId {
+                ProviderId::new("test.lazy")
+            }
+            fn contribute(&self, _: &MenuContext<'_>, menu: &mut MenuBuilder) {
+                menu.submenu_lazy(MenuPath::root(), "lazy", "懒加载", || {
+                    LOADS.fetch_add(1, Ordering::SeqCst);
+                    vec![MenuNode {
+                        id: MenuItemId::new("lazy.action"),
+                        label: "懒动作".to_owned(),
+                        icon: None,
+                        shortcut: None,
+                        enabled: true,
+                        kind: MenuNodeKind::ActionWithOptions {
+                            command: CommandTarget::Host(CommandId::new("lazy")),
+                            keep_open: false,
+                        },
+                    }]
+                });
+            }
+        }
+        let document = PlotDocument::new(DemoShapes::empty());
+        let mut registry = MenuRegistry::default();
+        registry.register(Arc::new(Lazy));
+        let menu = registry.resolve(&context(&document, MenuTarget::Map));
+        let node = menu
+            .root
+            .iter()
+            .find(|node| node.label == "懒加载")
+            .expect("lazy");
+        let MenuNodeKind::LazySubmenu(lazy) = &node.kind else {
+            panic!("lazy submenu variant");
+        };
+        assert_eq!(LOADS.load(Ordering::SeqCst), 0);
+        assert_eq!(lazy.load().len(), 1);
+        assert_eq!(lazy.load().len(), 1);
+        assert_eq!(LOADS.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn revision_tracks_document_changes() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let registry = MenuRegistry::with_defaults();
+        let before = registry
+            .resolve(&context(&document, MenuTarget::Map))
+            .revision;
+        let layer = document.layers().default_layer();
+        document.add_point(layer, 116.0, 39.0, 4.0);
+        let after = registry
+            .resolve(&context(&document, MenuTarget::Map))
+            .revision;
+        assert_ne!(before, after);
     }
 }

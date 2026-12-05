@@ -45,7 +45,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ew_gis::menu::{CommandId, CommandTarget, MenuModifiers, MenuNode, MenuNodeKind, MenuProvider, ResolvedMenu};
+use ew_gis::menu::{
+    CommandId, CommandTarget, MenuIcon, MenuModifiers, MenuNode, MenuNodeKind, MenuProvider,
+    ResolvedMenu,
+};
 #[cfg(test)]
 use ew_gis::menu::{MenuPointer, MenuTarget};
 use ew_gis::screenshot::FrameRgba;
@@ -54,12 +57,12 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui::{
     Action, AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, ClipboardItem, Context,
     DismissEvent, Element, Entity, EventEmitter, FocusHandle, Focusable, ImageSource, IntoElement,
-    KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta,
-    Size, WeakEntity, Window, actions, deferred, div, img, prelude::*, px,
+    KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Point, Render, RenderImage,
+    ScrollDelta, Size, WeakEntity, Window, actions, deferred, div, img, prelude::*, px,
 };
-use ui::{ContextMenu, ContextMenuEntry, ContextMenuSubmenu};
 use smallvec::SmallVec;
 use ui::IconName;
+use ui::{ContextMenu, ContextMenuEntry, ContextMenuSubmenu};
 use workspace::dock::{DockPosition, PanelEvent};
 use workspace::{Panel, Workspace};
 
@@ -80,7 +83,6 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
-
 }
 
 /// 等待渲染线程完成命中测试的一次右键请求。
@@ -196,7 +198,11 @@ impl EwGisView {
         if resolved.is_empty() {
             return;
         }
-        let token = self.pending_menu.take().map(|pending| pending.token).unwrap_or(0);
+        let token = self
+            .pending_menu
+            .take()
+            .map(|pending| pending.token)
+            .unwrap_or(0);
         let menu = build_context_menu(
             resolved,
             self.input.clone(),
@@ -208,15 +214,19 @@ impl EwGisView {
         let weak = cx.entity().downgrade();
         let menu_for_dismiss = menu.clone();
         window
-            .subscribe(&menu_for_dismiss, cx, move |_menu, _: &DismissEvent, window, cx| {
-                let _ = weak.update(cx, |view, cx| {
-                    view.context_menu = None;
-                    view.pending_menu = None;
-                    view.opened_menu = None;
-                    view.focus_handle.focus(window, cx);
-                    cx.notify();
-                });
-            })
+            .subscribe(
+                &menu_for_dismiss,
+                cx,
+                move |_menu, _: &DismissEvent, window, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.context_menu = None;
+                        view.pending_menu = None;
+                        view.opened_menu = None;
+                        view.focus_handle.focus(window, cx);
+                        cx.notify();
+                    });
+                },
+            )
             .detach();
         let focus = menu.focus_handle(cx);
         window.on_next_frame(move |window, _cx| {
@@ -425,6 +435,10 @@ impl EwGisView {
 struct MenuLayer {
     id: gpui::ElementId,
     menu: Entity<ContextMenu>,
+    /// Stable panel-local anchor captured on right-mouse-down. Never recompute
+    /// this from `window.mouse_position()` in request_layout: doing that makes
+    /// the open menu follow every mouse move.
+    position: Point<Pixels>,
 }
 
 impl Element for MenuLayer {
@@ -446,12 +460,11 @@ impl Element for MenuLayer {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let position = window.mouse_position();
-        // The dock panel clips children that cross its right/bottom edge.
-        // Keep the popup inside a conservative safe area; clicks in the
-        // lower-right quadrant still open it next to the pointer.
-        let left = px(position.x.as_f32().clamp(8.0, 700.0));
-        let top = px(position.y.as_f32().clamp(8.0, 420.0));
+        // `position` was captured on right-mouse-down. It must stay fixed for
+        // the lifetime of this menu; reading the live mouse position here is
+        // what made the popup follow cursor movement.
+        let left = self.position.x;
+        let top = self.position.y;
         let mut menu = deferred(
             div()
                 .absolute()
@@ -543,30 +556,32 @@ async fn collect_frames(view: WeakEntity<EwGisView>, mut feed: FrameFeed, cx: &m
     }
 }
 
-async fn collect_menus(
-    view: WeakEntity<EwGisView>,
-    mut feed: MenuFeed,
-    cx: &mut gpui::AsyncApp,
-) {
+async fn collect_menus(view: WeakEntity<EwGisView>, mut feed: MenuFeed, cx: &mut gpui::AsyncApp) {
     while let Some(message) = feed.next().await {
-        eprintln!("[ew-gis] collector message");
-        let _ = view.update(cx, |view, cx| {
-            match message {
-                MenuMessage::Opened { token, menu } => {
-                    let matches_pending = view
-                        .pending_menu
-                        .as_ref()
-                        .is_some_and(|pending| pending.token == token);
-                    if matches_pending {
-                        view.pending_menu = None;
-                        view.opened_menu = Some(menu);
-                        cx.notify();
-                    }
+        let _ = view.update(cx, |view, cx| match message {
+            MenuMessage::Opened { token, menu } => {
+                let matches_pending = view
+                    .pending_menu
+                    .as_ref()
+                    .is_some_and(|pending| pending.token == token);
+                if matches_pending {
+                    view.pending_menu = None;
+                    view.opened_menu = Some(menu);
+                    cx.notify();
                 }
-                MenuMessage::CommandFinished { token, result } => {
-                    if let Err(error) = result {
-                        log::warn!("[ew-gis] menu command {token} failed: {error}");
-                    }
+            }
+            MenuMessage::CommandFinished { token, result } => {
+                if let Err(error) = result {
+                    log::warn!("[ew-gis] menu command {token} failed: {error}");
+                }
+            }
+            MenuMessage::Invalidated { token, revision } => {
+                if view.menu_token == token {
+                    log::debug!("[ew-gis] menu invalidated at revision {revision}");
+                    view.context_menu = None;
+                    view.pending_menu = None;
+                    view.opened_menu = None;
+                    cx.notify();
                 }
             }
         });
@@ -583,19 +598,76 @@ fn build_context_menu(
     cx: &mut App,
 ) -> Entity<ContextMenu> {
     let tree = Arc::new(resolved);
+    let keep_open = tree.root.iter().any(node_keeps_open);
     let root = Arc::new(tree.root.clone());
     let tree_for_build = tree.clone();
     let input_for_build = input.clone();
-    ContextMenu::build(window, cx, move |menu, _window, _cx| {
-        add_menu_nodes(
-            menu,
-            &root,
-            tree_for_build.clone(),
-            input_for_build.clone(),
-            token,
-            host_commands.clone(),
-        )
+    let host_for_build = host_commands.clone();
+    if keep_open {
+        // The entry-level API has no per-item keep-open flag; a persistent
+        // menu is the closest GPUI primitive and keeps all commands open.
+        ContextMenu::build_persistent(window, cx, move |menu, _window, _cx| {
+            add_menu_nodes(
+                menu,
+                &root,
+                tree_for_build.clone(),
+                input_for_build.clone(),
+                token,
+                host_for_build.clone(),
+            )
+        })
+    } else {
+        ContextMenu::build(window, cx, move |menu, _window, _cx| {
+            add_menu_nodes(
+                menu,
+                &root,
+                tree_for_build.clone(),
+                input_for_build.clone(),
+                token,
+                host_for_build.clone(),
+            )
+        })
+    }
+}
+
+/// Whether any action/toggle in this menu asks to stay open.
+fn node_keeps_open(node: &MenuNode) -> bool {
+    match &node.kind {
+        MenuNodeKind::ActionWithOptions { keep_open, .. } => *keep_open,
+        MenuNodeKind::Toggle { keep_open, .. } => *keep_open,
+        MenuNodeKind::Radio { .. } => true,
+        MenuNodeKind::Submenu(children) => children.iter().any(node_keeps_open),
+        _ => false,
+    }
+}
+
+/// Map a domain-agnostic icon name to a GPUI icon when known.
+fn menu_icon(icon: Option<&MenuIcon>) -> Option<IconName> {
+    let Some(MenuIcon::Named(name)) = icon else {
+        return None;
+    };
+    Some(match name.as_str() {
+        "trash" | "delete" => IconName::Trash,
+        "copy" => IconName::Copy,
+        "plus" | "add" => IconName::Plus,
+        "minus" => IconName::SquareMinus,
+        "settings" => IconName::Settings,
+        "check" => IconName::Check,
+        "close" => IconName::Close,
+        "arrow-up" => IconName::ArrowUp,
+        "arrow-down" => IconName::ArrowDown,
+        "arrow-left" => IconName::ArrowLeft,
+        "arrow-right" => IconName::ArrowRight,
+        _ => return None,
     })
+}
+
+/// Display a shortcut next to the label; GPUI's entry API has no end slot.
+fn menu_label(node: &MenuNode) -> String {
+    match &node.shortcut {
+        Some(shortcut) => format!("{}    {}", node.label, shortcut.0),
+        None => node.label.clone(),
+    }
 }
 
 fn add_menu_nodes(
@@ -664,9 +736,44 @@ fn add_menu_nodes(
                 let tree = tree.clone();
                 let input = input.clone();
                 let host_commands = host_commands.clone();
-                let submenu = ContextMenuSubmenu::new(node.label.clone(), move |menu, _window, _cx| {
-                    add_menu_nodes(menu, &children, tree.clone(), input.clone(), token, host_commands.clone())
-                });
+                let mut submenu =
+                    ContextMenuSubmenu::new(menu_label(node), move |menu, _window, _cx| {
+                        add_menu_nodes(
+                            menu,
+                            &children,
+                            tree.clone(),
+                            input.clone(),
+                            token,
+                            host_commands.clone(),
+                        )
+                    })
+                    .disabled(!node.enabled);
+                if let Some(icon) = menu_icon(node.icon.as_ref()) {
+                    submenu = submenu.icon(icon);
+                }
+                menu = menu.item(submenu);
+            }
+            MenuNodeKind::LazySubmenu(lazy) => {
+                let lazy = lazy.clone();
+                let tree = tree.clone();
+                let input = input.clone();
+                let host_commands = host_commands.clone();
+                let mut submenu =
+                    ContextMenuSubmenu::new(menu_label(node), move |menu, _window, _cx| {
+                        let children = lazy.load();
+                        add_menu_nodes(
+                            menu,
+                            &children,
+                            tree.clone(),
+                            input.clone(),
+                            token,
+                            host_commands.clone(),
+                        )
+                    })
+                    .disabled(!node.enabled);
+                if let Some(icon) = menu_icon(node.icon.as_ref()) {
+                    submenu = submenu.icon(icon);
+                }
                 menu = menu.item(submenu);
             }
             MenuNodeKind::Custom { .. } => {
@@ -688,7 +795,10 @@ fn action_entry(
     checked: bool,
     _keep_open: bool,
 ) -> ContextMenuEntry {
-    let mut entry = ContextMenuEntry::new(node.label.clone()).disabled(!node.enabled);
+    let mut entry = ContextMenuEntry::new(menu_label(node)).disabled(!node.enabled);
+    if let Some(icon) = menu_icon(node.icon.as_ref()) {
+        entry = entry.icon(icon);
+    }
     if checked {
         entry = entry.toggleable(ui::IconPosition::Start, true);
     }
@@ -775,20 +885,16 @@ impl Render for EwGisView {
                 .items_center()
                 .justify_center()
                 .child(
-                    div()
-                        .flex_none()
-                        .w(fitted.width)
-                        .h(fitted.height)
-                        .child(
-                            gpui::surface(gpui::ExternalSurface {
-                                texture: shared.texture,
-                                fence: shared.fence,
-                                ack_fence: shared.ack_fence,
-                                fence_value: shared.fence_value,
-                                generation: shared.generation,
-                            })
-                            .size_full(),
-                        ),
+                    div().flex_none().w(fitted.width).h(fitted.height).child(
+                        gpui::surface(gpui::ExternalSurface {
+                            texture: shared.texture,
+                            fence: shared.fence,
+                            ack_fence: shared.ack_fence,
+                            fence_value: shared.fence_value,
+                            generation: shared.generation,
+                        })
+                        .size_full(),
+                    ),
                 )
                 .into_any_element(),
             (Some(image), _, _) => div()
@@ -838,6 +944,7 @@ impl Render for EwGisView {
                 root.child(MenuLayer {
                     id: "ew-gis-menu-layer".into(),
                     menu,
+                    position: self.menu_anchor,
                 })
             })
             .on_mouse_down(MouseButton::Right, {
@@ -859,7 +966,16 @@ impl Render for EwGisView {
                             view.menu_token = view.menu_token.wrapping_add(1);
                             view.context_menu = None;
                             view.opened_menu = None;
-                            view.menu_anchor = event.position;
+                            // Convert the window-space event into the
+                            // panel-local coordinate used by MenuLayer, and
+                            // clamp it once while opening.
+                            let local_x = (event.position.x.as_f32()
+                                - view_bounds.origin.x.as_f32())
+                            .clamp(8.0, 700.0);
+                            let local_y = (event.position.y.as_f32()
+                                - view_bounds.origin.y.as_f32())
+                            .clamp(8.0, 420.0);
+                            view.menu_anchor = gpui::point(px(local_x), px(local_y));
                             view.pending_menu = Some(PendingMenu {
                                 token: view.menu_token,
                             });
@@ -1094,10 +1210,7 @@ const RESIZE_DEBOUNCE: Duration = Duration::from_millis(250);
 /// size back with every frame.
 fn device_frame_size(size: Size<Pixels>, scale: f32) -> (u32, u32) {
     let device = size.to_device_pixels(scale);
-    (
-        device.width.0.max(1) as u32,
-        device.height.0.max(1) as u32,
-    )
+    (device.width.0.max(1) as u32, device.height.0.max(1) as u32)
 }
 
 /// Cover `view_size` with the frame's aspect ratio.
@@ -1197,6 +1310,7 @@ fn frame_to_render_image(frame: FrameRgba) -> Arc<RenderImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ew_gis::menu::MenuShortcut;
 
     struct MenuTestView;
 
@@ -1256,6 +1370,7 @@ mod tests {
                     pointer: MenuPointer::default(),
                     modifiers: MenuModifiers::default(),
                     mode: ew_gis::scene::SceneMode::Plane,
+                    revision: 0,
                 };
                 let host = Rc::new(RefCell::new(HashMap::new()));
                 let menu = build_context_menu(tree, None, 0, host, window, cx);
@@ -1450,8 +1565,48 @@ mod tests {
         assert_close(fitted.width.as_f32(), 640.0);
         assert_close(fitted.height.as_f32(), 360.0);
     }
-}
 
+    #[test]
+    fn menu_helpers_cover_labels_icons_and_keep_open() {
+        let shortcut = MenuShortcut("Ctrl+O".to_owned());
+        let node = MenuNode {
+            id: "copy".into(),
+            label: "复制".into(),
+            icon: Some(MenuIcon::Named("copy".into())),
+            shortcut: Some(shortcut),
+            enabled: true,
+            kind: MenuNodeKind::ActionWithOptions {
+                command: CommandTarget::Host(CommandId::new("copy")),
+                keep_open: true,
+            },
+        };
+        assert!(menu_label(&node).contains("Ctrl+O"));
+        assert_eq!(menu_icon(node.icon.as_ref()), Some(IconName::Copy));
+        assert!(node_keeps_open(&node));
+
+        let child = MenuNode {
+            id: "child".into(),
+            label: "子项".into(),
+            icon: None,
+            shortcut: None,
+            enabled: true,
+            kind: MenuNodeKind::ActionWithOptions {
+                command: CommandTarget::Host(CommandId::new("child")),
+                keep_open: true,
+            },
+        };
+        let parent = MenuNode {
+            id: "parent".into(),
+            label: "父项".into(),
+            icon: None,
+            shortcut: None,
+            enabled: true,
+            kind: MenuNodeKind::Submenu(vec![child]),
+        };
+        assert!(node_keeps_open(&parent));
+        assert_eq!(menu_icon(Some(&MenuIcon::Named("missing".into()))), None);
+    }
+}
 
 /// Dockable EW GIS panel for the main window's left dock.
 pub struct EwGisPanel {

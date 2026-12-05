@@ -28,6 +28,8 @@ pub mod export;
 pub mod gpu;
 /// 纯数学层：相机、地理坐标、瓦片编号与 LOD 判定，不依赖 GPU。
 pub mod math;
+/// 可扩展的右键菜单核心：上下文、provider、解析与标绘命令。
+pub mod menu;
 /// 渲染层：把场景数据编码进命令缓冲区的各个 pass。
 pub mod render;
 /// 场景层：平面、地球、标绘、图标、标签与拾取（pick）的实现。
@@ -38,8 +40,6 @@ pub mod screenshot;
 pub mod text;
 /// 瓦片系统：在线/本地/程序化影像提供方、上传队列与图集页管理。
 pub mod tiles;
-/// 可扩展的右键菜单核心：上下文、provider、解析与标绘命令。
-pub mod menu;
 
 /// 无窗口查看器：场景状态、输入处理与每帧渲染入口。
 pub mod viewer;

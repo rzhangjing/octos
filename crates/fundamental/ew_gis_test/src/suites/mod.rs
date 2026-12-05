@@ -1,7 +1,7 @@
 //! Public-API suites, grouped by category.
 
-pub mod arc;
 pub mod app;
+pub mod arc;
 pub mod area;
 pub mod arrow;
 pub mod curve;
