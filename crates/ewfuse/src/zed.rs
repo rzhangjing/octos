@@ -331,9 +331,6 @@ pub fn init(cx: &mut App) {
     .on_action(|_: &About, cx| {
         open_about_window(cx);
     })
-    .on_action(|_: &zed_actions::OpenEwGis, cx| {
-        ew_gis::open(cx);
-    })
     .on_action(|_: &zed_actions::OpenEwGisTest, cx| {
         ew_gis_test::open(cx);
     })
@@ -347,7 +344,7 @@ pub fn init(cx: &mut App) {
         admin_demo::open(cx);
     });
 
-    // Help > EW GIS / Model Test：与 zed 相同的环境变量开窗入口
+    // Model Test / EW GIS Test 环境变量入口；EW GIS 仅保留 dock panel
     ew_gis::init(cx);
     ew_gis_test::init(cx);
     model_test::init(cx);

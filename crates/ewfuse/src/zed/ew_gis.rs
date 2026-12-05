@@ -1,4 +1,4 @@
-//! `Help > ew-gis`: the EW GIS viewer in a GPUI window.
+//! EW GIS viewer embedded in the workspace's left dock panel.
 //!
 //! `ew_gis` (`crates/fundamental/ew_gis`) is a library whose
 //! [`ew_gis::viewer::Viewer`] renders headless into an offscreen target and
@@ -12,9 +12,8 @@
 //!   `RenderImage`, shows it, forwards the mouse and keyboard to the viewer,
 //!   and asks the renderer for a new frame size when the window resizes.
 //!
-//! There is no separate process: `open` creates a window in this Zed process,
-//! and no `ew_gis.exe` is ever started. `ZED_EW_GIS_OPEN` opens the same window
-//! at startup, mirroring `ZED_CESIUMRUST_OPEN`.
+//! There is no separate process and no `ew_gis.exe`: the dock panel is the
+//! only viewer entry point. The former standalone Help window was removed.
 //!
 //! # Why the renderer is on its own thread
 //!
@@ -56,8 +55,7 @@ use gpui::{
     Action, AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, ClipboardItem, Context,
     DismissEvent, Element, Entity, EventEmitter, FocusHandle, Focusable, ImageSource, IntoElement,
     KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta,
-    Size, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions,
-    deferred, div, img, prelude::*, px, size,
+    Size, WeakEntity, Window, actions, deferred, div, img, prelude::*, px,
 };
 use ui::{ContextMenu, ContextMenuEntry, ContextMenuSubmenu};
 use smallvec::SmallVec;
@@ -74,9 +72,6 @@ use renderer::{FrameFeed, FrameMessage, MenuFeed, MenuMessage, Renderer, ViewerI
 type HostMenuHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type HostCommandRegistry = Rc<RefCell<HashMap<CommandId, HostMenuHandler>>>;
 
-/// `ZED_EW_GIS_OPEN` — `1`/anything but `0` opens the viewer when Zed starts.
-pub const ENV_OPEN: &str = "ZED_EW_GIS_OPEN";
-
 /// Registers the startup override, if any. Called once from `zed::init`.
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
@@ -86,52 +81,6 @@ pub fn init(cx: &mut App) {
     })
     .detach();
 
-    if std::env::var(ENV_OPEN).is_ok_and(|value| value != "0") {
-        log::info!("[ew-gis] opening the viewer at startup ({ENV_OPEN})");
-        cx.defer(open);
-    }
-}
-
-/// Opens the EW GIS window, or focuses the one already open.
-///
-/// One window is enough, so a second `Help > ew-gis` activates the existing
-/// window instead of opening another.
-pub fn open(cx: &mut App) {
-    if let Some(existing) = cx
-        .windows()
-        .into_iter()
-        .find_map(|window| window.downcast::<EwGisView>())
-    {
-        if let Err(error) = existing.update(cx, |_, window, _| window.activate_window()) {
-            log::warn!("[ew-gis] could not focus the viewer window: {error}");
-        }
-        return;
-    }
-
-    let window_size = Size {
-        width: px(1280.),
-        height: px(720.),
-    };
-    let display_id = cx.active_display().map(|display| display.id());
-
-    let opened = cx.open_window(
-        WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("EW GIS".into()),
-                // The system title bar: this window draws no chrome of its own,
-                // so a transparent one would leave it with no close button.
-                appears_transparent: false,
-                traffic_light_position: None,
-            }),
-            window_bounds: Some(WindowBounds::centered(display_id, window_size, cx)),
-            window_min_size: Some(size(px(480.), px(270.))),
-            ..Default::default()
-        },
-        |window, cx| cx.new(|cx| EwGisView::new(window, cx)),
-    );
-    if let Err(error) = opened {
-        log::warn!("[ew-gis] could not open the viewer window: {error}");
-    }
 }
 
 /// 等待渲染线程完成命中测试的一次右键请求。
@@ -200,10 +149,6 @@ pub struct EwGisView {
 }
 
 impl EwGisView {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_focus(window, cx, true)
-    }
-
     /// Create the viewer. `take_focus` is false when it is embedded in a dock
     /// panel, so loading the panel at startup cannot steal focus from the editor.
     pub(crate) fn new_with_focus(

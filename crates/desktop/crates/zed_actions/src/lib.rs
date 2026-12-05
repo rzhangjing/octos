@@ -69,8 +69,6 @@ actions!(
         About,
         /// Opens the documentation website.
         OpenDocs,
-        /// Opens the EW GIS frame render test window.
-        OpenEwGis,
         /// Opens the EW GIS API test window.
         OpenEwGisTest,
         /// Opens the Burn model train/test window.
