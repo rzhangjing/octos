@@ -489,6 +489,13 @@ fn run(
                     viewer.resize(frame_width, frame_height);
                     log::info!("[ew-gis] frame target resized to {frame_width}x{frame_height}");
                 }
+            } else if matches!(
+                &input,
+                ViewerInput::MenuProbe { .. } | ViewerInput::MenuCommand { .. }
+            ) {
+                // The embedded dock uses the CPU readback loop; menu probes
+                // must be handled here too, not only in `run_shared`.
+                handle_menu_input(&mut viewer, &menu_tx, input);
             } else {
                 apply(&mut viewer, input);
             }

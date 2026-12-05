@@ -334,6 +334,9 @@ pub fn init(cx: &mut App) {
     .on_action(|_: &zed_actions::OpenEwGis, cx| {
         ew_gis::open(cx);
     })
+    .on_action(|_: &zed_actions::OpenEwGisTest, cx| {
+        ew_gis_test::open(cx);
+    })
     .on_action(|_: &zed_actions::OpenModelTest, cx| {
         model_test::open(cx);
     })
@@ -2895,6 +2898,19 @@ pub(crate) fn eager_load_active_theme_and_icon_theme(fs: Arc<dyn Fs>, cx: &mut A
             ReloadTarget::IconTheme => theme_settings::reload_icon_theme(cx),
         };
     }
+}
+
+// The bundled JetBrains keymap still names debugger actions. The desktop
+// debugger UI is not linked into this host, but the names must exist so the
+// default keymap can be parsed; the bindings stay inert. Keep the declarations
+// in a nested module so their `Start` type cannot shadow test-only actions.
+mod debugger_action_stubs {
+    use gpui::actions;
+
+    actions!(
+        debugger,
+        [Stop, Pause, StepInto, StepOver, StepOut, Continue, Start]
+    );
 }
 
 #[cfg(test)]
@@ -5975,6 +5991,8 @@ mod tests {
 
     #[gpui::test]
     async fn test_base_keymap(cx: &mut gpui::TestAppContext) {
+        use debugger_action_stubs::Start as DebuggerStart;
+
         let executor = cx.executor();
         let app_state = init_keymap_test(cx);
         let project = Project::test(app_state.fs.clone(), [], cx).await;
@@ -6098,7 +6116,7 @@ mod tests {
         window
             .update(cx, |_, _, cx| {
                 workspace.update(cx, |workspace, cx| {
-                    workspace.register_action(|_, _: &Start, _window, _cx| {});
+                    workspace.register_action(|_, _: &DebuggerStart, _window, _cx| {});
                     cx.notify();
                 });
             })
@@ -6108,7 +6126,7 @@ mod tests {
         assert_key_bindings_for(
             window.into(),
             cx,
-            vec![("backspace", &ActionB), ("f5", &Start)],
+            vec![("backspace", &ActionB), ("f5", &DebuggerStart)],
             line!(),
         );
     }
@@ -6273,17 +6291,13 @@ mod tests {
                 "assistant2",
                 "auto_update",
                 "branch_picker",
-                "bedrock",
                 "branches",
                 "buffer_search",
                 "call_hierarchy",
-                "channel_modal",
                 "cli",
                 "client",
                 "collab",
-                "collab_panel",
                 "command_palette",
-                "console",
                 "context_server",
                 "copilot",
                 "copilot_edit_predictions",
@@ -6291,9 +6305,13 @@ mod tests {
                 "debugger",
                 "dev",
                 "diagnostics",
+                "diff",
+                "dock",
                 "edit_prediction",
                 "editor",
                 "encoding_selector",
+                "ew_gis",
+                "ewfuse_hmi",
                 "feedback",
                 "file_finder",
                 "git",
@@ -6301,23 +6319,25 @@ mod tests {
                 "git_panel",
                 "git_picker",
                 "go_to_line",
+                "grid_layout",
                 "highlights_tree_view",
                 "icon_theme_selector",
                 "image_viewer",
                 "inline_assistant",
+                "input",
+                "inspector",
                 "journal",
                 "keymap_editor",
                 "keystroke_input",
                 "language_selector",
-                "welcome",
                 "line_ending_selector",
                 "lsp_command_selector",
                 "lsp_tool",
                 "markdown",
                 "menu",
                 "multi_workspace",
-                "new_process_modal",
                 "notebook",
+                "number_input",
                 "onboarding",
                 "outline",
                 "outline_panel",
@@ -6331,6 +6351,7 @@ mod tests {
                 "recent_projects",
                 "remote_debug",
                 "repl",
+                "root",
                 "search",
                 "settings_editor",
                 "settings_profile_selector",
@@ -6349,8 +6370,9 @@ mod tests {
                 "theme_selector",
                 "toast",
                 "toolchain",
-                "variable_list",
+                "ui",
                 "vim",
+                "welcome",
                 "which_key",
                 "window",
                 "workspace",

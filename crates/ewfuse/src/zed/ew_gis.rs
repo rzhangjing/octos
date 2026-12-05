@@ -53,10 +53,11 @@ use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::ViewerKey;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
-    Action, App, AppContext as _, AsyncWindowContext, Bounds, Context, Entity, EventEmitter,
-    ClipboardItem, DismissEvent, FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent, MouseButton,
-    ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta, Size, TitlebarOptions, WeakEntity,
-    Window, WindowBounds, WindowOptions, actions, anchored, deferred, div, img, prelude::*, px, size,
+    Action, AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, ClipboardItem, Context,
+    DismissEvent, Element, Entity, EventEmitter, FocusHandle, Focusable, ImageSource, IntoElement,
+    KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta,
+    Size, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions,
+    deferred, div, img, prelude::*, px, size,
 };
 use ui::{ContextMenu, ContextMenuEntry, ContextMenuSubmenu};
 use smallvec::SmallVec;
@@ -470,6 +471,92 @@ impl EwGisView {
 /// `WeakEntity::upgrade` returning `None` is the exit condition: it means the
 /// window was closed and the `Renderer` dropped, which also stops the render
 /// thread and end-of-streams the feed.
+/// Paint an already-built context menu above the map.
+///
+/// `ContextMenu` is created after an async renderer probe, so we cannot use
+/// `right_click_menu`'s own right-click trigger. This small element mirrors
+/// its layout/paint contract: request the deferred anchored menu as part of
+/// this layer, then paint it after the normal map contents.
+struct MenuLayer {
+    id: gpui::ElementId,
+    menu: Entity<ContextMenu>,
+}
+
+impl Element for MenuLayer {
+    type RequestLayoutState = Option<AnyElement>;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let position = window.mouse_position();
+        // The dock panel clips children that cross its right/bottom edge.
+        // Keep the popup inside a conservative safe area; clicks in the
+        // lower-right quadrant still open it next to the pointer.
+        let left = px(position.x.as_f32().clamp(8.0, 700.0));
+        let top = px(position.y.as_f32().clamp(8.0, 420.0));
+        let mut menu = deferred(
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .child(div().occlude().child(self.menu.clone())),
+        )
+        .with_priority(1)
+        .into_any();
+        let menu_layout = menu.request_layout(window, cx);
+        let mut style = gpui::Style::default();
+        style.position = gpui::Position::Absolute;
+        style.inset.left = px(0.).into();
+        style.inset.top = px(0.).into();
+        style.size.width = gpui::relative(1.).into();
+        style.size.height = gpui::relative(1.).into();
+        let layout = window.request_layout(style, [menu_layout], cx);
+        (layout, Some(menu))
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(menu) = request_layout.as_mut() {
+            menu.prepaint(window, cx);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(mut menu) = request_layout.take() {
+            menu.paint(window, cx);
+        }
+    }
+}
+
 async fn collect_frames(view: WeakEntity<EwGisView>, mut feed: FrameFeed, cx: &mut gpui::AsyncApp) {
     while let Some(message) = feed.next().await {
         let previous = view.update(cx, |view, cx| {
@@ -517,6 +604,7 @@ async fn collect_menus(
     cx: &mut gpui::AsyncApp,
 ) {
     while let Some(message) = feed.next().await {
+        eprintln!("[ew-gis] collector message");
         let _ = view.update(cx, |view, cx| {
             match message {
                 MenuMessage::Opened { token, menu } => {
@@ -785,6 +873,7 @@ impl Render for EwGisView {
         };
 
         div()
+            .relative()
             .size_full()
             .bg(gpui::black())
             .overflow_hidden()
@@ -794,31 +883,17 @@ impl Render for EwGisView {
             .track_focus(&self.focus_handle)
             .on_children_prepainted(cx.processor(
                 |view: &mut EwGisView, children: Vec<Bounds<Pixels>>, window, cx| {
-                    if let Some(bounds) = children.last().copied() {
+                    if let Some(bounds) = children.first().copied() {
                         view.observe_bounds(bounds, window, cx);
                     }
                 },
             ))
             .child(content)
             .when_some(self.context_menu.clone(), |root, menu| {
-                // 绝对定位的覆盖层不参与图片的 flex 布局；内部的 deferred
-                // 负责把菜单画在所有普通子元素之上。
-                root.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full()
-                        .child(
-                            deferred(
-                                anchored()
-                                    .snap_to_window_with_margin(px(8.))
-                                    .position(self.menu_anchor)
-                                    .child(div().occlude().child(menu)),
-                            )
-                            .with_priority(1),
-                        ),
-                )
+                root.child(MenuLayer {
+                    id: "ew-gis-menu-layer".into(),
+                    menu,
+                })
             })
             .on_mouse_down(MouseButton::Right, {
                 let input = input.clone();
@@ -1161,6 +1236,8 @@ fn frame_to_render_image(frame: FrameRgba) -> Arc<RenderImage> {
         bytes,
     } = frame;
 
+    // 渲染线程发布前已经把 RGBA 交换成 gpui 图集需要的 BGRA；这里不能再交换，
+    // 否则颜色会被二次翻转。
     let buffer: image::ImageBuffer<image::Rgba<u8>, Vec<u8>> =
         image::ImageBuffer::from_raw(width, height, bytes)
             // A size mismatch cannot be drawn; fall back to a black frame
@@ -1242,15 +1319,16 @@ mod tests {
             .unwrap();
     }
 
-    /// A readback frame becomes a single-frame `RenderImage` of the same size,
-    /// with red and blue swapped for GPUI's BGRA atlas and alpha untouched.
+    /// A frame already swizzled by the render thread becomes a single-frame
+    /// `RenderImage` of the same size without a second channel swap.
     #[test]
-    fn frames_map_to_render_images_with_swapped_channels() {
+    fn frames_map_to_render_images_without_a_second_channel_swap() {
         let frame = FrameRgba {
             width: 2,
             height: 1,
-            // Two pixels: (R,G,B,A) = (10,20,30,40) and (50,60,70,80).
-            bytes: vec![10, 20, 30, 40, 50, 60, 70, 80],
+            // The renderer has already converted RGBA to BGRA:
+            // (B,G,R,A) = (30,20,10,40) and (70,60,50,80).
+            bytes: vec![30, 20, 10, 40, 70, 60, 50, 80],
         };
         let image = frame_to_render_image(frame);
 
@@ -1260,7 +1338,7 @@ mod tests {
         assert_eq!(
             image.as_bytes(0),
             Some([30, 20, 10, 40, 70, 60, 50, 80].as_slice()),
-            "red and blue are swapped for the BGRA atlas, alpha is untouched"
+            "the render thread owns the one and only channel swap"
         );
     }
 
@@ -1300,8 +1378,9 @@ mod tests {
         );
         assert_eq!((centred.x.as_f32(), centred.y.as_f32()), (10.0, 20.0));
 
-        // A window twice as wide (but the same height): the image starts 640 px
-        // in, so a point 100 px into the image is the frame's 100 px.
+        // A window twice as wide (but the same height): `Cover` scales the
+        // 1280x720 frame to 2560x1440, so the 740 px point is 370 frame px in
+        // and the vertical crop offsets y by 360 before the 2x scale.
         let wide = viewer_position(
             gpui::point(px(640.0 + 100.0), px(50.0)),
             Size {
@@ -1311,7 +1390,7 @@ mod tests {
             frame,
             1.0,
         );
-        assert_eq!((wide.x.as_f32(), wide.y.as_f32()), (100.0, 50.0));
+        assert_eq!((wide.x.as_f32(), wide.y.as_f32()), (370.0, 205.0));
 
         // At 2x, the same logical point is twice as far into the physical frame.
         let hidpi = viewer_position(
