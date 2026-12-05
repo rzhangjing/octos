@@ -8609,6 +8609,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ew_gis_test"
+version = "2.0.3-rc.13"
+dependencies = [
+ "ew_gis",
+]
+
+[[package]]
 name = "ewfuse"
 version = "1.31.0"
 dependencies = [
@@ -8660,6 +8667,7 @@ dependencies = [
  "env_logger 0.11.9",
  "etw_tracing",
  "ew_gis",
+ "ew_gis_test",
  "ewfuse_hmi",
  "extension",
  "extension_host",
