@@ -1,7 +1,7 @@
 //! Area polygon APIs.
 
 use crate::{
-    fixtures::{apply_common, apply_fill_style, document, geometry, layer},
+    fixtures::{apply_common, apply_fill_style, document, geometry, layer, positions},
     harness::{Case, CaseResult, Category, Run, Settings},
 };
 use ew_gis::scene::plot::PlotElement;
@@ -27,16 +27,17 @@ fn run(settings: &Settings) -> CaseResult {
     let mut document = document();
     let layer = layer(&document);
     let vertices = settings.vertices.max(3);
-    for index in 0..settings.count.max(1) {
-        let offset = index as f64 * 0.01;
-        let radius = settings.f64("radius_deg", 0.01);
+    let radius = settings.f64("radius_m", 30_000.0) / 111_320.0;
+    let rotation = settings.f64("rotation_deg", 0.0).to_radians();
+    for [lon, lat] in positions(
+        settings,
+        settings.f64("lon", 116.0),
+        settings.f64("lat", 39.0),
+    ) {
         let ring = (0..vertices)
             .map(|vertex| {
-                let angle = std::f64::consts::TAU * vertex as f64 / vertices as f64;
-                [
-                    settings.f64("lon", 116.01) + offset + angle.cos() * radius,
-                    settings.f64("lat", 39.01) + angle.sin() * radius,
-                ]
+                let angle = rotation + std::f64::consts::TAU * vertex as f64 / vertices as f64;
+                [lon + angle.cos() * radius, lat + angle.sin() * radius]
             })
             .collect();
         let id = document.add_area(layer, ring);

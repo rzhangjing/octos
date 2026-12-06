@@ -123,6 +123,63 @@ pub fn apply_fill_style(document: &mut PlotDocument, id: ElementId, style: FillS
     }
 }
 
+/// Deterministic batch positions for a page's batch form.
+///
+/// `layout`, `spacing_m`, `jitter_m` and `seed` all come from the element
+/// page schema, so changing the batch section changes the actual fixtures.
+pub fn positions(settings: &Settings, lon: f64, lat: f64) -> Vec<[f64; 2]> {
+    let count = settings.count.max(1);
+    let spacing = settings.f64("spacing_m", 2000.0) / 111_320.0;
+    let jitter = settings.f64("jitter_m", 0.0) / 111_320.0;
+    let layout = settings
+        .values
+        .get("layout")
+        .map(String::as_str)
+        .unwrap_or("row");
+    let mut seed = settings.seed.max(1);
+    let mut random = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((seed >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+    };
+    (0..count)
+        .map(|index| {
+            let (dx, dy) = match layout {
+                "grid" => {
+                    let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
+                    (
+                        (index % columns) as f64 * spacing.max(1e-6),
+                        (index / columns) as f64 * spacing.max(1e-6),
+                    )
+                }
+                "random" => (
+                    random() * spacing.max(1e-6) * count as f64,
+                    random() * spacing.max(1e-6) * count as f64,
+                ),
+                _ => (index as f64 * spacing.max(1e-6), 0.0),
+            };
+            [lon + dx + random() * jitter, lat + dy + random() * jitter]
+        })
+        .collect()
+}
+
+/// Offsets applied to a common style for alternating/random batch styles.
+pub fn batch_color(settings: &Settings, base: [f32; 4], index: usize) -> [f32; 4] {
+    match settings
+        .values
+        .get("batch_style")
+        .map(String::as_str)
+        .unwrap_or("same")
+    {
+        "alternate" if index % 2 == 1 => [base[2], base[0], base[1], base[3]],
+        "random" => {
+            let shift = ((index * 37) % 100) as f32 / 100.0;
+            [shift, base[1], 1.0 - shift, base[3]]
+        }
+        _ => base,
+    }
+}
 /// Set a point shape by encoded index.
 pub fn point_shape(value: usize) -> PointShape {
     match value {

@@ -16,9 +16,14 @@
 //! ```
 
 pub mod fixtures;
+pub mod forms;
 pub mod harness;
 pub mod suites;
 
+pub use forms::{
+    ChoiceOption, ElementPage, FieldKind, FieldSpec, FormState, SectionSpec, element_page,
+    element_pages,
+};
 pub use harness::{
     Case, CaseOutcome, CaseResult, Category, Check, Run, Settings, SuiteReport, assert_all,
     run_all, run_case, run_category,
@@ -83,6 +88,48 @@ mod tests {
                 "category {:?} has no cases",
                 category
             );
+        }
+    }
+    #[test]
+    fn every_element_has_a_detailed_form_page() {
+        let pages = element_pages();
+        assert_eq!(pages.len(), 12, "one page per plotting element");
+        for page in pages {
+            assert!(page.sections.len() >= 4, "{} sections", page.title);
+            let mut keys = std::collections::HashSet::new();
+            for field in page.fields() {
+                assert!(
+                    keys.insert(field.key.as_str()),
+                    "{} duplicate {}",
+                    page.title,
+                    field.key
+                );
+                assert!(
+                    !field.label.is_empty(),
+                    "{} field {}",
+                    page.title,
+                    field.key
+                );
+            }
+            for required in [
+                "count",
+                "layout",
+                "spacing_m",
+                "seed",
+                "fill_rgba",
+                "stroke_px",
+            ] {
+                assert!(
+                    page.field(required).is_some(),
+                    "{} missing {}",
+                    page.title,
+                    required
+                );
+            }
+            let form = page.defaults();
+            let settings = form.to_settings();
+            assert_eq!(settings.count, 4);
+            assert!(settings.values.contains_key("batch_style"));
         }
     }
 }

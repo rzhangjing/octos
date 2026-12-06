@@ -1,7 +1,7 @@
 //! Point element APIs.
 
 use crate::{
-    fixtures::{apply_common, as_point, document, geometry, layer, point_shape},
+    fixtures::{apply_common, as_point, document, geometry, layer, point_shape, positions},
     harness::{Case, CaseResult, Category, Run, Settings},
 };
 use ew_gis::scene::plot::{Element, PlotElement, SelectionMode};
@@ -67,9 +67,13 @@ fn create(settings: &Settings) -> CaseResult {
     let mut run = Run::default();
     let mut document = document();
     let layer = layer(&document);
-    for index in 0..settings.count.max(1) {
-        let lon = settings.f64("lon", 116.0) + index as f64 * 0.01;
-        let lat = settings.f64("lat", 39.0);
+    let positions = positions(
+        settings,
+        settings.f64("lon", 116.0),
+        settings.f64("lat", 39.0),
+    );
+    let first = positions[0];
+    for (index, [lon, lat]) in positions.into_iter().enumerate() {
         let size = settings.f32("size_px", 8.0);
         let id = document.add_point(layer, lon, lat, size);
         if let Some(PlotElement::Point(point)) = document.element_mut(id) {
@@ -80,13 +84,8 @@ fn create(settings: &Settings) -> CaseResult {
     run.eq("元素数量", document.elements().len(), settings.count.max(1));
     let id = document.elements()[0].id();
     let point = as_point(&document, id).expect("point");
-    run.close(
-        "经度",
-        point.position()[0],
-        settings.f64("lon", 116.0),
-        1e-9,
-    );
-    run.close("纬度", point.position()[1], settings.f64("lat", 39.0), 1e-9);
+    run.close("经度", point.position()[0], first[0], 1e-9);
+    run.close("纬度", point.position()[1], first[1], 1e-9);
     run.close(
         "尺寸",
         point.size_px as f64,

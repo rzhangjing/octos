@@ -12,6 +12,7 @@ without a window server.
 src/
   lib.rs              public entry points + package smoke tests
   harness.rs          Case / Category / Settings / Run / SuiteReport / run_*
+  forms.rs            ElementPage / FieldSpec / FormState + 12 detailed pages
   fixtures.rs         document builders, styles, geometry and shared helpers
   suites/
     app.rs            Config 默认值 + SceneMode
@@ -52,6 +53,26 @@ Each `Case` carries:
 `CaseResult` is a list of named checks with pass/fail and optional detail.
 `run_case` catches panics, so one bad case cannot hide the rest.
 
+## Element test pages
+
+`forms.rs` defines one `ElementPage` for every plotting element. Every page has
+four sections:
+
+- `几何 / 元素参数`: all geometry/parameter setters for that element.
+- `样式`: enabled/visible/order, fill RGBA/pattern, stroke RGBA/width, dash.
+- `批量设置`: count, seed, row/grid/random layout, spacing, jitter, batch style.
+- `测试选项`: high-detail and per-check switches.
+
+The desktop window generates its forms from these pages. `FormState` is the
+single source of truth for both CLI runs and the GPUI widgets:
+
+```text
+FormState -> Settings -> run_category(page.category, settings)
+```
+
+Every field key is documented by `FieldSpec::key`; the UI shows both the label
+and the key so a result can be traced back to the form.
+
 ## Run
 
 ```text
@@ -59,6 +80,8 @@ cargo test -p ew_gis_test
 cargo run -p ew_gis_test -- --list
 cargo run -p ew_gis_test
 cargo run -p ew_gis_test -- --category point
+cargo run -p ew_gis_test -- --pages
+cargo run -p ew_gis_test -- --category 点 --form 点 --set shape=2 --set count=3
 ```
 
 ## Desktop window

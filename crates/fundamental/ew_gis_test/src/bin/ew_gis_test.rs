@@ -6,7 +6,9 @@
 //! cargo run -p ew_gis_test -- --category point
 //! ```
 
-use ew_gis_test::{Category, Settings, all_cases, run_all, run_category};
+use ew_gis_test::{
+    Category, Settings, all_cases, element_page, element_pages, run_all, run_category,
+};
 
 fn main() {
     let mut settings = Settings::default();
@@ -25,6 +27,51 @@ fn main() {
                     );
                 }
                 return;
+            }
+            "--pages" => {
+                for page in element_pages() {
+                    println!("{}  ({})", page.title, page.category.label());
+                    for section in &page.sections {
+                        println!("  {}: {} fields", section.title, section.fields.len());
+                        for field in &section.fields {
+                            println!("    {:<20} {}", field.key, field.label);
+                        }
+                    }
+                }
+                return;
+            }
+            "--set" => {
+                index += 1;
+                let Some(pair) = args.get(index) else {
+                    eprintln!("--set requires key=value");
+                    std::process::exit(2);
+                };
+                let Some((key, value)) = pair.split_once('=') else {
+                    eprintln!("--set requires key=value");
+                    std::process::exit(2);
+                };
+                settings.values.insert(key.to_owned(), value.to_owned());
+            }
+            "--form" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    eprintln!("--form requires a category name");
+                    std::process::exit(2);
+                };
+                let Some(category) = Category::ALL
+                    .into_iter()
+                    .find(|candidate| candidate.label() == value.as_str())
+                else {
+                    eprintln!("unknown category {value:?}");
+                    std::process::exit(2);
+                };
+                if let Some(page) = element_page(category) {
+                    for field in page.fields() {
+                        settings
+                            .values
+                            .insert(field.key.clone(), field.default.clone());
+                    }
+                }
             }
             "--category" => {
                 index += 1;
