@@ -29,11 +29,13 @@ fn run(settings: &Settings) -> CaseResult {
     let mut result = Run::default();
     let mut document = document();
     let layer = layer(&document);
-    for [lon, lat] in positions(
+    let positions = positions(
         settings,
         settings.f64("lon", 116.0),
         settings.f64("lat", 39.0),
-    ) {
+    );
+    let first = positions[0];
+    for [lon, lat] in positions {
         let id = document.add_rectangle(
             layer,
             lon,
@@ -51,12 +53,7 @@ fn run(settings: &Settings) -> CaseResult {
     let built = geometry(&document);
     result.check("矩形填充非空", !built.fill.is_empty());
     if let Some(PlotElement::Rectangle(rectangle)) = document.elements().first() {
-        result.close(
-            "中心经度",
-            rectangle.position()[0],
-            settings.f64("lon", 116.0),
-            1e-9,
-        );
+        result.close("中心经度", rectangle.position()[0], first[0], 1e-9);
         result.check("矩形环非空", !rectangle.ring().is_empty());
     }
     result.finish()

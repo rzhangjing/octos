@@ -553,6 +553,8 @@ pub struct Viewer {
     pub mode: SceneMode,
     /// MVT 叠加层合并所基于的静态标绘图形（演示 + 导入）。
     pub base_shapes: DemoShapes,
+    /// Whether the 32x32 stress-test icon grid is drawn.
+    icon_demo: bool,
     /// 最后一次光标位置，使用查看器自己的像素坐标系。
     cursor: Option<[f32; 2]>,
     /// 当前按住的按键。左键平移/环绕（除非抓住了图形），中键改变视点高度。
@@ -1389,7 +1391,11 @@ impl Viewer {
         });
         if layers_on {
             document.import_shapes(&base_shapes);
-            document.populate_layer_demo();
+            // Layer demos are separate from `DemoShapes` and were added
+            // unconditionally here; respect the host's clean-view request.
+            if options.demo {
+                document.populate_layer_demo();
+            }
         }
         let has_layers = !document.elements().is_empty();
         let mut plot = if has_imports || !options.demo || mvt_source.is_some() || has_layers {
@@ -1463,6 +1469,7 @@ impl Viewer {
             globe_camera: GlobeCamera::default(),
             mode: options.mode,
             base_shapes,
+            icon_demo: options.demo,
             cursor: None,
             drag_button: None,
             globe_grab: None,
@@ -3302,8 +3309,12 @@ impl Viewer {
                     gpu.height as f64,
                 );
                 self.renderer.upload_tiles(gpu, &self.plane);
-                self.icons.update(gpu, &self.plane_camera, time);
-                self.renderer.set_icon_count(ICON_COUNT);
+                if self.icon_demo {
+                    self.icons.update(gpu, &self.plane_camera, time);
+                    self.renderer.set_icon_count(ICON_COUNT);
+                } else {
+                    self.renderer.set_icon_count(0);
+                }
                 let view_proj = self.plane_camera.view_proj(gpu.aspect());
                 self.renderer
                     .set_plane_camera(gpu, view_proj, self.plane_camera.eye());
@@ -3378,14 +3389,18 @@ impl Viewer {
                     gpu.height as f64,
                 );
                 // 地球锚定图标：用切线基 + 三轴局部旋转，使图标贴合球面法线。
-                self.icons.update_globe(
-                    gpu,
-                    &self.globe_camera,
-                    self.globe.ellipsoid(),
-                    gpu.height as f64,
-                    time,
-                );
-                self.renderer.set_icon_count(ICON_COUNT);
+                if self.icon_demo {
+                    self.icons.update_globe(
+                        gpu,
+                        &self.globe_camera,
+                        self.globe.ellipsoid(),
+                        gpu.height as f64,
+                        time,
+                    );
+                    self.renderer.set_icon_count(ICON_COUNT);
+                } else {
+                    self.renderer.set_icon_count(0);
+                }
                 self.renderer
                     .set_globe_camera(gpu, view.view_proj_f32(), view.eye_relative);
                 // 3D 下 MVT 是可选的：四叉树叶节点就是可见集合，其数量在请求

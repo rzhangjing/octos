@@ -7,10 +7,11 @@
 
 use std::{collections::HashMap, time::Duration};
 
+use super::ew_gis::{broadcast_clear_test_elements, broadcast_test_elements};
 use editor::Editor;
 use ew_gis_test::{
     Category, ElementPage, FieldKind, FieldSpec, FormState, Settings, SuiteReport, element_page,
-    element_pages, run_category,
+    element_pages, preview_elements, run_category,
 };
 use gpui::{
     App, AppContext as _, Context, IntoElement, Render, ScrollHandle, TitlebarOptions, Window,
@@ -21,6 +22,12 @@ use ui_input::InputField;
 
 /// `ZED_EW_GIS_TEST_OPEN=1` opens the test window at startup.
 pub const ENV_OPEN: &str = "ZED_EW_GIS_TEST_OPEN";
+
+/// Add preview scenes to the viewer in small batches. A single 4000-element
+/// input forces one huge geometry rebuild; chunking lets the renderer publish
+/// frames between batches while the UI stays responsive.
+const PREVIEW_CHUNK: usize = 500;
+const PREVIEW_CHUNK_DELAY_MS: u64 = 8;
 
 struct PageState {
     form: FormState,
@@ -38,6 +45,20 @@ impl PageState {
             status: format!("{}：修改参数后点击运行。", page.title),
         }
     }
+}
+
+async fn send_preview_in_chunks(
+    preview: Vec<ew_gis::scene::plot::PlotElement>,
+    cx: &mut gpui::AsyncApp,
+) -> usize {
+    let mut panels = 0;
+    for chunk in preview.chunks(PREVIEW_CHUNK) {
+        panels = broadcast_test_elements(chunk.to_vec());
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(PREVIEW_CHUNK_DELAY_MS))
+            .await;
+    }
+    panels
 }
 
 /// Test bench window state.
@@ -112,49 +133,104 @@ impl EwGisTestView {
 
     fn run_active(&mut self, cx: &mut Context<Self>) {
         self.sync_inputs(cx);
-        if element_page(self.active).is_some() {
-            let settings = self
-                .pages
-                .get(&self.active)
-                .map(|state| state.form.to_settings())
-                .unwrap_or_default();
-            let report = run_category(self.active, &settings);
-            if let Some(state) = self.pages.get_mut(&self.active) {
-                state.status = format!(
-                    "{} cases · {} passed / {} failed",
-                    report.outcomes.len(),
-                    report.passed(),
-                    report.failed()
-                );
-                state.report = Some(report);
-            }
-        } else {
-            let report = run_category(self.active, &self.core_settings);
+        let category = self.active;
+        let settings = self
+            .pages
+            .get(&category)
+            .map(|state| state.form.to_settings())
+            .unwrap_or_default();
+        if element_page(category).is_none() {
+            let report = run_category(category, &self.core_settings);
             self.core_report = Some(report);
+            cx.notify();
+            return;
+        }
+
+        if let Some(state) = self.pages.get_mut(&category) {
+            state.status = "运行中…".to_owned();
         }
         cx.notify();
+
+        cx.spawn(async move |weak, cx| {
+            let run_settings = settings.clone();
+            let report = cx
+                .background_spawn(async move { run_category(category, &run_settings) })
+                .await;
+            let preview_settings = settings;
+            let preview = cx
+                .background_spawn(async move { preview_elements(category, &preview_settings) })
+                .await;
+            let added = send_preview_in_chunks(preview, cx).await;
+            cx.update(|cx| {
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                view.update(cx, |view, cx| {
+                    if let Some(state) = view.pages.get_mut(&category) {
+                        state.status = format!(
+                            "{} cases · {} passed / {} failed · 已追加到 {} 个面板",
+                            report.outcomes.len(),
+                            report.passed(),
+                            report.failed(),
+                            added
+                        );
+                        state.report = Some(report);
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
     }
 
     fn run_all_elements(&mut self, cx: &mut Context<Self>) {
         self.sync_inputs(cx);
+        let mut tasks = Vec::new();
         for page in element_pages() {
             let settings = self
                 .pages
                 .get(&page.category)
                 .map(|state| state.form.to_settings())
                 .unwrap_or_default();
-            let report = run_category(page.category, &settings);
             if let Some(state) = self.pages.get_mut(&page.category) {
-                state.status = format!(
-                    "{} cases · {} passed / {} failed",
-                    report.outcomes.len(),
-                    report.passed(),
-                    report.failed()
-                );
-                state.report = Some(report);
+                state.status = "运行中…".to_owned();
             }
+            tasks.push((page.category, settings));
         }
         cx.notify();
+
+        cx.spawn(async move |weak, cx| {
+            for (category, settings) in tasks {
+                let run_settings = settings.clone();
+                let report = cx
+                    .background_spawn(async move { run_category(category, &run_settings) })
+                    .await;
+                let preview_settings = settings;
+                let preview = cx
+                    .background_spawn(async move { preview_elements(category, &preview_settings) })
+                    .await;
+                let added = send_preview_in_chunks(preview, cx).await;
+                cx.update(|cx| {
+                    let Some(view) = weak.upgrade() else {
+                        return;
+                    };
+                    view.update(cx, |view, cx| {
+                        if let Some(state) = view.pages.get_mut(&category) {
+                            state.status = format!(
+                                "{} cases · {} passed / {} failed · 已追加到 {} 个面板",
+                                report.outcomes.len(),
+                                report.passed(),
+                                report.failed(),
+                                added
+                            );
+                            state.report = Some(report);
+                        }
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
     }
 
     fn reset_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -174,6 +250,16 @@ impl EwGisTestView {
         }
         state.report = None;
         state.status = "已恢复默认值。".to_owned();
+        cx.notify();
+    }
+
+    fn clear_all_test_content(&mut self, cx: &mut Context<Self>) {
+        broadcast_clear_test_elements();
+        for state in self.pages.values_mut() {
+            state.report = None;
+            state.status = "已清除 EW GIS 测试内容。".to_owned();
+        }
+        self.core_report = None;
         cx.notify();
     }
 
@@ -486,7 +572,8 @@ impl EwGisTestView {
                     )
                     .child(self.action_button("运行本页", Action::Run, cx))
                     .child(self.action_button("重置表单", Action::Reset, cx))
-                    .child(self.action_button("运行全部元素页", Action::RunAll, cx)),
+                    .child(self.action_button("运行全部元素页", Action::RunAll, cx))
+                    .child(self.action_button("清除全部测试内容", Action::Clear, cx)),
             )
             .child(
                 div()
@@ -515,6 +602,7 @@ enum Action {
     Run,
     RunAll,
     Reset,
+    Clear,
 }
 
 impl EwGisTestView {
@@ -536,6 +624,7 @@ impl EwGisTestView {
                 Action::Run => view.run_active(cx),
                 Action::RunAll => view.run_all_elements(cx),
                 Action::Reset => view.reset_active(window, cx),
+                Action::Clear => view.clear_all_test_content(cx),
             }))
             .child(label)
             .into_any_element()
@@ -599,6 +688,13 @@ impl Render for EwGisTestView {
             )
             .child(
                 div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(self.action_button("清除全部测试内容", Action::Clear, cx)),
+            )
+            .child(
+                div()
                     .text_sm()
                     .text_color(gpui::rgb(0x8a8f99))
                     .child("标绘元素"),
@@ -643,6 +739,9 @@ pub fn open(cx: &mut App) {
             traffic_light_position: None,
         }),
         window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(900.)), cx)),
+        // The test bench is auxiliary: opening it must not take keyboard/wheel
+        // focus away from the EW GIS map. Clicking a field focuses it normally.
+        focus: false,
         kind: WindowKind::Normal,
         app_id: Some(ReleaseChannel::global(cx).app_id().to_owned()),
         ..Default::default()

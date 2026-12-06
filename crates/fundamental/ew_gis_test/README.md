@@ -73,6 +73,14 @@ FormState -> Settings -> run_category(page.category, settings)
 Every field key is documented by `FieldSpec::key`; the UI shows both the label
 and the key so a result can be traced back to the form.
 
+## Live EW GIS preview
+
+Every element-page run builds a preview scene with `preview::preview_elements`
+and broadcasts it to every open integrated EW GIS panel. Preview elements are
+placed on a dedicated `EW GIS Tests` layer, so runs accumulate across clicks.
+The test lab's **清除全部测试内容** button clears only that layer; user and demo
+plots are left untouched.
+
 ## Run
 
 ```text

@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 use ew_gis::gpu::shared::{SharedFrame, SharedTarget};
 use ew_gis::menu::{CommandId, MenuModifiers, MenuPointer, MenuProvider, MenuTarget, ResolvedMenu};
 use ew_gis::scene::SceneMode;
+use ew_gis::scene::plot::LayerId;
+use ew_gis::scene::plot::element::Element;
 use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::{Viewer, ViewerKey, ViewerOptions};
 use futures::StreamExt as _;
@@ -274,6 +276,12 @@ pub enum ViewerInput {
         name: String,
         enabled: bool,
     },
+    /// Append preview plots built by the element test pages.
+    AddTestElements {
+        elements: std::sync::Arc<Vec<ew_gis::scene::plot::PlotElement>>,
+    },
+    /// Remove all preview plots added by the test pages.
+    ClearTestElements,
     Resize {
         width: u32,
         height: u32,
@@ -385,6 +393,9 @@ fn new_viewer(width: u32, height: u32) -> Result<Viewer, String> {
         width,
         height,
         mode: SceneMode::Plane,
+        // The integrated panel is a clean operational view. The old demo
+        // shapes looked like accumulated test plots and made the map unusable.
+        demo: false,
         backends,
         ..ViewerOptions::default()
     };
@@ -466,6 +477,7 @@ fn run(
     let mut window_started = Instant::now();
     let mut window_frames = 0u32;
     let mut menu_open: Option<(u64, u64)> = None;
+    let mut test_layer: Option<LayerId> = None;
     let mut measured_frames = 0u64;
     let mut reported_frames = 0u64;
     let mut report_from = Instant::now();
@@ -500,7 +512,7 @@ fn run(
                 handle_menu_input(&mut viewer, &menu_tx, input);
                 menu_open = probe_token.map(|token| (token, revision));
             } else {
-                apply(&mut viewer, input);
+                apply(&mut viewer, input, &mut test_layer);
             }
         }
 
@@ -631,6 +643,7 @@ fn run_shared(
     let mut measured_from = Instant::now();
     let mut pending_resize: Option<(u32, u32)> = None;
     let mut menu_open: Option<(u64, u64)> = None;
+    let mut test_layer: Option<LayerId> = None;
     while running.load(Ordering::Relaxed) {
         while let Ok(event) = input.try_recv() {
             match event {
@@ -655,7 +668,7 @@ fn run_shared(
                         handle_menu_input(viewer, &menu_tx, other);
                         menu_open = probe_token.map(|token| (token, revision));
                     } else {
-                        apply(viewer, other);
+                        apply(viewer, other, &mut test_layer);
                     }
                 }
             }
@@ -768,7 +781,7 @@ fn handle_menu_input(
     }
 }
 
-fn apply(viewer: &mut Viewer, input: ViewerInput) {
+fn apply(viewer: &mut Viewer, input: ViewerInput, test_layer: &mut Option<LayerId>) {
     match input {
         ViewerInput::Cursor { x, y } => viewer.mouse_move(x, y),
         ViewerInput::MouseDown { x, y } => viewer.mouse_down(x, y),
@@ -788,6 +801,32 @@ fn apply(viewer: &mut Viewer, input: ViewerInput) {
         }
         ViewerInput::SetMenuCapability { name, enabled } => {
             viewer.set_menu_capability(name, enabled);
+        }
+        ViewerInput::AddTestElements { elements } => {
+            let layer = match *test_layer {
+                Some(layer) => layer,
+                None => {
+                    let layer = viewer
+                        .document_mut()
+                        .layers_mut()
+                        .add_layer("EW GIS Tests", 1_000);
+                    *test_layer = Some(layer);
+                    layer
+                }
+            };
+            let mut elements =
+                std::sync::Arc::try_unwrap(elements).unwrap_or_else(|elements| (*elements).clone());
+            for element in &mut elements {
+                element.set_layer(layer);
+            }
+            let count = viewer.document_mut().add_elements(elements).len();
+            log::info!("[ew-gis] added {count} test preview element(s)");
+        }
+        ViewerInput::ClearTestElements => {
+            if let Some(layer) = *test_layer {
+                viewer.document_mut().clear_layer(layer);
+            }
+            log::info!("[ew-gis] cleared test preview elements");
         }
     }
 }

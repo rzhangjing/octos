@@ -30,11 +30,13 @@ fn run(settings: &Settings) -> CaseResult {
     let mut result = Run::default();
     let mut document = document();
     let layer = layer(&document);
-    for [lon, lat] in positions(
+    let positions = positions(
         settings,
         settings.f64("lon", 116.0),
         settings.f64("lat", 39.0),
-    ) {
+    );
+    let first = positions[0];
+    for [lon, lat] in positions {
         let id = document.add_sector(
             layer,
             lon,
@@ -53,12 +55,7 @@ fn run(settings: &Settings) -> CaseResult {
     result.check("扇区填充非空", !built.fill.is_empty());
     result.check("扇区描边非空", !built.lines.is_empty());
     if let Some(PlotElement::Sector(sector)) = document.elements().first() {
-        result.close(
-            "圆心经度",
-            sector.position()[0],
-            settings.f64("lon", 116.0),
-            1e-9,
-        );
+        result.close("圆心经度", sector.position()[0], first[0], 1e-9);
         result.check("扇区环非空", !sector.ring().is_empty());
         result.check("非整圆", !sector.is_full_circle());
     }

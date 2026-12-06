@@ -18,6 +18,7 @@
 pub mod fixtures;
 pub mod forms;
 pub mod harness;
+pub mod preview;
 pub mod suites;
 
 pub use forms::{
@@ -28,6 +29,7 @@ pub use harness::{
     Case, CaseOutcome, CaseResult, Category, Check, Run, Settings, SuiteReport, assert_all,
     run_all, run_case, run_category,
 };
+pub use preview::preview_elements;
 
 /// Return every registered case in display order.
 pub fn all_cases() -> Vec<Case> {
@@ -130,6 +132,18 @@ mod tests {
             let settings = form.to_settings();
             assert_eq!(settings.count, 4);
             assert!(settings.values.contains_key("batch_style"));
+        }
+    }
+    #[test]
+    fn every_element_page_builds_a_preview_scene() {
+        for page in element_pages() {
+            let settings = page.defaults().to_settings();
+            let elements = preview_elements(page.category, &settings);
+            assert!(
+                !elements.is_empty(),
+                "{} produced no preview elements",
+                page.title
+            );
         }
     }
 }

@@ -28,11 +28,13 @@ fn run(settings: &Settings) -> CaseResult {
     let mut result = Run::default();
     let mut document = document();
     let layer = layer(&document);
-    for [lon, lat] in positions(
+    let positions = positions(
         settings,
         settings.f64("lon", 116.0),
         settings.f64("lat", 39.0),
-    ) {
+    );
+    let first = positions[0];
+    for [lon, lat] in positions {
         let id = document.add_arc(
             layer,
             lon,
@@ -55,12 +57,7 @@ fn run(settings: &Settings) -> CaseResult {
     let built = geometry(&document);
     result.check("圆弧线几何非空", !built.lines.is_empty());
     if let Some(PlotElement::Arc(arc)) = document.elements().first() {
-        result.close(
-            "圆心经度",
-            arc.position()[0],
-            settings.f64("lon", 116.0),
-            1e-9,
-        );
+        result.close("圆心经度", arc.position()[0], first[0], 1e-9);
         result.check("圆弧路径非空", !arc.path().is_empty());
     }
     result.finish()

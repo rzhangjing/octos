@@ -29,11 +29,13 @@ fn run(settings: &Settings) -> CaseResult {
     let mut result = Run::default();
     let mut document = document();
     let layer = layer(&document);
-    for [lon, lat] in positions(
+    let positions = positions(
         settings,
         settings.f64("lon", 116.0),
         settings.f64("lat", 39.0),
-    ) {
+    );
+    let first = positions[0];
+    for [lon, lat] in positions {
         let id = document.add_ellipse(
             layer,
             lon,
@@ -52,12 +54,7 @@ fn run(settings: &Settings) -> CaseResult {
     result.check("椭圆填充非空", !built.fill.is_empty());
     result.check("椭圆描边非空", !built.lines.is_empty());
     if let Some(PlotElement::Ellipse(ellipse)) = document.elements().first() {
-        result.close(
-            "椭圆中心经度",
-            ellipse.position()[0],
-            settings.f64("lon", 116.0),
-            1e-9,
-        );
+        result.close("椭圆中心经度", ellipse.position()[0], first[0], 1e-9);
         result.check("椭圆环非空", !ellipse.ring().is_empty());
     }
     result.finish()

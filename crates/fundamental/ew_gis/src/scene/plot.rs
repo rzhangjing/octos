@@ -593,7 +593,7 @@ pub const DEMO_SECTOR_END_DEG: f64 = 120.0;
 ///
 /// 72 段对应每 5° 一段，在演示半径下弦高只有几十米；再密会显著
 /// 增加顶点数而对画质几乎没有帮助。
-const CIRCLE_SEGMENTS: usize = 72;
+const CIRCLE_SEGMENTS: usize = 32;
 /// 每个填充扇的同心环层数。
 ///
 /// 单层扇形在 250 km 半径处的弦高约 800 m，三层可降到约 100 m；

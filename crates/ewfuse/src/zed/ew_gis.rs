@@ -42,7 +42,7 @@ mod renderer;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ew_gis::menu::{
@@ -55,10 +55,11 @@ use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::ViewerKey;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
-    Action, AnyElement, App, AppContext as _, AsyncWindowContext, Bounds, ClipboardItem, Context,
-    DismissEvent, Element, Entity, EventEmitter, FocusHandle, Focusable, ImageSource, IntoElement,
-    KeyDownEvent, LayoutId, MouseButton, ObjectFit, Pixels, Point, Render, RenderImage,
-    ScrollDelta, Size, WeakEntity, Window, actions, deferred, div, img, prelude::*, px,
+    Action, Anchor, AnchoredPositionMode, AnyElement, App, AppContext as _, AsyncWindowContext,
+    AvailableSpace, Bounds, ClipboardItem, Context, DismissEvent, Element, Entity, EventEmitter,
+    FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta, Size, WeakEntity, Window, actions,
+    anchored, div, img, prelude::*, px,
 };
 use smallvec::SmallVec;
 use ui::IconName;
@@ -74,6 +75,69 @@ use renderer::{FrameFeed, FrameMessage, MenuFeed, MenuMessage, Renderer, ViewerI
 
 type HostMenuHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type HostCommandRegistry = Rc<RefCell<HashMap<CommandId, HostMenuHandler>>>;
+
+/// Renderer inputs of every live EW GIS view in this process.
+///
+/// The element test lab is a separate GPUI window. Keeping only the sender
+/// avoids cross-window entity lookup and lets the test lab append preview
+/// plots to the integrated dock panel.
+static TEST_INPUTS: OnceLock<Mutex<Vec<UnboundedSender<ViewerInput>>>> = OnceLock::new();
+static TEST_PENDING: OnceLock<Mutex<Vec<ew_gis::scene::plot::PlotElement>>> = OnceLock::new();
+
+fn test_inputs() -> &'static Mutex<Vec<UnboundedSender<ViewerInput>>> {
+    TEST_INPUTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn test_pending() -> &'static Mutex<Vec<ew_gis::scene::plot::PlotElement>> {
+    TEST_PENDING.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn register_test_input(input: &UnboundedSender<ViewerInput>) {
+    if let Ok(mut pending) = test_pending().lock() {
+        if !pending.is_empty() {
+            let elements = std::mem::take(&mut *pending);
+            let _ = input.unbounded_send(ViewerInput::AddTestElements {
+                elements: Arc::new(elements),
+            });
+        }
+    }
+    if let Ok(mut inputs) = test_inputs().lock() {
+        inputs.push(input.clone());
+    }
+}
+
+/// Append preview plots to every live EW GIS view.
+pub fn broadcast_test_elements(elements: Vec<ew_gis::scene::plot::PlotElement>) -> usize {
+    let Ok(mut inputs) = test_inputs().lock() else {
+        return 0;
+    };
+    if inputs.is_empty() {
+        if let Ok(mut pending) = test_pending().lock() {
+            pending.extend(elements);
+        }
+        return 0;
+    }
+    let elements = Arc::new(elements);
+    inputs.retain(|input| {
+        input
+            .unbounded_send(ViewerInput::AddTestElements {
+                elements: elements.clone(),
+            })
+            .is_ok()
+    });
+    inputs.len()
+}
+
+/// Remove all preview plots from every live EW GIS view.
+pub fn broadcast_clear_test_elements() {
+    if let Ok(mut pending) = test_pending().lock() {
+        pending.clear();
+    }
+    let Ok(mut inputs) = test_inputs().lock() else {
+        return;
+    };
+    inputs.retain(|input| input.unbounded_send(ViewerInput::ClearTestElements).is_ok());
+}
 
 /// Registers the startup override, if any. Called once from `zed::init`.
 pub fn init(cx: &mut App) {
@@ -120,7 +184,8 @@ pub struct EwGisView {
     opened_menu: Option<ResolvedMenu>,
     /// 当前显示的 GPUI 右键菜单。
     context_menu: Option<Entity<ContextMenu>>,
-    /// 菜单锚点，使用 GPUI 窗口逻辑像素。
+    /// Same content, measured without consuming the visible menu's layout.
+    measure_menu: Option<Entity<ContextMenu>>,
     menu_anchor: Point<Pixels>,
     /// 最近一次 probe 的 token，用于丢弃过期响应。
     menu_token: u64,
@@ -177,6 +242,7 @@ impl EwGisView {
             pending_menu: None,
             opened_menu: None,
             context_menu: None,
+            measure_menu: None,
             menu_anchor: Point::default(),
             menu_token: 0,
             input: None,
@@ -203,6 +269,14 @@ impl EwGisView {
             .take()
             .map(|pending| pending.token)
             .unwrap_or(0);
+        let measure_menu = build_context_menu(
+            resolved.clone(),
+            self.input.clone(),
+            token,
+            self.host_commands.clone(),
+            window,
+            cx,
+        );
         let menu = build_context_menu(
             resolved,
             self.input.clone(),
@@ -220,6 +294,7 @@ impl EwGisView {
                 move |_menu, _: &DismissEvent, window, cx| {
                     let _ = weak.update(cx, |view, cx| {
                         view.context_menu = None;
+                        view.measure_menu = None;
                         view.pending_menu = None;
                         view.opened_menu = None;
                         view.focus_handle.focus(window, cx);
@@ -235,6 +310,7 @@ impl EwGisView {
             });
         });
         self.context_menu = Some(menu);
+        self.measure_menu = Some(measure_menu);
         cx.notify();
     }
 
@@ -288,6 +364,9 @@ impl EwGisView {
         self.requested_size = (width, height);
         let (renderer, feed, menu_feed) = Renderer::start_with(width, height, !self.embedded);
         self.input = Some(renderer.input());
+        if let Some(input) = &self.input {
+            register_test_input(input);
+        }
         self.renderer = Some(renderer);
         self.menu_feed = Some(menu_feed);
         for provider in self.pending_menu_providers.drain(..) {
@@ -429,16 +508,46 @@ impl EwGisView {
 /// Paint an already-built context menu above the map.
 ///
 /// `ContextMenu` is created after an async renderer probe, so we cannot use
+/// Panel-local origin for a context menu anchored at a pointer.
+fn menu_origin(
+    click: Point<Pixels>,
+    panel: Size<Pixels>,
+    menu: Size<Pixels>,
+    margin: f32,
+) -> Point<Pixels> {
+    let panel_width = panel.width.as_f32();
+    let panel_height = panel.height.as_f32();
+    let menu_width = menu.width.as_f32();
+    let menu_height = menu.height.as_f32();
+    let mut left = click.x.as_f32();
+    let mut top = click.y.as_f32();
+    if left + menu_width + margin > panel_width {
+        left -= menu_width;
+    }
+    if top + menu_height + margin > panel_height {
+        top -= menu_height;
+    }
+    let max_left = (panel_width - menu_width - margin).max(margin);
+    let max_top = (panel_height - menu_height - margin).max(margin);
+    gpui::point(
+        px(left.clamp(margin, max_left)),
+        px(top.clamp(margin, max_top)),
+    )
+}
+
 /// `right_click_menu`'s own right-click trigger. This small element mirrors
 /// its layout/paint contract: request the deferred anchored menu as part of
 /// this layer, then paint it after the normal map contents.
 struct MenuLayer {
     id: gpui::ElementId,
     menu: Entity<ContextMenu>,
-    /// Stable panel-local anchor captured on right-mouse-down. Never recompute
-    /// this from `window.mouse_position()` in request_layout: doing that makes
-    /// the open menu follow every mouse move.
+    measure_menu: Entity<ContextMenu>,
+    /// Stable panel-local anchor captured on right-mouse-down.
     position: Point<Pixels>,
+    /// Panel origin in window coordinates.
+    panel_origin: Point<Pixels>,
+    /// Visible EW GIS area used for right/bottom flipping.
+    panel_size: Size<Pixels>,
 }
 
 impl Element for MenuLayer {
@@ -463,17 +572,41 @@ impl Element for MenuLayer {
         // `position` was captured on right-mouse-down. It must stay fixed for
         // the lifetime of this menu; reading the live mouse position here is
         // what made the popup follow cursor movement.
-        let left = self.position.x;
-        let top = self.position.y;
-        let mut menu = deferred(
-            div()
-                .absolute()
-                .left(left)
-                .top(top)
-                .child(div().occlude().child(self.menu.clone())),
-        )
-        .with_priority(1)
-        .into_any();
+        //
+        // Measure a zero-origin copy first. The real menu width/height depends
+        // on the entries, so hard-coded clamps cannot keep it inside the panel
+        // (they previously made every click below y=420 open at y=420).
+        // `anchored` measures the real content during prepaint and flips to
+        // the other corner when it would cross the window edge. This avoids
+        // trying to measure a deferred menu from `request_layout`, whose
+        // layout bounds are always zero.
+        let margin = 8.0;
+        let mut probe = div()
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .child(div().occlude().child(self.measure_menu.clone()))
+            .into_any();
+        let menu_size = probe.layout_as_root(
+            Size {
+                width: AvailableSpace::Definite(self.panel_size.width),
+                height: AvailableSpace::Definite(self.panel_size.height),
+            },
+            window,
+            cx,
+        );
+        let origin = menu_origin(self.position, self.panel_size, menu_size, margin);
+        let window_origin = gpui::point(
+            self.panel_origin.x + origin.x,
+            self.panel_origin.y + origin.y,
+        );
+        let mut menu = anchored()
+            .position_mode(AnchoredPositionMode::Window)
+            .position(window_origin)
+            .anchor(Anchor::TopLeft)
+            .snap_to_window_with_margin(px(8.0))
+            .child(self.menu.clone())
+            .into_any();
         let menu_layout = menu.request_layout(window, cx);
         let mut style = gpui::Style::default();
         style.position = gpui::Position::Absolute;
@@ -941,10 +1074,14 @@ impl Render for EwGisView {
             ))
             .child(content)
             .when_some(self.context_menu.clone(), |root, menu| {
+                let measure_menu = self.measure_menu.clone().unwrap_or_else(|| menu.clone());
                 root.child(MenuLayer {
                     id: "ew-gis-menu-layer".into(),
                     menu,
+                    measure_menu,
                     position: self.menu_anchor,
+                    panel_origin: view_bounds.origin,
+                    panel_size: view_bounds.size,
                 })
             })
             .on_mouse_down(MouseButton::Right, {
@@ -966,15 +1103,11 @@ impl Render for EwGisView {
                             view.menu_token = view.menu_token.wrapping_add(1);
                             view.context_menu = None;
                             view.opened_menu = None;
-                            // Convert the window-space event into the
-                            // panel-local coordinate used by MenuLayer, and
-                            // clamp it once while opening.
-                            let local_x = (event.position.x.as_f32()
-                                - view_bounds.origin.x.as_f32())
-                            .clamp(8.0, 700.0);
-                            let local_y = (event.position.y.as_f32()
-                                - view_bounds.origin.y.as_f32())
-                            .clamp(8.0, 420.0);
+                            // Panel-local pointer; MenuLayer converts back to
+                            // window coordinates after choosing the flipped
+                            // origin.
+                            let local_x = event.position.x.as_f32() - view_bounds.origin.x.as_f32();
+                            let local_y = event.position.y.as_f32() - view_bounds.origin.y.as_f32();
                             view.menu_anchor = gpui::point(px(local_x), px(local_y));
                             view.pending_menu = Some(PendingMenu {
                                 token: view.menu_token,
@@ -1605,6 +1738,25 @@ mod tests {
         };
         assert!(node_keeps_open(&parent));
         assert_eq!(menu_icon(Some(&MenuIcon::Named("missing".into()))), None);
+    }
+
+    #[test]
+    fn menu_origin_clamps_to_panel_corners() {
+        let panel = Size {
+            width: px(800.),
+            height: px(600.),
+        };
+        let menu = Size {
+            width: px(200.),
+            height: px(100.),
+        };
+        let top_left = menu_origin(gpui::point(px(20.), px(30.)), panel, menu, 8.0);
+        assert_eq!(top_left.x, px(20.));
+        assert_eq!(top_left.y, px(30.));
+
+        let bottom_right = menu_origin(gpui::point(px(760.), px(560.)), panel, menu, 8.0);
+        assert_eq!(bottom_right.x, px(560.));
+        assert_eq!(bottom_right.y, px(460.));
     }
 }
 
