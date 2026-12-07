@@ -3041,6 +3041,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ew_gis_control"
+version = "2.0.3-rc.13"
+dependencies = [
+ "ew_gis",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ew_gis_test"
 version = "2.0.3-rc.13"
 dependencies = [

@@ -20,7 +20,7 @@ use std::sync::Arc;
 /// 典型场景：上层系统用自己的业务主键（设备号、目标编号）反复调用
 /// “upsert”，而不是先查一次 id 再更新。内部用 `Arc<str>` 保存，克隆廉价，
 /// 并且支持按 `&str` 直接查找（见 `Borrow<str>` 实现）。
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BusinessId(Arc<str>);
 
 impl BusinessId {

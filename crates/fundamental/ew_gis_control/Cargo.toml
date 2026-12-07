@@ -1,0 +1,19 @@
+[package]
+name = "ew_gis_control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Business-id keyed visibility and attribute control tree for ew_gis"
+
+[lib]
+name = "ew_gis_control"
+path = "src/lib.rs"
+
+[dependencies]
+ew_gis = { path = "../ew_gis" }
+serde = { workspace = true }
+thiserror = { workspace = true }

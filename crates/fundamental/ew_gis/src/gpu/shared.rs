@@ -36,9 +36,9 @@ mod windows_impl {
     const ACK_TIMEOUT: Duration = Duration::from_millis(100);
 
     /// 一帧已发布的帧：宿主渲染器绘制它所需的全部句柄与尺寸。
-///
-/// 句柄是"共享句柄"（可用 `OpenSharedHandle` 在另一进程打开），而不是本进程的
-/// 普通句柄；因此宿主必须按 `generation` 缓存自己的打开结果，避免每帧重复打开。
+    ///
+    /// 句柄是"共享句柄"（可用 `OpenSharedHandle` 在另一进程打开），而不是本进程的
+    /// 普通句柄；因此宿主必须按 `generation` 缓存自己的打开结果，避免每帧重复打开。
     ///
     /// 句柄以 `isize` 形式跨 FFI 边界传递（C ABI 友好，避免依赖 `windows` crate
     /// 的类型）；`generation` 在重建共享目标时递增，宿主据此丢弃旧帧。

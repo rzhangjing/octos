@@ -220,6 +220,8 @@ pub enum MenuMessage {
     /// The document changed while the menu was open; the host must dismiss or
     /// rebuild it.
     Invalidated { token: u64, revision: u64 },
+    /// Business-id snapshots for the host control tree.
+    ControlElements(Vec<ew_gis_control::GisElementSnapshot>),
 }
 
 /// The menu side of [`Renderer`]: what the GPUI window awaits.
@@ -282,10 +284,28 @@ pub enum ViewerInput {
     },
     /// Remove all preview plots added by the test pages.
     ClearTestElements,
+    /// Apply the control tree's business-id visibility overrides.
+    SetBusinessVisibilityMask(Arc<ew_gis::scene::plot::BusinessVisibilityMask>),
     Resize {
         width: u32,
         height: u32,
     },
+}
+
+impl ViewerInput {
+    /// Whether this input can alter the plot document (and therefore needs a
+    /// fresh business-id snapshot for the control tree).
+    fn changes_document(&self) -> bool {
+        !matches!(
+            self,
+            Self::Cursor { .. }
+                | Self::MouseDown { .. }
+                | Self::MouseUp
+                | Self::Wheel { .. }
+                | Self::Resize { .. }
+                | Self::SetBusinessVisibilityMask(_)
+        )
+    }
 }
 
 /// Handle to the render thread.
@@ -478,6 +498,7 @@ fn run(
     let mut window_frames = 0u32;
     let mut menu_open: Option<(u64, u64)> = None;
     let mut test_layer: Option<LayerId> = None;
+    let mut control_dirty = true;
     let mut measured_frames = 0u64;
     let mut reported_frames = 0u64;
     let mut report_from = Instant::now();
@@ -487,6 +508,7 @@ fn run(
         // viewer, and the queue is unbounded so a burst of move events costs
         // nothing here.
         while let Ok(input) = input.try_recv() {
+            control_dirty |= input.changes_document();
             if let ViewerInput::Resize { width, height } = input {
                 // A resize changes the window's device pixels, not the
                 // controller's intent: re-derive the cap and keep the scale.
@@ -514,6 +536,14 @@ fn run(
             } else {
                 apply(&mut viewer, input, &mut test_layer);
             }
+        }
+
+        if control_dirty {
+            let snapshots = control_elements(viewer.document());
+            if !snapshots.is_empty() || viewer.document().elements().is_empty() {
+                let _ = menu_tx.unbounded_send(MenuMessage::ControlElements(snapshots));
+            }
+            control_dirty = false;
         }
 
         if let Some((token, revision)) = menu_open {
@@ -644,8 +674,10 @@ fn run_shared(
     let mut pending_resize: Option<(u32, u32)> = None;
     let mut menu_open: Option<(u64, u64)> = None;
     let mut test_layer: Option<LayerId> = None;
+    let mut control_dirty = true;
     while running.load(Ordering::Relaxed) {
         while let Ok(event) = input.try_recv() {
+            control_dirty |= event.changes_document();
             match event {
                 // Never swap the shared target while the host still samples an
                 // older frame: dropping those textures wedges the window. Keep
@@ -672,6 +704,14 @@ fn run_shared(
                     }
                 }
             }
+        }
+
+        if control_dirty {
+            let snapshots = control_elements(viewer.document());
+            if !snapshots.is_empty() || viewer.document().elements().is_empty() {
+                let _ = menu_tx.unbounded_send(MenuMessage::ControlElements(snapshots));
+            }
+            control_dirty = false;
         }
 
         if let Some((token, revision)) = menu_open {
@@ -781,6 +821,43 @@ fn handle_menu_input(
     }
 }
 
+fn control_elements(
+    document: &ew_gis::scene::plot::PlotDocument,
+) -> Vec<ew_gis_control::GisElementSnapshot> {
+    let mut snapshots = Vec::new();
+    for element in document.elements() {
+        let Some(business) = element.common().business.as_ref() else {
+            continue;
+        };
+        let layer_name = document
+            .layers()
+            .layer(element.layer())
+            .map(|layer| layer.name.clone())
+            .unwrap_or_else(|| "未命名图层".to_string());
+        let group_name = element
+            .groups()
+            .first()
+            .and_then(|group| document.layers().group(*group))
+            .map(|group| group.name.clone())
+            .unwrap_or_else(|| "未分组".to_string());
+        let label = element
+            .common()
+            .label
+            .as_ref()
+            .map(|label| label.text.clone())
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| business.to_string());
+        snapshots.push(ew_gis_control::GisElementSnapshot::builtin(
+            business.clone(),
+            element.kind(),
+            label,
+            layer_name,
+            group_name,
+        ));
+    }
+    snapshots
+}
+
 fn apply(viewer: &mut Viewer, input: ViewerInput, test_layer: &mut Option<LayerId>) {
     match input {
         ViewerInput::Cursor { x, y } => viewer.mouse_move(x, y),
@@ -818,6 +895,11 @@ fn apply(viewer: &mut Viewer, input: ViewerInput, test_layer: &mut Option<LayerI
                 std::sync::Arc::try_unwrap(elements).unwrap_or_else(|elements| (*elements).clone());
             for element in &mut elements {
                 element.set_layer(layer);
+                if element.common().business.is_none() {
+                    element.common_mut().business = Some(ew_gis::scene::plot::BusinessId::from(
+                        format!("test-{}", element.id().0),
+                    ));
+                }
             }
             let count = viewer.document_mut().add_elements(elements).len();
             log::info!("[ew-gis] added {count} test preview element(s)");
@@ -827,6 +909,11 @@ fn apply(viewer: &mut Viewer, input: ViewerInput, test_layer: &mut Option<LayerI
                 viewer.document_mut().clear_layer(layer);
             }
             log::info!("[ew-gis] cleared test preview elements");
+        }
+        ViewerInput::SetBusinessVisibilityMask(mask) => {
+            viewer
+                .document_mut()
+                .set_business_visibility((*mask).clone());
         }
     }
 }
@@ -904,5 +991,21 @@ mod tests {
         adapter.set_base(960, 540, &settings());
         assert!(!adapter.settled);
         assert_eq!(adapter.effective(), (960, 540), "540p fits the cap at 1.0");
+    }
+}
+
+#[cfg(test)]
+mod control_snapshot_tests {
+    use super::control_elements;
+    use ew_gis::scene::plot::{BusinessId, PlotDocument};
+
+    #[test]
+    fn should_snapshot_elements_by_business_id() {
+        let mut document = PlotDocument::new(ew_gis::scene::plot::DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        document.upsert_point(BusinessId::from("TGT-SNAPSHOT-1"), layer, 116.0, 39.0, 6.0);
+        let snapshots = control_elements(&document);
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].business_id.as_str(), "TGT-SNAPSHOT-1");
     }
 }

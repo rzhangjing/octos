@@ -121,6 +121,61 @@ pub mod element;
 pub mod ellipse;
 /// 宿主业务 id 的类型别名与语义。
 pub use element::BusinessId;
+
+/// Visibility overrides keyed by the host business id.
+///
+/// The mask is intentionally separate from [`ElementCommon::visible`]: the
+/// control tree can hide/show elements without destroying the element's own
+/// visibility state, and elements without a business id are never affected.
+#[derive(Clone, Debug, Default)]
+pub struct BusinessVisibilityMask {
+    hidden: HashSet<BusinessId>,
+    revision: u64,
+}
+
+impl BusinessVisibilityMask {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_revision(revision: u64) -> Self {
+        Self {
+            hidden: HashSet::new(),
+            revision,
+        }
+    }
+
+    pub fn hide(&mut self, business_id: &BusinessId) {
+        if self.hidden.insert(business_id.clone()) {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub fn show(&mut self, business_id: &BusinessId) {
+        if self.hidden.remove(business_id) {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        if !self.hidden.is_empty() {
+            self.hidden.clear();
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    pub fn is_visible(&self, business_id: Option<&BusinessId>) -> bool {
+        business_id.is_none_or(|business_id| !self.hidden.contains(business_id))
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn hidden_count(&self) -> usize {
+        self.hidden.len()
+    }
+}
 /// 图标图元（纹理/字形）。
 pub mod icon;
 /// 图标位图/字形资源。
@@ -1080,6 +1135,23 @@ impl PlotDocument {
         &self.layers
     }
 
+    /// Business-id visibility overrides owned by the control tree.
+    pub fn business_visibility(&self) -> &BusinessVisibilityMask {
+        &self.business_visibility
+    }
+
+    /// Replace the business-id visibility mask and schedule a geometry
+    /// rebuild. This is transient presentation state and is not added to the
+    /// document undo history.
+    pub fn set_business_visibility(&mut self, mask: BusinessVisibilityMask) -> bool {
+        if self.business_visibility.revision() == mask.revision() {
+            return false;
+        }
+        self.business_visibility = mask;
+        self.touch();
+        true
+    }
+
     /// 可变访问图层表。
     ///
     /// 直接改表不会自动标记文档为脏；调用方修改后必须调用
@@ -1310,7 +1382,11 @@ impl PlotDocument {
         let Some(element) = self.element(id) else {
             return false;
         };
-        if !self.layers.is_drawable(element.common()) {
+        if !self.layers.is_drawable(element.common())
+            || !self
+                .business_visibility
+                .is_visible(element.common().business.as_ref())
+        {
             return false;
         }
         let mut ancestor = self.hierarchy.parent.get(&id).copied();
@@ -1319,7 +1395,11 @@ impl PlotDocument {
             let Some(element) = self.element(parent) else {
                 return false;
             };
-            if !self.layers.is_drawable(element.common()) {
+            if !self.layers.is_drawable(element.common())
+                || !self
+                    .business_visibility
+                    .is_visible(element.common().business.as_ref())
+            {
                 return false;
             }
             steps += 1;
@@ -1336,7 +1416,11 @@ impl PlotDocument {
     /// 绘制排序时已经持有元素引用，走这个入口可以避免再次按 id 查表；
     /// 判断规则与公开版本完全一致。
     fn is_effectively_visible_element(&self, element: &PlotElement) -> bool {
-        if !self.layers.is_drawable(element.common()) {
+        if !self.layers.is_drawable(element.common())
+            || !self
+                .business_visibility
+                .is_visible(element.common().business.as_ref())
+        {
             return false;
         }
         let mut ancestor = self.hierarchy.parent.get(&element.id()).copied();
@@ -1345,7 +1429,11 @@ impl PlotDocument {
             let Some(parent_element) = self.element(parent) else {
                 return false;
             };
-            if !self.layers.is_drawable(parent_element.common()) {
+            if !self.layers.is_drawable(parent_element.common())
+                || !self
+                    .business_visibility
+                    .is_visible(parent_element.common().business.as_ref())
+            {
                 return false;
             }
             steps += 1;
@@ -3711,6 +3799,8 @@ pub struct PlotDocument {
     /// 任何编辑都会置位；[`PlotScene::update`] 消费它，确保样式或
     /// 可见性变化能到达 GPU 缓冲区。
     dirty: bool,
+    /// Business-id visibility overrides owned by the host control tree.
+    business_visibility: BusinessVisibilityMask,
 }
 
 impl PlotDocument {
@@ -3759,6 +3849,7 @@ impl PlotDocument {
             pending_element_edit: None,
             next_element: 0,
             dirty: false,
+            business_visibility: BusinessVisibilityMask::default(),
         }
     }
 
@@ -5959,7 +6050,7 @@ where
     let projected: Vec<[f32; 2]> = ring.iter().filter_map(|each| project(*each)).collect();
     if projected.len() < 3 {
         return false;
-    // 投影后的环可能自交，但奇偶规则仍给出确定的内部区域。
+        // 投影后的环可能自交，但奇偶规则仍给出确定的内部区域。
     }
     let mut inside = false;
     let mut previous = projected.len() - 1;
@@ -6193,7 +6284,7 @@ impl PlotScene {
         // 默认场景使用演示文档。
         // 默认场景使用演示文档；构造时立即 update 一次。
         Self::with_document(gpu, PlotDocument::demo(), mode, ellipsoid)
-    // 构造时立即重建一次，保证返回的场景可直接绘制。
+        // 构造时立即重建一次，保证返回的场景可直接绘制。
     }
 
     /// 用已编辑的文档构造场景（测试与未来的战术叠加层）。
@@ -9490,5 +9581,24 @@ mod element_tests {
         }
         // 描边继承点线样式，填充不继承。
         assert!(geometry.lines.iter().all(|line| line.params[0] == 2.0));
+    }
+    #[test]
+    fn should_hide_business_element_by_visibility_mask() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let business = BusinessId::from("TGT-MASK-1");
+        let id = document.upsert_point(business.clone(), layer, 116.0, 39.0, 6.0);
+        assert!(document.draw_list().contains(&id));
+
+        let mut mask = BusinessVisibilityMask::default();
+        mask.hide(&business);
+        document.set_business_visibility(mask);
+        assert!(!document.draw_list().contains(&id));
+        assert!(!document.is_effectively_visible(id));
+
+        let mut mask = document.business_visibility().clone();
+        mask.show(&business);
+        document.set_business_visibility(mask);
+        assert!(document.draw_list().contains(&id));
     }
 }

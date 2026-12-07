@@ -218,6 +218,7 @@ tracing = { version = "0.1.40" }
 ui = { path = "../desktop/crates/ui" }
 ui_input = { path = "../desktop/crates/ui_input" }
 ew_gis_test = { path = "../fundamental/ew_gis_test" }
+ew_gis_control = { path = "../fundamental/ew_gis_control" }
 ui_prompt = { path = "../desktop/crates/ui_prompt" }
 url = { version = "2.2" }
 urlencoding = { version = "2.1.2" }

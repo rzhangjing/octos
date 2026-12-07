@@ -1,13 +1,13 @@
-mod app_menus;
 pub mod admin_demo;
+mod app_menus;
 pub mod dameng;
 pub mod edit_prediction_registry;
 pub mod ew_gis;
 pub mod ew_gis_test;
-pub mod model_test;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 mod migrate;
+pub mod model_test;
 #[cfg(target_os = "macos")]
 pub(crate) mod move_to_applications;
 mod open_listener;

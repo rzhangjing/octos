@@ -1022,9 +1022,9 @@ impl Provider {
     }
 
     /// 只读访问配置（启动日志与测试用）。
-///
-/// 返回引用而不是克隆：配置里的 `PathBuf`/`String` 不少，而调用方只读，没必要为
-/// 打一行日志复制一份。
+    ///
+    /// 返回引用而不是克隆：配置里的 `PathBuf`/`String` 不少，而调用方只读，没必要为
+    /// 打一行日志复制一份。
     pub fn config(&self) -> &ProviderConfig {
         &self.config
     }

@@ -9,6 +9,7 @@ members = [
     "ew_types",
     "ew_gis",
     "ew_gis_test",
+    "ew_gis_control",
 ]
 
 [workspace.package]

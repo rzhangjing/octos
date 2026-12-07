@@ -40,7 +40,7 @@
 mod renderer;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -53,13 +53,16 @@ use ew_gis::menu::{
 use ew_gis::menu::{MenuPointer, MenuTarget};
 use ew_gis::screenshot::FrameRgba;
 use ew_gis::viewer::ViewerKey;
+use ew_gis_control::{
+    ControlConfig, ControlNode, ControlNodeKey, ControlNodeKind, ControlTree, NodeVisibility,
+};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{
     Action, Anchor, AnchoredPositionMode, AnyElement, App, AppContext as _, AsyncWindowContext,
     AvailableSpace, Bounds, ClipboardItem, Context, DismissEvent, Element, Entity, EventEmitter,
     FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent, LayoutId, MouseButton,
     ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta, Size, WeakEntity, Window, actions,
-    anchored, div, img, prelude::*, px,
+    anchored, div, img, prelude::*, px, uniform_list,
 };
 use smallvec::SmallVec;
 use ui::IconName;
@@ -213,6 +216,11 @@ pub struct EwGisView {
     /// while the host owns a frame is what wedged the window.
     embedded: bool,
     focus_handle: FocusHandle,
+    /// Business-id keyed control tree shared by the renderer snapshot feed and
+    /// the floating control panel.
+    control: Rc<RefCell<ControlTree>>,
+    /// The panel can be hidden but never closed.
+    control_visible: bool,
 }
 
 impl EwGisView {
@@ -253,7 +261,225 @@ impl EwGisView {
             last_frame_at: Instant::now(),
             embedded: !take_focus,
             focus_handle,
+            control: Rc::new(RefCell::new(ControlTree::new(ControlConfig::builtin()))),
+            control_visible: true,
         }
+    }
+
+    /// Shared control tree for host-side font-colour, CRUD and batch calls.
+    #[allow(dead_code)]
+    pub fn control_tree(&self) -> Rc<RefCell<ControlTree>> {
+        self.control.clone()
+    }
+
+    /// Hide the floating control panel. The panel can never be closed; the
+    /// narrow left rail remains available to open it again.
+    pub fn hide_control_panel(&mut self) {
+        self.control_visible = false;
+    }
+
+    pub fn show_control_panel(&mut self) {
+        self.control_visible = true;
+    }
+
+    fn send_control_mask(&self) {
+        let Some(input) = &self.input else {
+            return;
+        };
+        let mask = self.control.borrow().visibility_mask();
+        let _ = input.unbounded_send(ViewerInput::SetBusinessVisibilityMask(Arc::new(mask)));
+    }
+
+    fn toggle_control_visibility(&mut self, key: ControlNodeKey, cx: &mut Context<Self>) {
+        let changed = {
+            let mut control = self.control.borrow_mut();
+            let visible = control
+                .root()
+                .find(&key)
+                .map(|node| node.visibility != NodeVisibility::Hidden)
+                .unwrap_or(true);
+            control.set_node_visibility(&key, !visible).is_ok()
+        };
+        if changed {
+            self.send_control_mask();
+            cx.notify();
+        }
+    }
+
+    fn toggle_control_element(
+        &mut self,
+        business_id: ew_gis::scene::plot::BusinessId,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let mut control = self.control.borrow_mut();
+            control.toggle_visibility(std::slice::from_ref(&business_id));
+        }
+        self.send_control_mask();
+        cx.notify();
+    }
+
+    fn toggle_control_expanded(&mut self, key: ControlNodeKey, cx: &mut Context<Self>) {
+        self.control.borrow_mut().toggle_expanded(key);
+        cx.notify();
+    }
+
+    fn render_control_overlay(
+        &self,
+        view: WeakEntity<Self>,
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        const PANEL_WIDTH: f32 = 320.0;
+        const RAIL_WIDTH: f32 = 30.0;
+
+        if !self.control_visible {
+            let weak = view.clone();
+            return div()
+                .absolute()
+                .left(px(8.))
+                .top(px(44.))
+                .w(px(RAIL_WIDTH))
+                .h(px(150.))
+                .occlude()
+                .rounded_md()
+                .bg(gpui::rgba(0x161b24dd))
+                .border_1()
+                .border_color(gpui::rgba(0xffffff22))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .text_color(gpui::white())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.show_control_panel();
+                            cx.notify();
+                        });
+                    },
+                )
+                .child(div().text_sm().child("▸"))
+                .child(div().text_xs().child("控"))
+                .child(div().text_xs().child("制"))
+                .child(div().text_xs().child("树"))
+                .into_any();
+        }
+
+        let rows = {
+            let control = self.control.borrow();
+            let mut rows = Vec::new();
+            collect_control_rows(control.root(), 0, &mut rows, control.expanded_keys());
+            rows
+        };
+
+        let weak = view.clone();
+        let hide = {
+            let weak = weak.clone();
+            move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.hide_control_panel();
+                    cx.notify();
+                });
+            }
+        };
+        let show_all = {
+            let weak = weak.clone();
+            move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.control.borrow_mut().show_all();
+                    view.send_control_mask();
+                    cx.notify();
+                });
+            }
+        };
+        let hide_all = {
+            let weak = weak.clone();
+            move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.control.borrow_mut().hide_all();
+                    view.send_control_mask();
+                    cx.notify();
+                });
+            }
+        };
+
+        let panel = div()
+            .absolute()
+            .left(px(8.))
+            .top(px(44.))
+            .bottom(px(8.))
+            .w(px(PANEL_WIDTH))
+            .occlude()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui::rgba(0xffffff26))
+            .bg(gpui::rgba(0x161b24dd))
+            .text_color(gpui::white())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(gpui::rgba(0xffffff1a))
+                    .child(div().text_sm().child("元素显隐树"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("control-show-all")
+                                    .px_1()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, show_all)
+                                    .child("全显"),
+                            )
+                            .child(
+                                div()
+                                    .id("control-hide-all")
+                                    .px_1()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, hide_all)
+                                    .child("全隐"),
+                            )
+                            .child(
+                                div()
+                                    .id("control-hide-panel")
+                                    .px_1()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, hide)
+                                    .child("收起"),
+                            ),
+                    ),
+            )
+            .child({
+                let rows = rows;
+                let weak = weak.clone();
+                uniform_list(
+                    "ew-gis-control-tree-list",
+                    rows.len(),
+                    move |range, _, _| {
+                        range
+                            .filter_map(|index| rows.get(index).cloned())
+                            .map(|row| render_control_row(row, &weak))
+                            .collect::<Vec<_>>()
+                    },
+                )
+                .flex_1()
+            });
+        panel.into_any()
     }
 
     /// 把异步 probe 结果构建成 GPUI ContextMenu，并订阅 dismiss。
@@ -535,6 +761,146 @@ fn menu_origin(
     )
 }
 
+#[derive(Clone)]
+struct ControlRowView {
+    key: ControlNodeKey,
+    label: String,
+    depth: usize,
+    visibility: NodeVisibility,
+    total: usize,
+    has_children: bool,
+    expanded: bool,
+    business_id: Option<ew_gis::scene::plot::BusinessId>,
+    font_color: Option<ew_gis_control::FontColor>,
+}
+
+fn collect_control_rows(
+    node: &ControlNode,
+    depth: usize,
+    rows: &mut Vec<ControlRowView>,
+    expanded: &HashSet<ControlNodeKey>,
+) {
+    let is_root = matches!(node.kind, ControlNodeKind::Root);
+    if !is_root {
+        rows.push(ControlRowView {
+            key: node.key.clone(),
+            label: node.label.clone(),
+            depth,
+            visibility: node.visibility,
+            total: node.total_elements,
+            has_children: !node.children.is_empty(),
+            expanded: expanded.contains(&node.key),
+            business_id: node.key.business_id().cloned(),
+            font_color: node.font_color,
+        });
+    }
+    let open = is_root || expanded.contains(&node.key);
+    if open {
+        for child in &node.children {
+            collect_control_rows(child, depth + 1, rows, expanded);
+        }
+    }
+}
+
+fn control_text_color(color: Option<ew_gis_control::FontColor>) -> gpui::Rgba {
+    let Some(color) = color else {
+        return gpui::rgba(0xFFFFFFFF);
+    };
+    let [r, g, b, a] = color.to_array();
+    gpui::rgba(
+        ((r.clamp(0.0, 1.0) * 255.0) as u32) << 24
+            | ((g.clamp(0.0, 1.0) * 255.0) as u32) << 16
+            | ((b.clamp(0.0, 1.0) * 255.0) as u32) << 8
+            | (a.clamp(0.0, 1.0) * 255.0) as u32,
+    )
+}
+
+fn render_control_row(row: ControlRowView, weak: &WeakEntity<EwGisView>) -> AnyElement {
+    let key = row.key.clone();
+    let expanded = row.expanded;
+    let has_children = row.has_children;
+    let business_id = row.business_id.clone();
+    let visibility = row.visibility;
+    let toggle_expand = {
+        let weak = weak.clone();
+        let key = key.clone();
+        move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |view, cx| {
+                view.toggle_control_expanded(key.clone(), cx);
+            });
+        }
+    };
+    let toggle_visibility = {
+        let weak = weak.clone();
+        let key = key.clone();
+        let business_id = business_id.clone();
+        move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+            let _ = weak.update(cx, |view, cx| {
+                if let Some(business_id) = business_id.clone() {
+                    view.toggle_control_element(business_id, cx);
+                } else {
+                    view.toggle_control_visibility(key.clone(), cx);
+                }
+            });
+        }
+    };
+    let icon = match visibility {
+        NodeVisibility::Visible => "●",
+        NodeVisibility::Hidden => "○",
+        NodeVisibility::Mixed => "◐",
+    };
+    let arrow = if has_children {
+        if expanded { "▾" } else { "▸" }
+    } else {
+        " "
+    };
+
+    let total = row.total;
+    div()
+        .h(px(23.))
+        .flex()
+        .items_center()
+        .gap_1()
+        .pl(px(5. + row.depth as f32 * 12.))
+        .pr_1()
+        .cursor_pointer()
+        .hover(|style| style.bg(gpui::rgba(0xffffff12)))
+        .child(
+            div()
+                .w(px(12.))
+                .text_xs()
+                .child(arrow)
+                .on_mouse_down(MouseButton::Left, toggle_expand),
+        )
+        .child(
+            div()
+                .w(px(18.))
+                .flex()
+                .justify_center()
+                .text_sm()
+                .on_mouse_down(MouseButton::Left, toggle_visibility)
+                .child(icon),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .text_color(control_text_color(row.font_color))
+                .child(row.label),
+        )
+        .when(total > 0, |this| {
+            this.child(
+                div()
+                    .text_xs()
+                    .text_color(gpui::rgba(0xffffff77))
+                    .child(total.to_string()),
+            )
+        })
+        .into_any()
+}
+
 /// `right_click_menu`'s own right-click trigger. This small element mirrors
 /// its layout/paint contract: request the deferred anchored menu as part of
 /// this layer, then paint it after the normal map contents.
@@ -716,6 +1082,11 @@ async fn collect_menus(view: WeakEntity<EwGisView>, mut feed: MenuFeed, cx: &mut
                     view.opened_menu = None;
                     cx.notify();
                 }
+            }
+            MenuMessage::ControlElements(elements) => {
+                view.control.borrow_mut().sync_from_gis(&elements);
+                view.send_control_mask();
+                cx.notify();
             }
         });
     }
@@ -1073,6 +1444,7 @@ impl Render for EwGisView {
                 },
             ))
             .child(content)
+            .child(self.render_control_overlay(view_weak.clone(), cx))
             .when_some(self.context_menu.clone(), |root, menu| {
                 let measure_menu = self.measure_menu.clone().unwrap_or_else(|| menu.clone());
                 root.child(MenuLayer {

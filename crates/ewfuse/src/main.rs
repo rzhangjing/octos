@@ -2,9 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 // [ewfuse] 可靠性上报已关闭（reliability::init 不再调用）；整模块保留但屏蔽 dead_code
+mod octos_smoke;
 #[allow(dead_code)]
 mod reliability;
-mod octos_smoke;
 mod watcher_debug;
 mod zed;
 
@@ -77,9 +77,7 @@ use util::{
 use uuid::Uuid;
 use workspace::{
     AppState, MultiWorkspace, PathList, SerializedWorkspaceLocation, SessionWorkspace, Toast,
-    WorkspaceSettings, WorkspaceStore,
-    notifications::NotificationId,
-    restore_multiworkspace,
+    WorkspaceSettings, WorkspaceStore, notifications::NotificationId, restore_multiworkspace,
 };
 use zed::{
     OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
@@ -757,8 +755,8 @@ fn main() {
         // [ewfuse K6] 上游 main 未调用 title_bar::init，导致自定义标题栏从未创建；这里补上。
         title_bar::init(cx);
 
-    // [ewfuse P5] 显控面板：注册全局动作 ewfuse_hmi::OpenHmi
-    ewfuse_hmi::init(cx);
+        // [ewfuse P5] 显控面板：注册全局动作 ewfuse_hmi::OpenHmi
+        ewfuse_hmi::init(cx);
         ui_prompt::init(cx);
 
         go_to_line::init(cx);
@@ -1807,7 +1805,6 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
         })
         .detach_and_log_err(cx);
     }
-
 }
 
 async fn authenticate(client: Arc<Client>, cx: &AsyncApp) -> Result<()> {
@@ -1993,8 +1990,8 @@ pub(crate) async fn restore_or_create_workspace(
                             Editor::new_file(workspace, &Default::default(), window, cx);
                         }
                     }
-                        // [ewfuse P4] 无可交互桌面时的调试入口：EWFUSE_DEBUG_SURFACE=...
-                        maybe_debug_surface(window, &mut *cx);
+                    // [ewfuse P4] 无可交互桌面时的调试入口：EWFUSE_DEBUG_SURFACE=...
+                    maybe_debug_surface(window, &mut *cx);
                 },
             )
         })
