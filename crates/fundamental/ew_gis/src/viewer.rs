@@ -191,7 +191,7 @@ pub struct ViewerOptions {
     pub center: Option<[f64; 2]>,
     /// 以 `--icon NAME=PATH` 给出的图标资源，按加载顺序排列。
     pub icons: Vec<(String, String)>,
-    /// 按文件名主干加载 `.png`/`.svg` 图标的目录（`--icon-dir`）。
+    /// 按 `库号##编号##库名##图标名.png` 扫描的 PNG 图标目录（`--icon-dir`）。
     pub icon_dir: Option<String>,
 }
 
@@ -590,8 +590,9 @@ pub struct Viewer {
     hold_selection_box: bool,
     /// 本帧绘制的标绘几何世界拷贝数（1..=PLOT_COPY_SLOTS）。
     plot_copies: usize,
-    /// 打包进标签图集的 PNG/SVG 图标资源。
+    /// PNG 图标目录；图集与实例批次独立于文字通道。
     icon_library: crate::scene::plot::icon_image::IconLibrary,
+    icon_atlas: crate::scene::plot::icon_atlas::IconAtlas,
     /// 进行中的滚轮缩放：目标视点距离，以及缓动期间必须留在光标下的世界锚点。
     zoom_ease: Option<ZoomEase>,
     /// 由 `fly_to` 启动的相机动画。
@@ -1173,42 +1174,48 @@ impl Viewer {
         self.mvt.as_ref().map(|layer| layer.style())
     }
 
-    /// 运行期注册一个 PNG/JPEG/WebP/SVG 图标资源。
+    /// 运行期注册一个 PNG 图标资源。
     ///
-    /// 返回资源索引（`0..`），后续 `add_icon_at`/`upsert_icon_at` 用它绑定元素。
-    /// 同名重复注册会覆盖索引但不回收旧图集页；加载失败时返回错误字符串，且
-    /// 不改动已有资源。
+    /// 返回稳定的 `IconAssetId`，后续 `add_icon_at`/`upsert_icon_at` 用它绑定元素。
+    /// 非 PNG 输入会被拒绝，且不改动已有资源。
     ///
-    /// 副作用：把文档标记为脏，让下一帧重建标签/图标实例（新资源可能被现有
-    /// 图标元素引用）。
-    pub fn add_icon_file(&mut self, name: &str, path: &Path) -> Result<u16, String> {
-        let index = self
-            .icon_library
-            .add_file(name.to_owned(), path, &mut self.text)?;
+    /// 副作用：把文档标记为脏，让下一帧重建图标实例。
+    pub fn add_icon_file(
+        &mut self,
+        name: &str,
+        path: &Path,
+    ) -> Result<ew_gis_icons::IconAssetId, String> {
+        let id = self.icon_library.add_file(name.to_owned(), path)?;
+        if let Some(bytes) = self.icon_library.png_bytes(id) {
+            self.icon_atlas.add_bytes(&self.gpu, id, &bytes)?;
+        }
         self.plot.document_mut().touch();
-        Ok(index)
+        Ok(id)
     }
 
-    /// 运行期注册一个内存中的图标资源；以 `<` 开头的内容按 SVG 解析。
+    /// 运行期注册一个内存中的 PNG 图标资源。
     ///
-    /// 参数 `bytes` 是文件内容本身（例如内嵌资源）。返回资源索引；解析失败时
+    /// 参数 `bytes` 是 PNG 文件内容本身（例如内嵌资源）。非 PNG 或解码失败时
     /// 返回错误字符串且不登记资源。
-    pub fn add_icon_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<u16, String> {
-        let index = self
-            .icon_library
-            .add_bytes(name.to_owned(), bytes, &mut self.text)?;
+    pub fn add_icon_bytes(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<ew_gis_icons::IconAssetId, String> {
+        let id = self.icon_library.add_bytes(name.to_owned(), bytes)?;
+        self.icon_atlas.add_bytes(&self.gpu, id, bytes)?;
         self.plot.document_mut().touch();
-        Ok(index)
+        Ok(id)
     }
 
     /// 按名字查图标资源索引；未注册时为 `None`。
-    pub fn icon_index(&self, name: &str) -> Option<u16> {
+    pub fn icon_index(&self, name: &str) -> Option<ew_gis_icons::IconAssetId> {
         self.icon_library.index_of(name)
     }
 
     /// 按索引查图标资源名；索引越界时为 `None`。
-    pub fn icon_name(&self, index: u16) -> Option<&str> {
-        self.icon_library.name(index)
+    pub fn icon_name(&self, id: ew_gis_icons::IconAssetId) -> Option<&str> {
+        self.icon_library.name(id)
     }
 
     /// 新增一个绑定到已注册资源名的图标元素。
@@ -1228,14 +1235,7 @@ impl Viewer {
         let id = self
             .plot
             .document_mut()
-            .add_icon(layer, lon, lat, size_px, 0);
-        // 图标元素创建后再绑定资源：文档层的 `add_icon` 只负责几何与业务字段，
-        // 图集索引属于渲染侧，晚绑定可以避免它依赖图标库。
-        if let Some(crate::scene::plot::PlotElement::Icon(icon)) =
-            self.plot.document_mut().element_mut(id)
-        {
-            icon.set_asset(asset);
-        }
+            .add_icon(layer, lon, lat, size_px, asset);
         self.plot.document_mut().touch();
         Some(id)
     }
@@ -1259,12 +1259,7 @@ impl Viewer {
         let id = self
             .plot
             .document_mut()
-            .upsert_icon(business, layer, lon, lat, size_px, 0);
-        if let Some(crate::scene::plot::PlotElement::Icon(icon)) =
-            self.plot.document_mut().element_mut(id)
-        {
-            icon.set_asset(asset);
-        }
+            .upsert_icon(business, layer, lon, lat, size_px, asset);
         self.plot.document_mut().touch();
         Some(id)
     }
@@ -1277,6 +1272,14 @@ impl Viewer {
     ///
     /// 与独立窗口的 `--screenshot` 不同，这里不做“等瓦片就绪”的门控：调用方
     /// 已经在合适的时机调用，重复门控只会让宿主难以控制。
+    pub fn plot_icon_instance_count(&self) -> u32 {
+        self.renderer
+            .plot_icon
+            .as_ref()
+            .map(|pass| pass.instance_count())
+            .unwrap_or(0)
+    }
+
     pub fn capture_png(&mut self, path: &Path) -> Result<(), String> {
         let frame = self.render_rgba()?;
         let bytes = frame.to_png()?;
@@ -1398,7 +1401,7 @@ impl Viewer {
             }
         }
         let has_layers = !document.elements().is_empty();
-        let mut plot = if has_imports || !options.demo || mvt_source.is_some() || has_layers {
+        let plot = if has_imports || !options.demo || mvt_source.is_some() || has_layers {
             PlotScene::with_document(&gpu, document, options.mode, globe.ellipsoid())
         } else {
             // 默认运行：沿用内置演示文档，行为与历史版本完全一致。
@@ -1418,28 +1421,38 @@ impl Viewer {
             layer
         });
 
-        let renderer = Renderer::new(&gpu, &tiles, &icons);
+        let mut renderer = Renderer::new(&gpu, &tiles, &icons);
         let target = OffscreenTarget::new(&gpu.device, width, height, gpu.format);
-        let mut text = TextEngine::new(font_path().as_deref(), LABEL_FONT_PX);
+        let text = TextEngine::new(font_path().as_deref(), LABEL_FONT_PX);
 
         // 图标资源排在字体之后打包，避免字形与图标的图集“货架”交错；随后把
         // 图标库绑定到文档里已有的图标元素（按资源名匹配）。
         let mut icon_library = crate::scene::plot::icon_image::IconLibrary::new();
         for (name, path) in &options.icons {
-            match icon_library.add_file(name.clone(), std::path::Path::new(path), &mut text) {
-                Ok(index) => {
-                    log::info!("icon {name} loaded from {path} (#{index})");
-                }
+            match icon_library.add_file(name.clone(), std::path::Path::new(path)) {
+                Ok(id) => log::info!("icon {name} loaded from {path} (#{id})"),
                 Err(error) => log::warn!("icon {name} skipped: {error}"),
             }
         }
         if let Some(dir) = options.icon_dir.as_deref() {
-            let loaded = icon_library.add_dir(std::path::Path::new(dir), &mut text);
+            let loaded = icon_library.add_dir(std::path::Path::new(dir));
             log::info!("icon dir {dir}: {loaded} resource(s)");
         }
-        if !icon_library.is_empty() {
-            icon_library.assign(plot.document_mut());
-        }
+        log::info!(
+            "[ew-gis] icon library: {} entries, default={:?}, atlas entry={:?}",
+            icon_library.len(),
+            icon_library.default_id(),
+            icon_library
+                .png_bytes(icon_library.default_id())
+                .map(|bytes| bytes.len())
+        );
+        let icon_atlas = crate::scene::plot::icon_atlas::IconAtlas::new(&gpu, &icon_library)
+            .map_err(|error| format!("create plot icon atlas: {error}"))?;
+        renderer.set_plot_icon_pass(crate::render::PlotIconPass::new(
+            &gpu,
+            gpu.format,
+            &icon_atlas,
+        ));
 
         let mut viewer = Self {
             gpu,
@@ -1475,6 +1488,7 @@ impl Viewer {
             globe_grab: None,
             plot_copies: 1,
             icon_library,
+            icon_atlas,
             zoom_ease: None,
             flight: None,
             constraints: CameraConstraints::default(),
@@ -2034,12 +2048,12 @@ impl Viewer {
 
     /// 排版本帧的标签，图集变化时上传，并保留标签矩形供命中测试。
     ///
-    /// 三件事按顺序完成：
-    /// 1. 文字标签与图标标签分别排版（图标走单独的 `layout_icons`，因为它按
-    ///    图集资源绘制而不是字形）；
-    /// 2. 只有 `atlas_dirty` 时才上传图集——每帧上传会浪费带宽并增加同步点；
-    /// 3. 把选框、顶点控制柄、缩放/旋转控制柄追加进同一批文本实例，然后一次性
+    /// 两件事按顺序完成：
+    /// 1. 只有 `atlas_dirty` 时才上传图集——每帧上传会浪费带宽并增加同步点；
+    /// 2. 把选框、顶点控制柄、缩放/旋转控制柄追加进同一批文本实例，然后一次性
     ///    上传，保证它们与标签的绘制顺序/深度一致。
+    ///
+    /// 图标不在这里排版：它们由独立的 PNG 图集和 `PlotIconPass` 绘制。
     ///
     /// 参数：`camera` 是当前模式的标绘相机，`copies` 是 2D 世界拷贝偏移，
     /// `screen` 是视口像素尺寸。`label_boxes` 在函数返回时与本次排版一致，
@@ -2058,18 +2072,6 @@ impl Viewer {
             screen,
             &mut self.text,
         );
-        let icons = labels::layout_icons(
-            self.plot.document(),
-            &self.icon_library,
-            camera,
-            copies,
-            self.plot.anchor_plane,
-            self.mode,
-            self.globe.ellipsoid(),
-            screen,
-            &mut self.text,
-        );
-        frame.instances.extend(icons);
         self.label_boxes = frame.boxes.clone();
         log::debug!(
             "labels: {} instances, {} boxes: {:?}",
@@ -2090,6 +2092,28 @@ impl Viewer {
         frame.instances.extend(self.vertex_control_instances());
         frame.instances.extend(self.transform_handle_instances());
         self.renderer.text.upload(&self.gpu, &frame.instances);
+    }
+
+    fn refresh_plot_icons(&mut self, camera: &PlotCamera, copies: &[f64], screen: [f32; 2]) {
+        let instances = labels::collect_icon_instances(
+            self.plot.document(),
+            &self.icon_atlas,
+            camera,
+            copies,
+            self.plot.anchor_plane,
+            self.mode,
+            self.globe.ellipsoid(),
+            screen,
+        );
+        if let Some(pass) = self.renderer.plot_icon.as_mut() {
+            pass.set_screen(&self.gpu, screen[0], screen[1]);
+            pass.upload(&self.gpu, &instances);
+        }
+        log::debug!(
+            "[ew-gis] plot icons: {} instances, document elements={}",
+            instances.len(),
+            self.plot.document().elements().len()
+        );
     }
 
     /// 框选矩形的四个边框四边形加一层半透明填充。
@@ -3364,7 +3388,10 @@ impl Viewer {
                 // 重复会让同一标签在接缝处出现两次。
                 let label_camera = cameras.first();
                 match label_camera {
-                    Some(camera) => self.refresh_labels(camera, &offsets, screen),
+                    Some(camera) => {
+                        self.refresh_labels(camera, &offsets, screen);
+                        self.refresh_plot_icons(camera, &offsets, screen);
+                    }
                     None => {
                         let camera = self.plot.camera_plane_at(
                             &self.plane_camera,
@@ -3373,6 +3400,7 @@ impl Viewer {
                             0.0,
                         );
                         self.refresh_labels(&camera, &offsets, screen);
+                        self.refresh_plot_icons(&camera, &offsets, screen);
                     }
                 }
             }
@@ -3418,6 +3446,7 @@ impl Viewer {
                 self.renderer.set_plot_camera(gpu, &plot_camera);
                 self.plot_copies = 1;
                 self.refresh_labels(&plot_camera, &[], screen);
+                self.refresh_plot_icons(&plot_camera, &[], screen);
             }
         }
 
@@ -3972,6 +4001,19 @@ fn sync_mvt_plot(mvt: &MvtLayer, base: &DemoShapes, plot: &mut PlotScene) {
 
 #[cfg(test)]
 mod tests {
+
+    fn png_icon_bytes() -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 204, 0, 255]));
+        let mut bytes = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("encode PNG");
+        bytes
+    }
+
     use super::*;
 
     // 测试分两类：
@@ -4508,8 +4550,8 @@ mod tests {
         viewer
             .document_mut()
             .upsert_sector("zone-1", layer, 116.0, 39.0, 100_000.0, 30.0, 120.0);
-        let icon = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="#ffcc00"/></svg>"##;
-        assert!(viewer.add_icon_bytes("blip", icon).is_ok());
+        let icon = png_icon_bytes();
+        assert!(viewer.add_icon_bytes("blip", &icon).is_ok());
         assert!(
             viewer
                 .upsert_icon_at("track-1", layer, 116.2, 39.2, 12.0, "blip")
@@ -4545,5 +4587,464 @@ mod tests {
             ctx.surface.as_ref()
         }
         let _ = surface;
+    }
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored to measure icon batching"]
+    fn icon_batch_renders_four_hundred_png_icons() {
+        let mut viewer = Viewer::new(ViewerOptions {
+            width: 800,
+            height: 600,
+            demo: false,
+            ..ViewerOptions::default()
+        })
+        .expect("viewer");
+        let png = png_icon_bytes();
+        let asset = viewer.add_icon_bytes("perf", &png).expect("PNG icon");
+        let layer = viewer.document().layers().default_layer();
+        for index in 0..400 {
+            let lon = 116.0 + (index % 20) as f64 * 0.001;
+            let lat = 39.0 + (index / 20) as f64 * 0.001;
+            viewer.document_mut().add_icon(layer, lon, lat, 16.0, asset);
+        }
+        viewer.document_mut().touch();
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            let frame = viewer.render_rgba().expect("icon frame");
+            assert!(!frame.bytes.is_empty());
+        }
+        let elapsed = started.elapsed();
+        let count = viewer.plot_icon_instance_count();
+        eprintln!(
+            "400 PNG icons: {count} instances, 10 frames in {:.1} ms ({:.3} ms/frame)",
+            elapsed.as_secs_f64() * 1000.0,
+            elapsed.as_secs_f64() * 100.0
+        );
+        assert_eq!(count, 400);
+        assert!(
+            elapsed.as_secs_f64() < 20.0,
+            "icon frames too slow: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored to measure icon batching"]
+    fn icon_batch_renders_four_thousand_png_icons() {
+        let mut viewer = Viewer::new(ViewerOptions {
+            width: 800,
+            height: 600,
+            demo: false,
+            ..ViewerOptions::default()
+        })
+        .expect("viewer");
+        let png = png_icon_bytes();
+        let asset = viewer.add_icon_bytes("perf", &png).expect("PNG icon");
+        let layer = viewer.document().layers().default_layer();
+        for index in 0..4000 {
+            let lon = 116.0 + (index % 50) as f64 * 0.0005;
+            let lat = 39.0 + (index / 50) as f64 * 0.0005;
+            viewer.document_mut().add_icon(layer, lon, lat, 12.0, asset);
+        }
+        viewer.document_mut().touch();
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            let frame = viewer.render_rgba().expect("icon frame");
+            assert!(!frame.bytes.is_empty());
+        }
+        let elapsed = started.elapsed();
+        let count = viewer.plot_icon_instance_count();
+        eprintln!(
+            "4000 PNG icons: {count} instances, 10 frames in {:.1} ms ({:.3} ms/frame)",
+            elapsed.as_secs_f64() * 1000.0,
+            elapsed.as_secs_f64() * 100.0
+        );
+        assert_eq!(count, 4000);
+        assert!(
+            elapsed.as_secs_f64() < 30.0,
+            "icon frames too slow: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored to measure label layout"]
+    fn label_batch_renders_four_hundred_labels() {
+        let mut viewer = Viewer::new(ViewerOptions {
+            width: 800,
+            height: 600,
+            demo: false,
+            ..ViewerOptions::default()
+        })
+        .expect("viewer");
+        let layer = viewer.document().layers().default_layer();
+        for index in 0..400 {
+            let lon = 116.0 + (index % 20) as f64 * 0.001;
+            let lat = 39.0 + (index / 20) as f64 * 0.001;
+            viewer.document_mut().add_label(
+                layer,
+                lon,
+                lat,
+                crate::scene::plot::LabelSpec::simple(format!("L{index}-{}", index * 7919)),
+            );
+        }
+        viewer.document_mut().touch();
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            let frame = viewer.render_rgba().expect("label frame");
+            assert!(!frame.bytes.is_empty());
+        }
+        let elapsed = started.elapsed();
+        eprintln!(
+            "400 labels: 10 frames in {:.1} ms ({:.3} ms/frame)",
+            elapsed.as_secs_f64() * 1000.0,
+            elapsed.as_secs_f64() * 100.0
+        );
+        assert!(
+            elapsed.as_secs_f64() < 30.0,
+            "label frames too slow: {elapsed:?}"
+        );
+    }
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored to measure plot batching"]
+    fn plot_batches_do_not_scale_with_element_count() {
+        let mut viewer = Viewer::new(ViewerOptions {
+            width: 800,
+            height: 600,
+            demo: false,
+            ..ViewerOptions::default()
+        })
+        .expect("viewer");
+        let layer = viewer.document().layers().default_layer();
+
+        for index in 0..4000 {
+            let lon = 116.0 + (index % 80) as f64 * 0.0005;
+            let lat = 39.0 + (index / 80) as f64 * 0.0005;
+            viewer.document_mut().add_point(layer, lon, lat, 4.0);
+        }
+        viewer.document_mut().touch();
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            viewer.render_rgba().expect("point frame");
+        }
+        let point_elapsed = started.elapsed();
+        assert_eq!(viewer.plot_stats().points, 4000);
+        assert_eq!(
+            viewer.plot_draw_calls(),
+            1,
+            "4000 points must share one point batch"
+        );
+        let reallocs = viewer.plot_stats().buffer_reallocs;
+        viewer.document_mut().touch();
+        viewer.render_rgba().expect("point rebuild");
+        assert_eq!(
+            viewer.plot_stats().buffer_reallocs,
+            reallocs,
+            "same-size rebuild must reuse the point buffer"
+        );
+
+        viewer.document_mut().clear_document();
+        let points: Vec<[f64; 2]> = (0..=4000)
+            .map(|index| {
+                [
+                    116.0 + index as f64 * 0.0002,
+                    39.0 + (index % 2) as f64 * 0.0005,
+                ]
+            })
+            .collect();
+        viewer.document_mut().add_line(layer, points);
+        viewer.document_mut().touch();
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            viewer.render_rgba().expect("line frame");
+        }
+        let line_elapsed = started.elapsed();
+        assert_eq!(viewer.plot_stats().segments, 4000);
+        assert_eq!(
+            viewer.plot_draw_calls(),
+            1,
+            "4000 segments must share one line batch"
+        );
+
+        viewer.document_mut().clear_document();
+        for index in 0..1000 {
+            let lon = 116.0 + (index % 40) as f64 * 0.001;
+            let lat = 39.0 + (index / 40) as f64 * 0.001;
+            viewer
+                .document_mut()
+                .add_rectangle(layer, lon, lat, 20_000.0, 10_000.0);
+        }
+        viewer.document_mut().touch();
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            viewer.render_rgba().expect("area frame");
+        }
+        let area_elapsed = started.elapsed();
+        assert!(viewer.plot_stats().fill_triangles >= 2000);
+        assert_eq!(
+            viewer.plot_draw_calls(),
+            2,
+            "fills and borders are two batches"
+        );
+        let before_hits = viewer.plot_stats().cache_hits;
+        let before_misses = viewer.plot_stats().cache_misses;
+        let before_reallocs = viewer.plot_stats().buffer_reallocs;
+        viewer.document_mut().touch();
+        viewer.render_rgba().expect("cached area rebuild");
+        let cached = viewer.plot_stats();
+        assert!(
+            cached.cache_hits > before_hits,
+            "unchanged areas must hit the element cache"
+        );
+        assert_eq!(
+            cached.cache_misses, before_misses,
+            "unchanged areas must not be re-tessellated"
+        );
+        assert_eq!(
+            cached.buffer_reallocs, before_reallocs,
+            "cached rebuild must reuse buffers"
+        );
+
+        let one = viewer
+            .document()
+            .elements()
+            .iter()
+            .find(|element| element.kind() == crate::scene::plot::ElementKind::Rectangle)
+            .map(|element| element.id())
+            .expect("one rectangle");
+        let before_hits = viewer.plot_stats().cache_hits;
+        let before_misses = viewer.plot_stats().cache_misses;
+        viewer.document_mut().element_mut(one).expect("rectangle");
+        viewer.render_rgba().expect("single-element rebuild");
+        let rebuilt = viewer.plot_stats();
+        assert!(
+            rebuilt.cache_hits >= before_hits + 999,
+            "only one area should be re-tessellated"
+        );
+        assert_eq!(
+            rebuilt.cache_misses,
+            before_misses + 1,
+            "exactly one area should miss the cache"
+        );
+
+        eprintln!(
+            "plot batches: points 4000/5f {:.1} ms, segments 4000/5f {:.1} ms, areas 1000/5f {:.1} ms",
+            point_elapsed.as_secs_f64() * 1000.0,
+            line_elapsed.as_secs_f64() * 1000.0,
+            area_elapsed.as_secs_f64() * 1000.0
+        );
+        assert!(point_elapsed.as_secs_f64() < 20.0);
+        assert!(line_elapsed.as_secs_f64() < 20.0);
+        assert!(area_elapsed.as_secs_f64() < 20.0);
+    }
+    #[test]
+    #[ignore = "requires a GPU; run with --ignored for the all-element performance sweep"]
+    fn every_plot_element_type_renders_in_batches() {
+        let mut viewer = Viewer::new(ViewerOptions {
+            width: 800,
+            height: 600,
+            demo: false,
+            ..ViewerOptions::default()
+        })
+        .expect("viewer");
+        let png = png_icon_bytes();
+        let asset = viewer.add_icon_bytes("all-types", &png).expect("PNG icon");
+        let pattern = viewer
+            .document_mut()
+            .add_image_pattern_rgba(
+                2,
+                2,
+                vec![
+                    255, 128, 0, 255, 0, 128, 255, 255, 255, 0, 0, 255, 0, 255, 0, 255,
+                ],
+            )
+            .expect("image pattern");
+        let layer = viewer.document().layers().default_layer();
+        for index in 0..100 {
+            let lon = 116.0 + (index % 10) as f64 * 0.01;
+            let lat = 39.0 + (index / 10) as f64 * 0.01;
+            let ring = vec![
+                [lon, lat],
+                [lon + 0.004, lat],
+                [lon + 0.004, lat + 0.003],
+                [lon, lat + 0.003],
+            ];
+            viewer.document_mut().add_point(layer, lon, lat, 6.0);
+            viewer
+                .document_mut()
+                .add_line(layer, vec![[lon, lat], [lon + 0.004, lat + 0.002]]);
+            viewer.document_mut().add_area(layer, ring.clone());
+            viewer.document_mut().add_arrow(
+                layer,
+                vec![[lon, lat], [lon + 0.004, lat + 0.002]],
+                8_000.0,
+            );
+            let rectangle = viewer
+                .document_mut()
+                .add_rectangle(layer, lon, lat, 20_000.0, 10_000.0);
+            if index % 10 == 0
+                && let Some(crate::scene::plot::PlotElement::Rectangle(rectangle)) =
+                    viewer.document_mut().element_mut(rectangle)
+            {
+                rectangle.set_fill_style(crate::scene::plot::FillStyle::Image {
+                    pattern,
+                    tile: 1.0,
+                    offset: [0.0, 0.0],
+                    rotation_deg: 0.0,
+                });
+            }
+            viewer
+                .document_mut()
+                .add_ellipse(layer, lon, lat, 15_000.0, 8_000.0);
+            viewer
+                .document_mut()
+                .add_arc(layer, lon, lat, 12_000.0, 10.0, 120.0);
+            viewer.document_mut().add_curve(
+                layer,
+                vec![[lon, lat], [lon + 0.003, lat + 0.003], [lon + 0.006, lat]],
+                crate::scene::plot::CurveKind::Cardinal,
+            );
+            viewer.document_mut().add_curve(
+                layer,
+                vec![[lon, lat], [lon + 0.003, lat + 0.003], [lon + 0.006, lat]],
+                crate::scene::plot::CurveKind::Closed,
+            );
+            viewer
+                .document_mut()
+                .add_sector(layer, lon, lat, 12_000.0, 0.0, 90.0);
+            viewer
+                .document_mut()
+                .add_search_area(layer, crate::scene::plot::SearchAreaKind::polygon(ring));
+            viewer.document_mut().add_search_area(
+                layer,
+                crate::scene::plot::SearchAreaKind::parallel(
+                    vec![[lon, lat], [lon + 0.004, lat + 0.002]],
+                    8_000.0,
+                ),
+            );
+            viewer.document_mut().add_search_area(
+                layer,
+                crate::scene::plot::SearchAreaKind::cluster(lon, lat, 10_000.0),
+            );
+            viewer.document_mut().add_search_area(
+                layer,
+                crate::scene::plot::SearchAreaKind::sector(lon, lat, 10_000.0, 0.0, 90.0),
+            );
+            viewer.document_mut().add_label(
+                layer,
+                lon,
+                lat,
+                crate::scene::plot::LabelSpec::simple(format!("L{index}")),
+            );
+            viewer.document_mut().add_icon(layer, lon, lat, 12.0, asset);
+        }
+        viewer.document_mut().touch();
+        let started = std::time::Instant::now();
+        for _ in 0..5 {
+            let frame = viewer.render_rgba().expect("all-types frame");
+            assert!(!frame.bytes.is_empty());
+        }
+        let elapsed = started.elapsed();
+        let stats = viewer.plot_stats();
+        assert_eq!(stats.points, 100);
+        assert!(stats.segments > 1000);
+        assert!(stats.fill_triangles > 1000);
+        assert!(
+            viewer.plot_draw_calls() <= 8,
+            "unexpected draw-call explosion"
+        );
+        let before_misses = stats.cache_misses;
+        viewer
+            .document_mut()
+            .add_image_pattern_rgba(1, 1, vec![0, 255, 0, 255])
+            .expect("replacement pattern");
+        viewer.render_rgba().expect("image replacement frame");
+        assert!(
+            viewer.plot_stats().cache_misses > before_misses,
+            "image pattern change must invalidate cached UVs"
+        );
+
+        let before_misses = viewer.plot_stats().cache_misses;
+        viewer.set_mode(SceneMode::Globe);
+        viewer.render_rgba().expect("globe frame");
+        assert!(
+            viewer.plot_stats().cache_misses > before_misses,
+            "scene mode change must invalidate cached geometry"
+        );
+
+        eprintln!(
+            "all plot types: 100 each, 5 frames in {:.1} ms (draw calls {}, fill tris {}, segments {}, points {})",
+            elapsed.as_secs_f64() * 1000.0,
+            viewer.plot_draw_calls(),
+            stats.fill_triangles,
+            stats.segments,
+            stats.points
+        );
+        assert!(elapsed.as_secs_f64() < 30.0);
+    }
+    #[test]
+    #[ignore = "requires a GPU; verifies the bundled default sphere"]
+    fn default_icon_renders_for_missing_assets() {
+        let mut viewer = Viewer::new(ViewerOptions {
+            width: 400,
+            height: 300,
+            demo: false,
+            ..ViewerOptions::default()
+        })
+        .expect("viewer");
+        let layer = viewer.document().layers().default_layer();
+        viewer.document_mut().add_icon(
+            layer,
+            116.0,
+            39.0,
+            24.0,
+            ew_gis_icons::DEFAULT_ICON_ASSET_ID,
+        );
+        viewer.document_mut().add_icon(
+            layer,
+            116.1,
+            39.0,
+            24.0,
+            ew_gis_icons::IconAssetId::new(99, 99),
+        );
+        let unbound = viewer.document_mut().add_icon(
+            layer,
+            116.2,
+            39.0,
+            24.0,
+            ew_gis_icons::DEFAULT_ICON_ASSET_ID,
+        );
+        if let Some(crate::scene::plot::PlotElement::Icon(icon)) =
+            viewer.document_mut().element_mut(unbound)
+        {
+            icon.clear_asset();
+        }
+        viewer.document_mut().touch();
+        viewer.render_rgba().expect("default icon frame");
+        assert_eq!(viewer.plot_icon_instance_count(), 3);
+    }
+    #[test]
+    #[ignore = "requires a GPU; verifies icons survive close zoom"]
+    fn default_icon_remains_visible_when_zoomed_in_away_from_anchor() {
+        let mut viewer = Viewer::new(ViewerOptions {
+            width: 400,
+            height: 300,
+            demo: false,
+            ..ViewerOptions::default()
+        })
+        .expect("viewer");
+        let layer = viewer.document().layers().default_layer();
+        viewer.document_mut().add_icon(
+            layer,
+            116.0,
+            39.0,
+            64.0,
+            ew_gis_icons::DEFAULT_ICON_ASSET_ID,
+        );
+        viewer.document_mut().touch();
+        viewer.set_view(ViewState {
+            mode: SceneMode::Plane,
+            center: [116.0, 39.0],
+            altitude_m: 550.0,
+        });
+        viewer.render_rgba().expect("zoomed icon frame");
+        assert_eq!(viewer.plot_icon_instance_count(), 1);
     }
 }

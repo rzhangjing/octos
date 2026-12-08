@@ -8590,6 +8590,7 @@ dependencies = [
  "cosmic-text 0.12.1",
  "crossbeam-channel",
  "env_logger 0.11.9",
+ "ew_gis_icons",
  "geojson",
  "geozero",
  "glam",
@@ -8618,10 +8619,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ew_gis_icons"
+version = "2.0.3-rc.13"
+dependencies = [
+ "image",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ew_gis_test"
 version = "2.0.3-rc.13"
 dependencies = [
  "ew_gis",
+ "ew_gis_icons",
 ]
 
 [[package]]

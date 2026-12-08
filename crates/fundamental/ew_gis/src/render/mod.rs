@@ -12,6 +12,7 @@ pub mod globe_pass;
 /// 图标覆盖层通道（实例化广告牌）。
 pub mod icon_pass;
 /// 矢量绘图通道（填充/线/点三层）。
+pub mod plot_icon_pass;
 pub mod plot_pass;
 /// 屏幕空间标签通道（字形、标签底板、引线）。
 pub mod text_pass;
@@ -27,6 +28,7 @@ use crate::tiles::TileSystem;
 
 pub use globe_pass::GlobePass;
 pub use icon_pass::IconPass;
+pub use plot_icon_pass::PlotIconPass;
 pub use plot_pass::PlotPass;
 pub use text_pass::TextPass;
 pub use tile_pass::TilePass;
@@ -52,6 +54,8 @@ pub struct Renderer {
     pub plot: PlotPass,
     /// 标签通道。始终最后绘制，保证标签不被地形或图标遮挡。
     pub text: TextPass,
+    /// Dedicated PNG plot-icon pass, installed after the icon atlas exists.
+    pub plot_icon: Option<PlotIconPass>,
 }
 
 impl Renderer {
@@ -71,7 +75,13 @@ impl Renderer {
             globe,
             plot,
             text,
+            plot_icon: None,
         }
+    }
+
+    /// 安装 PNG 标绘图标通道。
+    pub fn set_plot_icon_pass(&mut self, pass: PlotIconPass) {
+        self.plot_icon = Some(pass);
     }
 
     /// 写入平面模式的相机（瓦片通道与图标通道共享）。
@@ -184,12 +194,18 @@ impl Renderer {
             SceneMode::Plane => {
                 self.tile.draw(&mut pass);
                 self.plot.draw(&mut pass, plot, plot_copies);
+                if let Some(plot_icon) = &self.plot_icon {
+                    plot_icon.draw(&mut pass);
+                }
                 self.icon.draw(&mut pass, &icons.buffer);
                 self.text.draw(&mut pass);
             }
             SceneMode::Globe => {
                 self.globe.draw(&mut pass, globe);
                 self.plot.draw(&mut pass, plot, plot_copies);
+                if let Some(plot_icon) = &self.plot_icon {
+                    plot_icon.draw(&mut pass);
+                }
                 self.icon.draw(&mut pass, &icons.buffer);
                 self.text.draw(&mut pass);
             }

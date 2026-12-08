@@ -15,3 +15,4 @@ path = "src/lib.rs"
 
 [dependencies]
 ew_gis = { path = "../ew_gis" }
+ew_gis_icons = { path = "../ew_gis_icons" }

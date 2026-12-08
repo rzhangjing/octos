@@ -417,6 +417,9 @@ fn new_viewer(width: u32, height: u32) -> Result<Viewer, String> {
         // shapes looked like accumulated test plots and made the map unusable.
         demo: false,
         backends,
+        // Local PNG icons use `库号##编号##库名##图标名.png`; the host may
+        // point the panel at a deployment folder.
+        icon_dir: std::env::var("EW_GIS_ICON_DIR").ok(),
         ..ViewerOptions::default()
     };
 
@@ -901,8 +904,12 @@ fn apply(viewer: &mut Viewer, input: ViewerInput, test_layer: &mut Option<LayerI
                     ));
                 }
             }
+            let icon_count = elements
+                .iter()
+                .filter(|element| matches!(element, ew_gis::scene::plot::PlotElement::Icon(_)))
+                .count();
             let count = viewer.document_mut().add_elements(elements).len();
-            log::info!("[ew-gis] added {count} test preview element(s)");
+            log::info!("[ew-gis] added {count} test preview element(s), {icon_count} icon(s)");
         }
         ViewerInput::ClearTestElements => {
             if let Some(layer) = *test_layer {

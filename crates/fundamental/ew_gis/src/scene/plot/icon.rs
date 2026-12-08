@@ -1,14 +1,11 @@
 //! 图标元素：位于某个地理坐标的贴图四边形。
 //!
-//! 这里只保留“屏幕朝向的四边形”这一几何描述；图标图集与实例缓冲都放在
-//! 标签渲染通道里，因此本类型只携带摆放参数、可选的 PNG/SVG 资源引用
-//! 以及字形兜底。
-//!
-//! 之所以把图标并入标签通道，是因为二者都只需要一次绘制调用即可完成：
-//! 图标四边形写入与字形相同的实例缓冲，纹理也来自同一张图集。
+//! 这里只保留“屏幕朝向的四边形”这一几何描述；PNG 图集与实例缓冲由
+//! 专用图标批次维护，本类型只携带摆放参数和资源 ID。
 
 use crate::scene::plot::element::{Element, ElementCommon, ElementId, ElementKind};
 use crate::scene::plot::layers::LayerId;
+use ew_gis_icons::IconAssetId;
 
 /// 一个位于固定经纬度、可按像素尺寸缩放与旋转的图标。
 ///
@@ -26,29 +23,31 @@ pub struct IconElement {
     pub size_px: f32,
     /// 顺时针旋转角度，单位度。
     pub rotation_deg: f32,
-    /// 当 `asset` 为 `None` 时绘制的字形兜底索引。
-    pub icon: u32,
-    /// 已加载的 PNG/SVG 资源，作为查看器图标库中的下标。
+    /// 已加载的 PNG 资源 ID。
     ///
-    /// 保留 `icon` 中的字形作为兜底，这样即使文档引用的资源文件缺失，
-    /// 图标仍然可以渲染成一个可见的占位符号，而不是彻底消失。
-    pub asset: Option<u16>,
+    /// 没有资源时不绘制，不退回字形占位符。
+    pub asset: Option<IconAssetId>,
     /// 可选的颜色乘子；`None` 表示按资源原始配色绘制。
     pub tint: Option<[f32; 4]>,
 }
 
 impl IconElement {
-    /// 创建图标元素。`size_px` 原样保存（不做钳制），`rotation_deg` 初始为 0，
-    /// 不绑定任何贴图资源，因此先用字形 `icon` 显示。
-    pub fn new(id: ElementId, layer: LayerId, lon: f64, lat: f64, size_px: f32, icon: u32) -> Self {
+    /// 创建图标元素。`size_px` 原样保存（不做钳制），`rotation_deg` 初始为 0。
+    pub fn new(
+        id: ElementId,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        size_px: f32,
+        asset: IconAssetId,
+    ) -> Self {
         Self {
             common: ElementCommon::new(id, layer),
             lon,
             lat,
             size_px,
             rotation_deg: 0.0,
-            icon,
-            asset: None,
+            asset: Some(asset),
             tint: None,
         }
     }
@@ -77,11 +76,6 @@ impl IconElement {
         self.rotation_deg = rotation_deg;
     }
 
-    /// 更换字形兜底索引。
-    pub fn set_glyph(&mut self, icon: u32) {
-        self.icon = icon;
-    }
-
     /// 经纬度包围盒，退化为一个点。
     ///
     /// 图标的屏幕尺寸不参与地理包围盒计算：框选按锚点判断，点选时再由
@@ -95,12 +89,14 @@ impl IconElement {
         Some([self.lon, self.lat])
     }
 
-    /// 绑定已加载的图标资源，代替字形兜底绘制。
-    ///
-    /// `asset` 是图标库下标，而不是路径：文档里不保存文件系统路径，
-    /// 由查看器在启动后把资源名解析成图集矩形。
-    pub fn set_asset(&mut self, asset: u16) {
+    /// 绑定已加载的 PNG 图标资源。
+    pub fn set_asset(&mut self, asset: IconAssetId) {
         self.asset = Some(asset);
+    }
+
+    /// 清除资源引用；元素保留，但不会绘制。
+    pub fn clear_asset(&mut self) {
+        self.asset = None;
     }
 
     /// 用 `tint` 对资源颜色做乘法（用于“选中”“所属图层整体压暗”等状态）。

@@ -292,6 +292,42 @@ impl ControlTree {
         &self.expanded
     }
 
+    /// Expand the field/value/element path leading to one business id.
+    fn expand_element_path(&mut self, business: &BusinessId) {
+        let mut path = Vec::new();
+        if Self::find_element_path(&self.root, business, &mut path) {
+            self.expanded.extend(path);
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn find_element_path(
+        node: &ControlNode,
+        business: &BusinessId,
+        path: &mut Vec<ControlNodeKey>,
+    ) -> bool {
+        path.push(node.key.clone());
+        if node.key.business_id() == Some(business) {
+            return true;
+        }
+        for child in &node.children {
+            if Self::find_element_path(child, business, path) {
+                return true;
+            }
+        }
+        path.pop();
+        false
+    }
+
+    /// Collapse every non-root node so a large tree returns to its top-level
+    /// groups. The root itself is always rendered open.
+    pub fn collapse_all(&mut self) {
+        if !self.expanded.is_empty() {
+            self.expanded.clear();
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     // ------------------------------------------------------------------
     // Single element CRUD
     // ------------------------------------------------------------------
@@ -589,6 +625,7 @@ impl ControlTree {
     /// Synchronize scenario elements from EW GIS. Elements absent from the
     /// snapshot are removed; new ones receive the default template.
     pub fn sync_from_gis(&mut self, snapshot: &[GisElementSnapshot]) -> SyncReport {
+        let previous: HashSet<BusinessId> = self.elements.keys().cloned().collect();
         let mut incoming = BTreeMap::new();
         let mut unbound = 0;
         for element in snapshot {
@@ -650,6 +687,19 @@ impl ControlTree {
         self.hidden_elements
             .retain(|business_id| self.elements.contains_key(business_id));
         self.rebuild();
+        // Expand the branch for each element introduced by this sync so a new
+        // item is immediately visible even when its field was collapsed.
+        let added: Vec<BusinessId> = self
+            .elements
+            .keys()
+            .filter(|business| !previous.contains(*business))
+            .cloned()
+            .collect();
+        // Only reveal the newest addition. Expanding every path in a bulk
+        // import would turn a 400-element preview into a fully open tree.
+        if let Some(business) = added.last() {
+            self.expand_element_path(business);
+        }
         report
     }
 
@@ -1404,5 +1454,38 @@ mod tests {
         assert_eq!(tree.element_count(), 4000);
         let mask = tree.visibility_mask();
         assert_eq!(mask.hidden_count(), 0);
+    }
+    #[test]
+    fn should_collapse_all_expanded_nodes() {
+        let mut tree = ControlTree::new(ControlConfig::builtin());
+        tree.add_element(test_element("T-1", "point", "basic", "g1"))
+            .unwrap();
+        let key = tree.root().children[0].key.clone();
+        tree.set_expanded(key.clone(), true);
+        assert!(tree.is_expanded(&key));
+        tree.collapse_all();
+        assert!(tree.expanded_keys().is_empty());
+        assert!(!tree.is_expanded(&key));
+    }
+    #[test]
+    fn should_expand_the_path_of_a_newly_synced_element() {
+        let mut tree = ControlTree::new(ControlConfig::builtin());
+        tree.sync_from_gis(&[GisElementSnapshot::builtin(
+            "S-1",
+            ElementKind::Point,
+            "one",
+            "layer",
+            "group",
+        )]);
+        tree.collapse_all();
+        assert!(tree.expanded_keys().is_empty());
+        tree.sync_from_gis(&[
+            GisElementSnapshot::builtin("S-1", ElementKind::Point, "one", "layer", "group"),
+            GisElementSnapshot::builtin("S-2", ElementKind::Point, "two", "layer", "group"),
+        ]);
+        assert!(
+            !tree.expanded_keys().is_empty(),
+            "a newly added element must reveal its tree path"
+        );
     }
 }

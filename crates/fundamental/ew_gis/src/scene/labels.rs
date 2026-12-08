@@ -42,9 +42,10 @@ use crate::gpu::pipelines::TextInstance;
 use crate::math::geo::{Ellipsoid, lonlat_to_plane};
 use crate::scene::SceneMode;
 use crate::scene::plot::element::Element;
-use crate::scene::plot::icon_image::IconLibrary;
+use crate::scene::plot::icon_atlas::{IconAtlas, PlotIconInstance};
 use crate::scene::plot::{ElementId, LabelMode, PlotCamera, PlotDocument, PlotElement};
 use crate::text::TextEngine;
+use ew_gis_icons::DEFAULT_ICON_ASSET_ID;
 
 /// 一个已放置标签的屏幕空间矩形 `[x0, y0, x1, y1]`。
 ///
@@ -141,6 +142,44 @@ const LEADER_COLOR: [f32; 4] = [0.55, 0.85, 1.0, 0.85];
 /// 候选最多比较 7 次、每次线性扫描 `occupied`）。`n` 是屏幕上能放下的标签
 /// 数，实际很小，因此不值得引入空间索引。
 pub fn layout(
+    document: &PlotDocument,
+    camera: &PlotCamera,
+    copies: &[f64],
+    anchor_plane: [f64; 2],
+    mode: SceneMode,
+    ellipsoid: Ellipsoid,
+    screen: [f32; 2],
+    engine: &mut TextEngine,
+) -> LabelFrame {
+    let before = engine.atlas_overflow_count();
+    let frame = layout_once(
+        document,
+        camera,
+        copies,
+        anchor_plane,
+        mode,
+        ellipsoid,
+        screen,
+        engine,
+    );
+    // A glyph overflow clears the atlas, invalidating quads from earlier lines
+    // in this same frame. Re-layout the whole frame once on a clean atlas.
+    if engine.atlas_overflow_count() == before {
+        return frame;
+    }
+    layout_once(
+        document,
+        camera,
+        copies,
+        anchor_plane,
+        mode,
+        ellipsoid,
+        screen,
+        engine,
+    )
+}
+
+fn layout_once(
     document: &PlotDocument,
     camera: &PlotCamera,
     copies: &[f64],
@@ -1046,50 +1085,29 @@ fn place(
 }
 
 // ---------------------------------------------------------------------------
-// 图标：与标签共用同一套文本图集与管线。
+// 图标：专用 PNG 图集与实例化管线，不经过文字排版。
 // ---------------------------------------------------------------------------
 
-/// 每个图标索引绘制哪个字形，循环使用这个内置集合。
-///
-/// 图标图集就是标签图集：一个符号字形和其他字一样是一个覆盖单元，因此两者
-/// 共用一条管线和一次绘制调用。
-const ICON_GLYPHS: [&str; 8] = ["●", "◆", "▲", "■", "★", "✚", "✈", "⚑"];
-/// 为本帧所有可见图标元素构建屏幕四边形。
-///
-/// 与标签不同，图标不做避让：它们锚定在确切的地理位置，移动位置会误导
-/// 用户；因此只做“投影 + 视口裁剪”。
-///
-/// # 参数
-///
-/// 与 [`layout`] 相同的相机/模式/视口上下文，外加 `library`（已加载的
-/// 图标资源，用于取 UV）。
-///
-/// # 返回
-///
-/// 图标四边形列表；没有可见图标时为空。
-///
-/// # 与标签的差异
-///
-/// 图标不参与避让、不做描边合成、也不产生可交互盒子：它们只是贴在锚点上的
-/// 装饰。因此本函数的逻辑比 [`layout`] 简单得多。
-pub fn layout_icons(
+pub fn collect_icon_instances(
     document: &PlotDocument,
-    library: &IconLibrary,
+    atlas: &IconAtlas,
     camera: &PlotCamera,
     copies: &[f64],
     anchor_plane: [f64; 2],
     mode: SceneMode,
     ellipsoid: Ellipsoid,
     screen: [f32; 2],
-    engine: &mut TextEngine,
-) -> Vec<TextInstance> {
+) -> Vec<PlotIconInstance> {
     let mut instances = Vec::new();
     for id in document.draw_list() {
-        // 只处理图标元素，其余类型直接跳过。
-        //
-        // 图标走绘制顺序（与 plot 其它元素一致），因此后加的图标自然压在前
-        // 面图标之上，不需要额外的层级字段。
         let Some(PlotElement::Icon(icon)) = document.element(id) else {
+            continue;
+        };
+        let asset = icon.asset.unwrap_or(DEFAULT_ICON_ASSET_ID);
+        let Some(entry) = atlas
+            .entry(asset)
+            .or_else(|| atlas.entry(DEFAULT_ICON_ASSET_ID))
+        else {
             continue;
         };
         let world: [f32; 3] = match mode {
@@ -1102,70 +1120,45 @@ pub fn layout_icons(
                 ]
             }
             SceneMode::Globe => {
-                // 图标与标签用同样的抬升量，保证两者深度关系一致。
                 let point = ellipsoid.point(icon.lon, icon.lat, LIFT_M);
                 [point[0] as f32, point[1] as f32, point[2] as f32]
             }
         };
         let mut centre = project(camera, world, screen);
         if mode == SceneMode::Plane {
-            // 与标签一致：优先选择落在屏幕上的世界复制体。
-            centre = copies.iter().find_map(|offset| {
+            // `copies` is derived from the vector-geometry bounds. An
+            // icon-only layer has no fill/line/point bounds, so the copy list
+            // can be empty while the icon itself is still inside the view
+            // (for example after zooming in away from the plot anchor). Keep
+            // the direct projection unless a visible copy actually wins.
+            if let Some(copied) = copies.iter().find_map(|offset| {
                 let shifted = project(
                     camera,
                     [world[0] + *offset as f32, world[1], world[2]],
                     screen,
                 )?;
                 on_screen(shifted, screen).then_some(shifted)
-            });
+            }) {
+                centre = Some(copied);
+            }
         }
         let Some(centre) = centre else {
             continue;
         };
-        // 投影成功但落在视口外：直接丢弃，省掉后续绘制。
         if !on_screen(centre, screen) {
             continue;
         }
-        let rotation = icon.rotation_deg.to_radians();
-        if let Some(uv) = icon.asset.and_then(|asset| library.uv(asset)) {
-            // 已加载的 PNG/SVG 资源：一个四边形即可。`rot_pad.y` 在
-            // “保留作者颜色”和“乘以着色”之间切换。
-            //
-            // keep = 1.0 表示着色器直接采样资源颜色；keep = 0.0 表示把 `color`
-            // 乘上去。未指定 tint 时才保留原色。
-            let (color, keep) = match icon.tint {
-                Some(tint) => (tint, 0.0),
-                None => ([1.0, 1.0, 1.0, 1.0], 1.0),
-            };
-            instances.push(TextInstance {
-                center_size: [centre[0], centre[1], icon.size_px, icon.size_px],
-                rot_pad: [rotation, keep, 0.0, 0.0],
-                uv_rect: uv,
-                color,
-            });
-            continue;
-        }
-        // 没有资源时回退到内置字形：按索引取模选符号。
-        let glyph = ICON_GLYPHS[(icon.icon as usize) % ICON_GLYPHS.len()];
-        let layout = engine.layout_line(glyph, icon.size_px, icon.resolved_stroke(), [0.0, 0.0]);
-        // 字形按“中心对齐锚点”摆放，因此减去半个宽高。
-        let origin = [
-            centre[0] - layout.width * 0.5,
-            centre[1] - layout.height * 0.5,
-        ];
-        for quad in layout.quads {
-            instances.push(TextInstance {
-                center_size: [
-                    origin[0] + quad.offset[0] + quad.size[0] * 0.5,
-                    origin[1] + quad.offset[1] + quad.size[1] * 0.5,
-                    quad.size[0],
-                    quad.size[1],
-                ],
-                rot_pad: [rotation, 0.0, 0.0, 0.0],
-                uv_rect: quad.uv,
-                color: quad.color,
-            });
-        }
+        let aspect = entry.width as f32 / entry.height.max(1) as f32;
+        let height = icon.size_px.max(0.1);
+        let width = height * aspect;
+        let tint = icon.tint.unwrap_or([1.0, 1.0, 1.0, 1.0]);
+        instances.push(PlotIconInstance {
+            center_size: [centre[0], centre[1], width, height],
+            rotation: icon.rotation_deg.to_radians(),
+            _pad: [0.0; 3],
+            uv_rect: entry.uv,
+            tint,
+        });
     }
     instances
 }

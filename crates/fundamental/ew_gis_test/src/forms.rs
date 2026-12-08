@@ -542,7 +542,7 @@ fn geometry_fields(category: Category) -> Vec<FieldSpec> {
         Icon => vec![
             shared_position[0].clone(),
             shared_position[1].clone(),
-            FieldSpec::float("size_px", "图标边长 px", "32", 0.0, 512.0),
+            FieldSpec::float("size_px", "图标边长 px", "64", 0.0, 512.0),
             FieldSpec::float("rotation_deg", "旋转角 °", "0", -360.0, 360.0),
             FieldSpec::int("icon", "字形索引", "0", 0, 65535),
             FieldSpec::boolean("use_asset", "使用图标资源", false),

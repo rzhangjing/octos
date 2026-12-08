@@ -739,6 +739,9 @@ impl Config {
 
         // 这三个环境变量在历史验收脚本里总是覆盖命令行（脚本同时设置两者时以
         // 环境为准），为了保持脚本兼容性保留该顺序；其他字段则相反，CLI 优先。
+        if config.icon_dir.is_none() {
+            config.icon_dir = std::env::var("EW_GIS_ICON_DIR").ok();
+        }
         if let Ok(path) = std::env::var("EW_GIS_SCREENSHOT") {
             if !path.trim().is_empty() {
                 config.screenshot = Some(PathBuf::from(path));
@@ -1124,6 +1127,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
                EW_GIS_SCREENSHOT     screenshot path (same as --screenshot)\n\
                EW_GIS_MODE           2d|3d\n\
                EW_GIS_FRAMES         frame limit\n\
+               EW_GIS_ICON_DIR        PNG 图标目录（命名：库号##编号##库名##图标名.png）\n\
                EW_GIS_TILE_SOURCE    auto|online|offline|procedural\n\
                EW_GIS_TILE_DIR       local tile root (default crates/fundamental/ew_gis/assets/tiles)\n\
                EW_GIS_TILE_TEMPLATE  local template (default {{z}}/{{x}}/{{y}}.png)\n\

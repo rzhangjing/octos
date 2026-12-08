@@ -209,21 +209,6 @@ impl Atlas {
         }
         Some(Self::uv_rect(x, y, width, height))
     }
-
-    /// 原样打包一个 RGBA 位图（图标资源）。
-    ///
-    /// 逐行整段复制，比逐像素快；调用方保证 `rgba` 至少有
-    /// `width * height * 4` 字节。
-    fn pack_rgba(&mut self, width: u32, height: u32, rgba: &[u8]) -> Option<[f32; 4]> {
-        let (x, y) = self.allocate(width, height)?;
-        for row in 0..height {
-            let dst = (((y + row) * ATLAS_SIZE + x) * 4) as usize;
-            let src = (row * width * 4) as usize;
-            let count = width as usize * 4;
-            self.data[dst..dst + count].copy_from_slice(&rgba[src..src + count]);
-        }
-        Some(Self::uv_rect(x, y, width, height))
-    }
 }
 
 /// 标签文字的整形、光栅化与图集打包。
@@ -237,6 +222,14 @@ pub struct TextEngine {
     swash_cache: SwashCache,
     /// 共用的字形/图标图集。
     atlas: Atlas,
+    /// 图集溢出次数；标签布局用它判断是否需要整帧重排。
+    atlas_overflows: u64,
+    /// 已打包字形的 UV 缓存，键包含字体、字号、子像素位置与字形 id。
+    ///
+    /// 图标页一次绘制 400 个图标时，同一字形会被请求几百次。没有缓存时
+    /// 每次请求都会重新 `pack`，图集很快溢出并整图清空，随后部分图标在
+    /// 下一帧被丢弃，表现就是图标闪烁。
+    glyph_uv: HashMap<cosmic_text::CacheKey, [f32; 4]>,
     /// 默认字体族。
     family: Family<'static>,
     /// 已解析的具名字体族缓存，避免每次排版都泄漏一个新的 `&'static str`。
@@ -296,6 +289,8 @@ impl TextEngine {
             font_system,
             swash_cache: SwashCache::new(),
             atlas: Atlas::new(),
+            atlas_overflows: 0,
+            glyph_uv: HashMap::new(),
             family,
             families: HashMap::new(),
             font_label,
@@ -337,14 +332,14 @@ impl TextEngine {
         self.atlas.dirty = false;
     }
 
+    /// 图集溢出次数。每次溢出后图集被清空，调用方应重排整帧。
+    pub fn atlas_overflow_count(&self) -> u64 {
+        self.atlas_overflows
+    }
+
     /// 白色纹素的 UV 矩形，用于底板与引线。
     pub fn white_uv(&self) -> [f32; 4] {
         self.atlas.white_uv()
-    }
-
-    /// 把一张彩色图标位图（RGBA8）打包进图集；图集满时返回 `None`。
-    pub fn insert_icon(&mut self, width: u32, height: u32, rgba: &[u8]) -> Option<[f32; 4]> {
-        self.atlas.pack_rgba(width, height, rgba)
     }
 
     /// 解析字体族名称，`None` 或空串返回默认族。
@@ -439,22 +434,30 @@ impl TextEngine {
                     continue;
                 };
                 let placement = image.placement;
-                let uv = match image.content {
-                    // 普通字形：仅覆盖率（单通道掩码）。
-                    cosmic_text::SwashContent::Mask => {
-                        self.atlas
-                            .pack(placement.width, placement.height, &image.data)
+                let uv = if let Some(uv) = self.glyph_uv.get(&physical.cache_key) {
+                    Some(*uv)
+                } else {
+                    let packed = match image.content {
+                        // 普通字形：仅覆盖率（单通道掩码）。
+                        cosmic_text::SwashContent::Mask => {
+                            self.atlas
+                                .pack(placement.width, placement.height, &image.data)
+                        }
+                        cosmic_text::SwashContent::Color => {
+                            // 彩色字形（emoji）在这里被压成覆盖率：标签通道按
+                            // `color` 着色，不按字形自带颜色着色。
+                            let coverage: Vec<u8> =
+                                image.data.chunks_exact(4).map(|pixel| pixel[3]).collect();
+                            self.atlas
+                                .pack(placement.width, placement.height, &coverage)
+                        }
+                        // 其它内容类型（例如子像素掩码）不支持，跳过。
+                        _ => None,
+                    };
+                    if let Some(uv) = packed {
+                        self.glyph_uv.insert(physical.cache_key, uv);
                     }
-                    cosmic_text::SwashContent::Color => {
-                        // 彩色字形（emoji）在这里被压成覆盖率：标签通道按
-                        // `color` 着色，不按字形自带颜色着色。
-                        let coverage: Vec<u8> =
-                            image.data.chunks_exact(4).map(|pixel| pixel[3]).collect();
-                        self.atlas
-                            .pack(placement.width, placement.height, &coverage)
-                    }
-                    // 其它内容类型（例如子像素掩码）不支持，跳过。
-                    _ => None,
+                    packed
                 };
                 let Some(uv) = uv else {
                     continue;
@@ -477,7 +480,9 @@ impl TextEngine {
             // 丢弃已累积的这一批：调用方会在清空后的图集上重新排版全部
             // 内容，因此永远不会上传残缺帧。
             log::warn!("label atlas overflowed; clearing and re-laying out");
+            self.atlas_overflows = self.atlas_overflows.wrapping_add(1);
             self.atlas.clear();
+            self.glyph_uv.clear();
             self.atlas.overflowed = false;
             layout.quads.single_clear();
         }
@@ -549,5 +554,17 @@ mod tests {
         assert_eq!(engine.atlas_data()[0], 255);
         let uv = engine.white_uv();
         assert!(uv[0] < uv[2] && uv[1] < uv[3]);
+    }
+    #[test]
+    fn should_reuse_atlas_uv_for_many_identical_icon_glyphs() {
+        let mut engine = TextEngine::new(None, 14.0);
+        let first = engine.layout_line("★", 18.0, [1.0, 1.0, 1.0, 1.0], [0.0, 0.0]);
+        assert!(!first.quads.is_empty());
+        let uv = first.quads[0].uv;
+        for _ in 0..400 {
+            let layout = engine.layout_line("★", 18.0, [1.0, 1.0, 1.0, 1.0], [0.0, 0.0]);
+            assert_eq!(layout.quads.len(), first.quads.len());
+            assert_eq!(layout.quads[0].uv, uv);
+        }
     }
 }

@@ -61,12 +61,13 @@ use gpui::{
     Action, Anchor, AnchoredPositionMode, AnyElement, App, AppContext as _, AsyncWindowContext,
     AvailableSpace, Bounds, ClipboardItem, Context, DismissEvent, Element, Entity, EventEmitter,
     FocusHandle, Focusable, ImageSource, IntoElement, KeyDownEvent, LayoutId, MouseButton,
-    ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta, Size, WeakEntity, Window, actions,
-    anchored, div, img, prelude::*, px, uniform_list,
+    ObjectFit, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollStrategy, Size,
+    UniformListScrollHandle, WeakEntity, Window, actions, anchored, div, img, prelude::*, px,
+    uniform_list,
 };
 use smallvec::SmallVec;
-use ui::IconName;
 use ui::{ContextMenu, ContextMenuEntry, ContextMenuSubmenu};
+use ui::{IconName, ScrollAxes, ScrollbarStyle, Scrollbars, WithScrollbar};
 use workspace::dock::{DockPosition, PanelEvent};
 use workspace::{Panel, Workspace};
 
@@ -158,6 +159,26 @@ struct PendingMenu {
 }
 
 /// GPUI view that shows the newest frame the renderer has published.
+fn default_control_height(view_height: f32, top: f32) -> f32 {
+    (view_height - top - 8.0).max(180.0)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ControlGesture {
+    Move {
+        start_x: f32,
+        start_y: f32,
+        left: f32,
+        top: f32,
+    },
+    Resize {
+        start_x: f32,
+        start_y: f32,
+        width: f32,
+        height: f32,
+    },
+}
+
 pub struct EwGisView {
     /// The frame currently on screen.
     image: Option<Arc<RenderImage>>,
@@ -221,6 +242,16 @@ pub struct EwGisView {
     control: Rc<RefCell<ControlTree>>,
     /// The panel can be hidden but never closed.
     control_visible: bool,
+    control_left: f32,
+    control_top: f32,
+    control_width: f32,
+    /// `None` follows the viewport height; a resize stores an explicit height.
+    control_height: Option<f32>,
+    control_gesture: Option<ControlGesture>,
+    /// Scroll state for the virtualized control-tree rows.
+    control_scroll: UniformListScrollHandle,
+    /// Newly added element that should be scrolled into view next render.
+    control_scroll_target: Rc<RefCell<Option<ew_gis::scene::plot::BusinessId>>>,
 }
 
 impl EwGisView {
@@ -263,6 +294,13 @@ impl EwGisView {
             focus_handle,
             control: Rc::new(RefCell::new(ControlTree::new(ControlConfig::builtin()))),
             control_visible: true,
+            control_left: 8.0,
+            control_top: 44.0,
+            control_width: 340.0,
+            control_height: None,
+            control_gesture: None,
+            control_scroll: UniformListScrollHandle::new(),
+            control_scroll_target: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -280,6 +318,67 @@ impl EwGisView {
 
     pub fn show_control_panel(&mut self) {
         self.control_visible = true;
+    }
+
+    fn begin_control_move(&mut self, pointer: Point<Pixels>) {
+        self.control_gesture = Some(ControlGesture::Move {
+            start_x: pointer.x.as_f32(),
+            start_y: pointer.y.as_f32(),
+            left: self.control_left,
+            top: self.control_top,
+        });
+    }
+
+    fn begin_control_resize(&mut self, pointer: Point<Pixels>, view_size: Size<Pixels>) {
+        let height = self
+            .control_height
+            .unwrap_or_else(|| default_control_height(view_size.height.as_f32(), self.control_top));
+        self.control_gesture = Some(ControlGesture::Resize {
+            start_x: pointer.x.as_f32(),
+            start_y: pointer.y.as_f32(),
+            width: self.control_width,
+            height,
+        });
+    }
+
+    fn update_control_gesture(&mut self, pointer: Point<Pixels>, view_size: Size<Pixels>) {
+        let view_width = view_size.width.as_f32();
+        let view_height = view_size.height.as_f32();
+        let margin = 8.0;
+        match self.control_gesture {
+            Some(ControlGesture::Move {
+                start_x,
+                start_y,
+                left,
+                top,
+            }) => {
+                let proposed_top = top + pointer.y.as_f32() - start_y;
+                let height = self
+                    .control_height
+                    .unwrap_or_else(|| default_control_height(view_height, proposed_top));
+                let max_left = (view_width - self.control_width - margin).max(margin);
+                let max_top = (view_height - height - margin).max(margin);
+                self.control_left = (left + pointer.x.as_f32() - start_x).clamp(margin, max_left);
+                self.control_top = proposed_top.clamp(margin, max_top);
+            }
+            Some(ControlGesture::Resize {
+                start_x,
+                start_y,
+                width,
+                height,
+            }) => {
+                let max_width = (view_width - self.control_left - margin).max(240.0);
+                let max_height = (view_height - self.control_top - margin).max(180.0);
+                self.control_width = (width + pointer.x.as_f32() - start_x).clamp(240.0, max_width);
+                self.control_height =
+                    Some((height + pointer.y.as_f32() - start_y).clamp(180.0, max_height));
+            }
+            None => {}
+        }
+    }
+
+    fn end_control_gesture(&mut self) {
+        self.control_gesture = None;
     }
 
     fn send_control_mask(&self) {
@@ -327,19 +426,37 @@ impl EwGisView {
     fn render_control_overlay(
         &self,
         view: WeakEntity<Self>,
-        _cx: &mut Context<Self>,
+        view_bounds: Bounds<Pixels>,
+        window_size: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        const PANEL_WIDTH: f32 = 320.0;
-        const RAIL_WIDTH: f32 = 30.0;
+        const RAIL_WIDTH: f32 = 34.0;
+        const TITLE: &str = "态势元素显隐";
+
+        let view_size = Size {
+            width: view_bounds.size.width.min(window_size.width),
+            height: view_bounds.size.height.min(window_size.height),
+        };
+        let view_height = view_size.height.as_f32();
+        let height = self
+            .control_height
+            .unwrap_or_else(|| default_control_height(view_height, self.control_top))
+            .min((view_height - self.control_top - 8.0).max(180.0));
+        let left = self.control_left;
+        let top = self.control_top;
+        let width = self.control_width;
+        let origin = view_bounds.origin;
 
         if !self.control_visible {
             let weak = view.clone();
+            let vertical = "态\n势\n元\n素\n显\n隐";
             return div()
                 .absolute()
-                .left(px(8.))
-                .top(px(44.))
+                .left(px(left))
+                .top(px(top))
                 .w(px(RAIL_WIDTH))
-                .h(px(150.))
+                .h(px(174.))
                 .occlude()
                 .rounded_md()
                 .bg(gpui::rgba(0x161b24dd))
@@ -351,6 +468,7 @@ impl EwGisView {
                 .justify_center()
                 .gap_1()
                 .text_color(gpui::white())
+                .cursor_pointer()
                 .on_mouse_down(
                     MouseButton::Left,
                     move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
@@ -361,9 +479,13 @@ impl EwGisView {
                     },
                 )
                 .child(div().text_sm().child("▸"))
-                .child(div().text_xs().child("控"))
-                .child(div().text_xs().child("制"))
-                .child(div().text_xs().child("树"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_center()
+                        .line_height(gpui::relative(1.35))
+                        .child(vertical),
+                )
                 .into_any();
         }
 
@@ -373,8 +495,45 @@ impl EwGisView {
             collect_control_rows(control.root(), 0, &mut rows, control.expanded_keys());
             rows
         };
+        if let Some(target) = self.control_scroll_target.borrow_mut().take()
+            && let Some(index) = rows
+                .iter()
+                .position(|row| row.business_id.as_ref() == Some(&target))
+        {
+            self.control_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+        }
 
         let weak = view.clone();
+        let drag_start = {
+            let weak = weak.clone();
+            move |event: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                let pointer = gpui::point(event.position.x - origin.x, event.position.y - origin.y);
+                let _ = weak.update(cx, |view, cx| {
+                    view.begin_control_move(pointer);
+                    cx.notify();
+                });
+            }
+        };
+        let resize_start = {
+            let weak = weak.clone();
+            move |event: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                let pointer = gpui::point(event.position.x - origin.x, event.position.y - origin.y);
+                let _ = weak.update(cx, |view, cx| {
+                    view.begin_control_resize(pointer, view_size);
+                    cx.notify();
+                });
+            }
+        };
+        let collapse_tree = {
+            let weak = weak.clone();
+            move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.control.borrow_mut().collapse_all();
+                    cx.notify();
+                });
+            }
+        };
         let hide = {
             let weak = weak.clone();
             move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
@@ -405,13 +564,60 @@ impl EwGisView {
             }
         };
 
+        let tree_content: AnyElement = if rows.is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .text_color(gpui::rgba(0xFFFFFF66))
+                .child(div().text_sm().child("无态势元素"))
+                .into_any()
+        } else {
+            let rows = rows;
+            let weak = weak.clone();
+            let scroll_handle = self.control_scroll.clone();
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(
+                    uniform_list(
+                        "ew-gis-control-tree-list",
+                        rows.len(),
+                        move |range, _, _| {
+                            range
+                                .filter_map(|index| rows.get(index).cloned())
+                                .map(|row| render_control_row(row, &weak))
+                                .collect::<Vec<_>>()
+                        },
+                    )
+                    .size_full()
+                    .track_scroll(&scroll_handle),
+                )
+                .custom_scrollbars(
+                    Scrollbars::always_visible(ScrollAxes::Vertical)
+                        .tracked_scroll_handle(&scroll_handle)
+                        .style(ScrollbarStyle::Editor),
+                    window,
+                    cx,
+                )
+                .into_any()
+        };
+
         let panel = div()
             .absolute()
-            .left(px(8.))
-            .top(px(44.))
-            .bottom(px(8.))
-            .w(px(PANEL_WIDTH))
+            .left(px(left))
+            .top(px(top))
+            .w(px(width))
+            .h(px(height))
             .occlude()
+            .relative()
             .rounded_md()
             .border_1()
             .border_color(gpui::rgba(0xffffff26))
@@ -429,7 +635,28 @@ impl EwGisView {
                     .py_1()
                     .border_b_1()
                     .border_color(gpui::rgba(0xffffff1a))
-                    .child(div().text_sm().child("元素显隐树"))
+                    .child(
+                        div()
+                            .id("control-drag-handle")
+                            .flex_1()
+                            .h_full()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, drag_start)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w(px(6.))
+                                            .h(px(6.))
+                                            .rounded_full()
+                                            .bg(gpui::rgba(0x5aa9ffcc)),
+                                    )
+                                    .child(div().text_sm().child(TITLE)),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -439,8 +666,11 @@ impl EwGisView {
                                 div()
                                     .id("control-show-all")
                                     .px_1()
+                                    .py_0()
+                                    .rounded_md()
                                     .text_xs()
                                     .cursor_pointer()
+                                    .hover(|style| style.bg(gpui::rgba(0xffffff18)))
                                     .on_mouse_down(MouseButton::Left, show_all)
                                     .child("全显"),
                             )
@@ -448,38 +678,108 @@ impl EwGisView {
                                 div()
                                     .id("control-hide-all")
                                     .px_1()
+                                    .py_0()
+                                    .rounded_md()
                                     .text_xs()
                                     .cursor_pointer()
+                                    .hover(|style| style.bg(gpui::rgba(0xffffff18)))
                                     .on_mouse_down(MouseButton::Left, hide_all)
                                     .child("全隐"),
                             )
                             .child(
                                 div()
-                                    .id("control-hide-panel")
+                                    .id("control-collapse-tree")
                                     .px_1()
+                                    .py_0()
+                                    .rounded_md()
                                     .text_xs()
                                     .cursor_pointer()
+                                    .hover(|style| style.bg(gpui::rgba(0xffffff18)))
+                                    .on_mouse_down(MouseButton::Left, collapse_tree)
+                                    .child("折叠"),
+                            )
+                            .child(
+                                div()
+                                    .id("control-hide-panel")
+                                    .px_1()
+                                    .py_0()
+                                    .rounded_md()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(gpui::rgba(0xffffff18)))
                                     .on_mouse_down(MouseButton::Left, hide)
                                     .child("收起"),
                             ),
                     ),
             )
-            .child({
-                let rows = rows;
-                let weak = weak.clone();
-                uniform_list(
-                    "ew-gis-control-tree-list",
-                    rows.len(),
-                    move |range, _, _| {
-                        range
-                            .filter_map(|index| rows.get(index).cloned())
-                            .map(|row| render_control_row(row, &weak))
-                            .collect::<Vec<_>>()
-                    },
-                )
-                .flex_1()
-            });
-        panel.into_any()
+            .child(tree_content)
+            .child(
+                div()
+                    .id("control-resize-handle")
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .w(px(14.))
+                    .h(px(14.))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, resize_start)
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(3.))
+                            .bottom(px(3.))
+                            .w(px(8.))
+                            .h(px(8.))
+                            .border_r_2()
+                            .border_b_2()
+                            .border_color(gpui::rgba(0xffffff55)),
+                    ),
+            );
+
+        let mut root = div()
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
+            .child(panel);
+        if self.control_gesture.is_some() {
+            let move_weak = view.clone();
+            let up_weak = view.clone();
+            root = root.child(
+                div()
+                    .id("ew-gis-control-gesture-layer")
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .occlude()
+                    .bg(gpui::rgba(0x00000001))
+                    .on_mouse_move(
+                        move |event: &gpui::MouseMoveEvent, _: &mut Window, cx: &mut App| {
+                            let pointer = gpui::point(
+                                event.position.x - origin.x,
+                                event.position.y - origin.y,
+                            );
+                            let _ = move_weak.update(cx, |view, cx| {
+                                view.update_control_gesture(pointer, view_size);
+                                cx.notify();
+                            });
+                        },
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        move |_: &gpui::MouseUpEvent, _: &mut Window, cx: &mut App| {
+                            let _ = up_weak.update(cx, |view, cx| {
+                                view.end_control_gesture();
+                                cx.notify();
+                            });
+                        },
+                    ),
+            );
+        }
+        root.into_any()
     }
 
     /// 把异步 probe 结果构建成 GPUI ContextMenu，并订阅 dismiss。
@@ -761,13 +1061,20 @@ fn menu_origin(
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlRowKind {
+    Field,
+    Value,
+    Element,
+}
+
 #[derive(Clone)]
 struct ControlRowView {
     key: ControlNodeKey,
+    kind: ControlRowKind,
     label: String,
     depth: usize,
     visibility: NodeVisibility,
-    total: usize,
     has_children: bool,
     expanded: bool,
     business_id: Option<ew_gis::scene::plot::BusinessId>,
@@ -784,10 +1091,15 @@ fn collect_control_rows(
     if !is_root {
         rows.push(ControlRowView {
             key: node.key.clone(),
+            kind: match node.kind {
+                ControlNodeKind::Field { .. } => ControlRowKind::Field,
+                ControlNodeKind::Value { .. } => ControlRowKind::Value,
+                ControlNodeKind::Element { .. } => ControlRowKind::Element,
+                ControlNodeKind::Root => ControlRowKind::Value,
+            },
             label: node.label.clone(),
             depth,
             visibility: node.visibility,
-            total: node.total_elements,
             has_children: !node.children.is_empty(),
             expanded: expanded.contains(&node.key),
             business_id: node.key.business_id().cloned(),
@@ -844,42 +1156,80 @@ fn render_control_row(row: ControlRowView, weak: &WeakEntity<EwGisView>) -> AnyE
             });
         }
     };
-    let icon = match visibility {
-        NodeVisibility::Visible => "●",
-        NodeVisibility::Hidden => "○",
-        NodeVisibility::Mixed => "◐",
-    };
     let arrow = if has_children {
         if expanded { "▾" } else { "▸" }
     } else {
         " "
     };
 
-    let total = row.total;
+    let is_field = row.kind == ControlRowKind::Field;
+    let checked = visibility != NodeVisibility::Hidden;
+    let mixed = visibility == NodeVisibility::Mixed;
+    let label_color = if row.font_color.is_some() {
+        control_text_color(row.font_color)
+    } else if is_field {
+        gpui::rgba(0x9CC7FFff)
+    } else {
+        gpui::rgba(0xE8EDF5ff)
+    };
+    let box_border = if checked {
+        gpui::rgba(0x5AA9FFcc)
+    } else {
+        gpui::rgba(0xFFFFFF55)
+    };
+    let box_bg = if checked {
+        gpui::rgba(0x2D6FB8ee)
+    } else {
+        gpui::rgba(0x00000000)
+    };
+    let mark = if mixed {
+        "–"
+    } else if checked {
+        "✓"
+    } else {
+        ""
+    };
+
     div()
-        .h(px(23.))
+        .h(px(24.))
+        .mx_1()
+        .rounded_sm()
         .flex()
         .items_center()
         .gap_1()
-        .pl(px(5. + row.depth as f32 * 12.))
+        .pl(px(4. + row.depth as f32 * 14.))
         .pr_1()
         .cursor_pointer()
-        .hover(|style| style.bg(gpui::rgba(0xffffff12)))
+        .when(is_field, |this| this.bg(gpui::rgba(0xFFFFFF0A)))
+        .hover(|style| style.bg(gpui::rgba(0xFFFFFF14)))
         .child(
             div()
-                .w(px(12.))
+                .w(px(14.))
+                .h(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_xs()
-                .child(arrow)
-                .on_mouse_down(MouseButton::Left, toggle_expand),
+                .text_color(gpui::rgba(0xFFFFFF88))
+                .on_mouse_down(MouseButton::Left, toggle_expand)
+                .child(arrow),
         )
         .child(
             div()
-                .w(px(18.))
+                .w(px(16.))
+                .h(px(16.))
+                .flex_none()
+                .rounded_sm()
+                .border_1()
+                .border_color(box_border)
+                .bg(box_bg)
                 .flex()
+                .items_center()
                 .justify_center()
-                .text_sm()
+                .text_xs()
+                .text_color(gpui::rgba(0xFFFFFFff))
                 .on_mouse_down(MouseButton::Left, toggle_visibility)
-                .child(icon),
+                .child(mark),
         )
         .child(
             div()
@@ -887,17 +1237,12 @@ fn render_control_row(row: ControlRowView, weak: &WeakEntity<EwGisView>) -> AnyE
                 .min_w_0()
                 .truncate()
                 .text_sm()
-                .text_color(control_text_color(row.font_color))
+                .when(is_field, |this| {
+                    this.font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .text_color(label_color)
                 .child(row.label),
         )
-        .when(total > 0, |this| {
-            this.child(
-                div()
-                    .text_xs()
-                    .text_color(gpui::rgba(0xffffff77))
-                    .child(total.to_string()),
-            )
-        })
         .into_any()
 }
 
@@ -1084,7 +1429,20 @@ async fn collect_menus(view: WeakEntity<EwGisView>, mut feed: MenuFeed, cx: &mut
                 }
             }
             MenuMessage::ControlElements(elements) => {
+                let previous: HashSet<_> = view
+                    .control
+                    .borrow()
+                    .elements()
+                    .map(|element| element.business_id.clone())
+                    .collect();
                 view.control.borrow_mut().sync_from_gis(&elements);
+                if let Some(added) = elements
+                    .iter()
+                    .rev()
+                    .find(|element| !previous.contains(&element.business_id))
+                {
+                    *view.control_scroll_target.borrow_mut() = Some(added.business_id.clone());
+                }
                 view.send_control_mask();
                 cx.notify();
             }
@@ -1444,7 +1802,13 @@ impl Render for EwGisView {
                 },
             ))
             .child(content)
-            .child(self.render_control_overlay(view_weak.clone(), cx))
+            .child(self.render_control_overlay(
+                view_weak.clone(),
+                view_bounds,
+                window.viewport_size(),
+                window,
+                cx,
+            ))
             .when_some(self.context_menu.clone(), |root, menu| {
                 let measure_menu = self.measure_menu.clone().unwrap_or_else(|| menu.clone());
                 root.child(MenuLayer {

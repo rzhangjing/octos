@@ -179,6 +179,7 @@ impl BusinessVisibilityMask {
 /// 图标图元（纹理/字形）。
 pub mod icon;
 /// 图标位图/字形资源。
+pub mod icon_atlas;
 pub mod icon_image;
 /// 位图填充图案。
 pub mod image_pattern;
@@ -207,6 +208,7 @@ pub use element::{
     LabelMode, LabelRow, LabelSpec,
 };
 pub use ellipse::EllipseElement;
+pub use ew_gis_icons::IconAssetId;
 pub use icon::IconElement;
 pub use image_pattern::{ImagePattern, ImagePatternId};
 pub use label::LabelElement;
@@ -764,6 +766,12 @@ pub struct PlotStats {
     pub rebuilds: u64,
     /// 最近一次重建的 CPU 耗时（毫秒），包含三角化与缓冲区上传。
     pub rebuild_ms: f64,
+    /// 累计缓冲区重新分配次数；容量足够时重建不应增加它。
+    pub buffer_reallocs: u64,
+    /// 元素几何缓存命中次数。
+    pub cache_hits: u64,
+    /// 元素几何缓存未命中次数。
+    pub cache_misses: u64,
     /// `rebuild_ms` 中纯三角化部分的耗时（不含缓冲区分配/上传）。
     pub tessellate_ms: f64,
 }
@@ -1202,6 +1210,9 @@ impl PlotDocument {
         let id = ImagePatternId(0);
         self.image_patterns.clear();
         self.image_patterns.insert(id, pattern);
+        // Replacement can change image-fill UVs/material revision; rebuild the
+        // plot geometry and let PlotScene invalidate its element cache.
+        self.dirty = true;
         Some(id)
     }
 
@@ -1245,7 +1256,21 @@ impl PlotDocument {
     pub fn element_mut(&mut self, id: ElementId) -> Option<&mut PlotElement> {
         self.dirty = true;
         let index = self.index.get(&id).copied()?;
+        self.bump_element_revision(id);
         self.elements.get_mut(index)
+    }
+
+    /// Return the current geometry revision of an element.
+    pub fn element_revision(&self, id: ElementId) -> u64 {
+        self.element_revisions.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Bump an element's geometry revision.
+    fn bump_element_revision(&mut self, id: ElementId) -> u64 {
+        self.next_element_revision = self.next_element_revision.wrapping_add(1).max(1);
+        self.element_revisions
+            .insert(id, self.next_element_revision);
+        self.next_element_revision
     }
 
     /// 把元素追加到列表末尾并登记到 id 索引。
@@ -1258,6 +1283,7 @@ impl PlotDocument {
         let id = element.id();
         self.index.insert(id, self.elements.len());
         self.elements.push(element);
+        self.bump_element_revision(id);
         id
     }
 
@@ -1915,6 +1941,7 @@ impl PlotDocument {
                 for element in &edit.before {
                     if let Some(index) = self.index.get(&element.id()).copied() {
                         self.elements[index] = element.clone();
+                        self.bump_element_revision(element.id());
                     }
                 }
             }
@@ -1942,6 +1969,7 @@ impl PlotDocument {
                 for element in &edit.after {
                     if let Some(index) = self.index.get(&element.id()).copied() {
                         self.elements[index] = element.clone();
+                        self.bump_element_revision(element.id());
                     }
                 }
             }
@@ -1966,6 +1994,8 @@ impl PlotDocument {
         let ids: HashSet<ElementId> = edit.elements.iter().map(|element| element.id()).collect();
         if remove {
             self.elements.retain(|element| !ids.contains(&element.id()));
+            self.element_revisions
+                .retain(|id, _| self.index.contains_key(id));
             self.rebuild_index();
             for id in &ids {
                 self.hierarchy.parent.remove(id);
@@ -2310,7 +2340,9 @@ impl PlotDocument {
         let target = if undo { &edit.before } else { &edit.after };
         for element in target {
             if let Some(index) = self.index.get(&element.id()).copied() {
+                let id = element.id();
                 self.elements[index] = element.clone();
+                self.bump_element_revision(id);
             }
         }
         let group_present = if edit.added { !undo } else { undo };
@@ -2493,6 +2525,7 @@ impl PlotDocument {
         // 该操作不可撤销。
         self.elements.clear();
         self.index.clear();
+        self.element_revisions.clear();
         self.business.clear();
         self.image_patterns.clear();
         self.hierarchy.clear();
@@ -2532,6 +2565,7 @@ impl PlotDocument {
             let mut element = make(existing);
             element.common_mut().business = Some(business);
             self.elements[index] = element;
+            self.bump_element_revision(existing);
             self.record_modified(vec![before]);
             self.dirty = true;
             return existing;
@@ -2728,10 +2762,10 @@ impl PlotDocument {
         lon: f64,
         lat: f64,
         size_px: f32,
-        icon: u32,
+        asset: IconAssetId,
     ) -> ElementId {
         self.upsert_element(business.into(), |id| {
-            PlotElement::Icon(IconElement::new(id, layer, lon, lat, size_px, icon))
+            PlotElement::Icon(IconElement::new(id, layer, lon, lat, size_px, asset))
         })
     }
 
@@ -2837,6 +2871,7 @@ impl PlotDocument {
         let count = removed_elements.len();
         self.elements
             .retain(|element| !removed.contains(&element.id()));
+        self.element_revisions.retain(|id, _| !removed.contains(id));
         self.rebuild_index();
         self.selection.retain(|id| !removed.contains(id));
         self.business.retain(|_, id| !removed.contains(id));
@@ -3067,12 +3102,12 @@ impl PlotDocument {
         lon: f64,
         lat: f64,
         size_px: f32,
-        icon: u32,
+        asset: IconAssetId,
     ) -> ElementId {
         let selection_before = self.selection_snapshot();
         let id = self.allocate_element();
         self.push_element(PlotElement::Icon(IconElement::new(
-            id, layer, lon, lat, size_px, icon,
+            id, layer, lon, lat, size_px, asset,
         )));
         self.finish_added(id, selection_before);
         id
@@ -3306,7 +3341,7 @@ impl PlotDocument {
             .into_iter()
             .enumerate()
         {
-            let id = self.add_icon(markers, lon, lat, 28.0, icon);
+            let id = self.add_icon(markers, lon, lat, 28.0, IconAssetId::new(1, icon));
             if let Some(element) = self.element_mut(id) {
                 element.set_style(CommonStyle {
                     fill: [0.0, 0.0, 0.0, 0.0],
@@ -3801,6 +3836,11 @@ pub struct PlotDocument {
     dirty: bool,
     /// Business-id visibility overrides owned by the host control tree.
     business_visibility: BusinessVisibilityMask,
+    /// Per-element geometry revision. Any mutable element access bumps it;
+    /// PlotScene uses it to reuse cached element geometry.
+    element_revisions: HashMap<ElementId, u64>,
+    /// Source of element geometry revisions.
+    next_element_revision: u64,
 }
 
 impl PlotDocument {
@@ -3850,6 +3890,8 @@ impl PlotDocument {
             next_element: 0,
             dirty: false,
             business_visibility: BusinessVisibilityMask::default(),
+            element_revisions: HashMap::new(),
+            next_element_revision: 0,
         }
     }
 
@@ -4299,6 +4341,87 @@ impl DrawGroup {
 }
 
 /// CPU 端三角化结果：三个批次，每个批次一次上传。
+/// Cached geometry contribution of one element.
+#[derive(Default)]
+pub struct CachedElementGeometry {
+    revision: u64,
+    layer_opacity: f32,
+    fill: Vec<PlotVertex>,
+    lines: Vec<PlotLineInstance>,
+    points: Vec<PlotPointInstance>,
+}
+
+/// Element-id keyed cache used by `PlotScene`.
+#[derive(Default)]
+pub struct ElementGeometryCache {
+    entries: HashMap<ElementId, CachedElementGeometry>,
+    hits: u64,
+    misses: u64,
+}
+
+impl ElementGeometryCache {
+    fn get(
+        &mut self,
+        id: ElementId,
+        revision: u64,
+        layer_opacity: f32,
+    ) -> Option<&CachedElementGeometry> {
+        let hit = self.entries.get(&id).is_some_and(|entry| {
+            entry.revision == revision && entry.layer_opacity == layer_opacity
+        });
+        if hit {
+            self.hits = self.hits.saturating_add(1);
+        } else {
+            self.misses = self.misses.saturating_add(1);
+        }
+        self.entries
+            .get(&id)
+            .filter(|entry| entry.revision == revision && entry.layer_opacity == layer_opacity)
+    }
+
+    fn insert(
+        &mut self,
+        id: ElementId,
+        revision: u64,
+        layer_opacity: f32,
+        fill: &[PlotVertex],
+        lines: &[PlotLineInstance],
+        points: &[PlotPointInstance],
+    ) {
+        self.entries.insert(
+            id,
+            CachedElementGeometry {
+                revision,
+                layer_opacity,
+                fill: fill.to_vec(),
+                lines: lines.to_vec(),
+                points: points.to_vec(),
+            },
+        );
+    }
+
+    fn retain_ids(&mut self, live: &HashSet<ElementId>) {
+        self.entries.retain(|id, _| live.contains(id));
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn hits(&self) -> u64 {
+        self.hits
+    }
+
+    pub fn misses(&self) -> u64 {
+        self.misses
+    }
+}
+
+/// CPU tessellation result for the three plot batches.
 #[derive(Clone, Debug, Default)]
 pub struct PlotGeometry {
     /// 填充顶点。
@@ -4367,7 +4490,21 @@ impl PlotGeometry {
         // 先形状后元素：旧路径的批次在前，元素追加在后。
         let mut geometry =
             Self::from_shapes_selected(document.shapes(), document.selected_ref(), mode, ellipsoid);
-        geometry.push_elements(&Projector::new(mode, ellipsoid), document);
+        geometry.push_elements(&Projector::new(mode, ellipsoid), document, None);
+        geometry
+    }
+
+    /// Like [`Self::from_document`], but reuses per-element geometry from
+    /// `cache` when its revision and layer opacity are unchanged.
+    pub fn from_document_cached(
+        document: &PlotDocument,
+        mode: SceneMode,
+        ellipsoid: Ellipsoid,
+        cache: &mut ElementGeometryCache,
+    ) -> Self {
+        let mut geometry =
+            Self::from_shapes_selected(document.shapes(), document.selected_ref(), mode, ellipsoid);
+        geometry.push_elements(&Projector::new(mode, ellipsoid), document, Some(cache));
         geometry
     }
 
@@ -4380,10 +4517,18 @@ impl PlotGeometry {
     /// [`DrawGroup`]，批次因此是按顺序可重放的连续区间。
     // 分组键包含混合模式：同一图层切换混合模式时必须断组，
     // 否则相邻图元会被错误地按同一种混合方式绘制。
-    fn push_elements(&mut self, projector: &Projector, document: &PlotDocument) {
+    fn push_elements(
+        &mut self,
+        projector: &Projector,
+        document: &PlotDocument,
+        mut cache: Option<&mut ElementGeometryCache>,
+    ) {
         // 记录当前分组的键；键变化时关闭旧分组并开启新分组。
         // 当前分组键初始为空；第一个元素一定会触发“关闭旧组 + 开启新组”。
-        let mut current: Option<(u32, i32, u8, BlendMode)> = None;
+        // Order is not part of the key: draw_order already appends elements in
+        // their exact order, so one draw can preserve ordering while covering
+        // many different order values. Only layer/phase/blend force a new pass.
+        let mut current: Option<(u32, u8, BlendMode)> = None;
         for index in document.draw_order() {
             let element = &document.elements()[index];
             let emphasis = element.emphasis();
@@ -4394,12 +4539,7 @@ impl PlotGeometry {
             let blend = layer
                 .map(|layer| layer.blend_mode)
                 .unwrap_or(BlendMode::Normal);
-            let key = (
-                element.layer().0,
-                element.order(),
-                element.kind().phase(),
-                blend,
-            );
+            let key = (element.layer().0, element.kind().phase(), blend);
             // 先关闭上一组（把 end 更新到当前长度），再开启新组。
             // 分组键变化时先扩展旧组终点，再以当前批次长度作为新组起点；
             // 区间是半开的，因此空组 start == end。
@@ -4407,8 +4547,8 @@ impl PlotGeometry {
                 self.close_group();
                 self.groups.push(DrawGroup {
                     layer: key.0,
-                    phase: key.2,
-                    blend: key.3,
+                    phase: key.1,
+                    blend: key.2,
                     fill: (self.fill.len() as u32, self.fill.len() as u32),
                     lines: (self.lines.len() as u32, self.lines.len() as u32),
                     points: (self.points.len() as u32, self.points.len() as u32),
@@ -4425,6 +4565,24 @@ impl PlotGeometry {
                 .map(|layer| layer.opacity.clamp(0.0, 1.0))
                 .unwrap_or(1.0);
             let dim = |color: [f32; 4]| [color[0], color[1], color[2], color[3] * opacity];
+            let element_id = element.id();
+            let revision = document.element_revision(element_id);
+            // Point geometry is one tiny instance; caching it would add more
+            // map/alloc overhead than it saves. Lines and fills are expensive
+            // to tessellate, so they participate in the element cache.
+            let cacheable = !matches!(element, PlotElement::Point(_));
+            if cacheable
+                && let Some(cache) = cache.as_deref_mut()
+                && let Some(hit) = cache.get(element_id, revision, opacity)
+            {
+                self.fill.extend_from_slice(&hit.fill);
+                self.lines.extend_from_slice(&hit.lines);
+                self.points.extend_from_slice(&hit.points);
+                continue;
+            }
+            let fill_start = self.fill.len();
+            let line_start = self.lines.len();
+            let point_start = self.points.len();
             match element {
                 // 点：屏幕空间四边形，位置抬升 LIFT_POINT_M；强调级别只改变直径。
                 // 点分支：位置抬升 LIFT_POINT_M，直径乘强调权重；形状编码进入
@@ -4847,6 +5005,16 @@ impl PlotGeometry {
                 }
                 // 图标/标签已在上方 continue，这里只是让 match 完整。
                 PlotElement::Icon(_) | PlotElement::Label(_) => {}
+            }
+            if cacheable && let Some(cache) = cache.as_deref_mut() {
+                cache.insert(
+                    element_id,
+                    revision,
+                    opacity,
+                    &self.fill[fill_start..],
+                    &self.lines[line_start..],
+                    &self.points[point_start..],
+                );
             }
         }
         self.close_group();
@@ -6191,6 +6359,12 @@ pub struct PlotScene {
     pub point_buffer: wgpu::Buffer,
     /// 当前填充顶点数。
     pub fill_vertex_count: u32,
+    /// 填充缓冲容量（字节）；容量足够时原地写入，避免每次重建都重新分配。
+    fill_capacity_bytes: u64,
+    /// 线段实例缓冲容量（字节）。
+    line_capacity_bytes: u64,
+    /// 点实例缓冲容量（字节）。
+    point_capacity_bytes: u64,
     /// 当前线段实例数。
     pub line_instance_count: u32,
     /// 当前点实例数。
@@ -6213,6 +6387,12 @@ pub struct PlotScene {
     built: Option<(SceneMode, Ellipsoid)>,
     /// 文档编辑置位；下一次 [`Self::update`] 必须重建。
     dirty: bool,
+    /// 累计 GPU 缓冲区重新分配次数，用于验证容量复用。
+    buffer_reallocs: u64,
+    /// Per-element tessellation cache.
+    element_cache: ElementGeometryCache,
+    /// Image-pattern revision associated with the cache.
+    cached_image_revision: Option<u64>,
 }
 
 /// 计算与视口相交的世界副本的平面 x 偏移。
@@ -6304,6 +6484,9 @@ impl PlotScene {
             line_buffer: dynamic_vertex_buffer(gpu, "ew_gis plot line instances", 0),
             point_buffer: dynamic_vertex_buffer(gpu, "ew_gis plot point instances", 0),
             fill_vertex_count: 0,
+            fill_capacity_bytes: 4,
+            line_capacity_bytes: 4,
+            point_capacity_bytes: 4,
             line_instance_count: 0,
             point_instance_count: 0,
             groups: Vec::new(),
@@ -6314,6 +6497,9 @@ impl PlotScene {
             document,
             built: None,
             dirty: true,
+            buffer_reallocs: 0,
+            element_cache: ElementGeometryCache::default(),
+            cached_image_revision: None,
         };
         scene.update(gpu, mode, ellipsoid);
         scene
@@ -6361,7 +6547,33 @@ impl PlotScene {
             return false;
         }
         let started = std::time::Instant::now();
-        let geometry = PlotGeometry::from_document(&self.document, mode, ellipsoid);
+        let mode_changed = self.built != Some((mode, ellipsoid));
+        if mode_changed {
+            self.element_cache.clear();
+        }
+        let image_revision = self
+            .document
+            .first_image_pattern()
+            .map(|(_, pattern)| pattern.revision());
+        if self.cached_image_revision != image_revision {
+            self.element_cache.clear();
+            self.cached_image_revision = image_revision;
+        }
+        if self.element_cache.len() > 0 {
+            let live: HashSet<ElementId> = self
+                .document
+                .draw_order()
+                .into_iter()
+                .map(|index| self.document.elements()[index].id())
+                .collect();
+            self.element_cache.retain_ids(&live);
+        }
+        let geometry = PlotGeometry::from_document_cached(
+            &self.document,
+            mode,
+            ellipsoid,
+            &mut self.element_cache,
+        );
         // 平面模式记录批次 x 范围用于世界副本裁剪；球面模式不需要。
         self.plane_x_bounds = if mode == SceneMode::Plane {
             geometry.x_bounds()
@@ -6370,25 +6582,40 @@ impl PlotScene {
         };
         let tessellate_ms = started.elapsed().as_secs_f64() * 1000.0;
 
-        // 每次重建都重新分配缓冲区：尺寸变化时 wgpu 不能原地扩容。
-        // 顶点/实例数在演示规模下不大，重建频率也低，这个分配可以接受。
-        // 缓冲区尺寸随几何变化，每次重建都重新分配；空批次仍至少 4 字节。
-        self.fill_buffer = dynamic_vertex_buffer(
-            // 缓冲区尺寸变化时重新分配；空批次仍至少 4 字节。
-            gpu,
-            "ew_gis plot fill vertices",
-            geometry.fill.len() * size_of::<PlotVertex>(),
-        );
-        self.line_buffer = dynamic_vertex_buffer(
-            gpu,
-            "ew_gis plot line instances",
-            geometry.lines.len() * size_of::<PlotLineInstance>(),
-        );
-        self.point_buffer = dynamic_vertex_buffer(
-            gpu,
-            "ew_gis plot point instances",
-            geometry.points.len() * size_of::<PlotPointInstance>(),
-        );
+        // Buffers are persistent: only grow when the new geometry exceeds the
+        // current capacity. Rebuilding unchanged sizes reuses the existing GPU
+        // allocation, so repeated edits do not churn buffer objects.
+        let mut reallocated = 0u64;
+        let fill_bytes = geometry.fill.len() * size_of::<PlotVertex>();
+        let line_bytes = geometry.lines.len() * size_of::<PlotLineInstance>();
+        let point_bytes = geometry.points.len() * size_of::<PlotPointInstance>();
+        if fill_bytes as u64 > self.fill_capacity_bytes {
+            self.fill_capacity_bytes = (fill_bytes.max(4) as u64).next_power_of_two();
+            reallocated += 1;
+            self.fill_buffer = dynamic_vertex_buffer(
+                gpu,
+                "ew_gis plot fill vertices",
+                self.fill_capacity_bytes as usize,
+            );
+        }
+        if line_bytes as u64 > self.line_capacity_bytes {
+            self.line_capacity_bytes = (line_bytes.max(4) as u64).next_power_of_two();
+            reallocated += 1;
+            self.line_buffer = dynamic_vertex_buffer(
+                gpu,
+                "ew_gis plot line instances",
+                self.line_capacity_bytes as usize,
+            );
+        }
+        if point_bytes as u64 > self.point_capacity_bytes {
+            self.point_capacity_bytes = (point_bytes.max(4) as u64).next_power_of_two();
+            reallocated += 1;
+            self.point_buffer = dynamic_vertex_buffer(
+                gpu,
+                "ew_gis plot point instances",
+                self.point_capacity_bytes as usize,
+            );
+        }
 
         // 空批次跳过 write_buffer：wgpu 对零长度写入会 panic。
         if !geometry.fill.is_empty() {
@@ -6409,6 +6636,7 @@ impl PlotScene {
             );
         }
 
+        self.buffer_reallocs = self.buffer_reallocs.saturating_add(reallocated);
         self.fill_vertex_count = geometry.fill.len() as u32;
         self.line_instance_count = geometry.lines.len() as u32;
         self.point_instance_count = geometry.points.len() as u32;
@@ -6445,6 +6673,9 @@ impl PlotScene {
             rebuilds: self.stats.rebuilds + 1,
             rebuild_ms: started.elapsed().as_secs_f64() * 1000.0,
             tessellate_ms,
+            buffer_reallocs: self.buffer_reallocs,
+            cache_hits: self.element_cache.hits(),
+            cache_misses: self.element_cache.misses(),
         };
         // 记录本次构建的（模式，椭球），作为下次跳过的依据。
         self.built = Some((mode, ellipsoid));
@@ -6770,7 +7001,7 @@ mod tests {
             document.add_line(layer, vec![[116.0, 39.0], [117.0, 40.0]]),
             document.add_area(layer, vec![[116.0, 39.0], [117.0, 39.0], [117.0, 40.0]]),
             document.add_sector(layer, 116.0, 39.0, 20_000.0, 0.0, 90.0),
-            document.add_icon(layer, 116.0, 39.0, 12.0, 1),
+            document.add_icon(layer, 116.0, 39.0, 12.0, IconAssetId::new(1, 1)),
             document.add_label(layer, 116.0, 39.0, LabelSpec::simple("target")),
         ];
         (document, ids)
@@ -6898,7 +7129,8 @@ mod tests {
                 icon.set_position(30.0, 40.0);
                 icon.set_size_px(24.0);
                 icon.set_rotation_deg(45.0);
-                icon.set_glyph(7);
+                icon.set_asset(IconAssetId::new(1, 7));
+                assert_eq!(icon.asset, Some(IconAssetId::new(1, 7)));
                 assert_eq!(icon.position(), [30.0, 40.0]);
                 assert_eq!(icon.bounds(), Some([30.0, 40.0, 30.0, 40.0]));
                 assert!(icon.label_anchor().is_some());
@@ -9600,5 +9832,70 @@ mod element_tests {
         mask.show(&business);
         document.set_business_visibility(mask);
         assert!(document.draw_list().contains(&id));
+    }
+    #[test]
+    fn should_batch_distinct_orders_into_one_group() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        for index in 0..128 {
+            let id = document.add_point(layer, 116.0 + index as f64 * 0.001, 39.0, 8.0);
+            assert!(document.set_element_order(id, index as i32));
+        }
+        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        assert_eq!(geometry.points.len(), 128);
+        assert_eq!(geometry.groups.len(), 1, "orders must not split batches");
+    }
+    #[test]
+    fn should_reuse_unchanged_element_geometry_and_invalidate_changes() {
+        let mut document = PlotDocument::new(DemoShapes::empty());
+        let layer = document.layers().default_layer();
+        let area = document.add_area(
+            layer,
+            vec![[116.0, 39.0], [116.1, 39.0], [116.1, 39.1], [116.0, 39.1]],
+        );
+        let mut cache = ElementGeometryCache::default();
+        let first = PlotGeometry::from_document_cached(
+            &document,
+            SceneMode::Plane,
+            Ellipsoid::WGS84,
+            &mut cache,
+        );
+        assert!(!first.fill.is_empty());
+        let misses = cache.misses();
+        let second = PlotGeometry::from_document_cached(
+            &document,
+            SceneMode::Plane,
+            Ellipsoid::WGS84,
+            &mut cache,
+        );
+        assert_eq!(second.fill.len(), first.fill.len());
+        assert!(cache.hits() > 0, "unchanged area must hit the cache");
+        assert_eq!(cache.misses(), misses, "unchanged area must not miss");
+
+        document.element_mut(area).expect("area");
+        PlotGeometry::from_document_cached(
+            &document,
+            SceneMode::Plane,
+            Ellipsoid::WGS84,
+            &mut cache,
+        );
+        assert_eq!(
+            cache.misses(),
+            misses + 1,
+            "mutated area must be re-tessellated exactly once"
+        );
+
+        document.set_layer_opacity(layer, 0.4);
+        PlotGeometry::from_document_cached(
+            &document,
+            SceneMode::Plane,
+            Ellipsoid::WGS84,
+            &mut cache,
+        );
+        assert_eq!(
+            cache.misses(),
+            misses + 2,
+            "layer opacity change must invalidate cached colors"
+        );
     }
 }

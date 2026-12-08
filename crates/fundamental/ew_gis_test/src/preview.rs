@@ -14,6 +14,7 @@ use crate::{
 use ew_gis::scene::plot::{
     ArrowHead, CurveKind, DashStyle, LabelSpec, LineArrow, PlotElement, SearchAreaKind,
 };
+use ew_gis_icons::DEFAULT_ICON_ASSET_ID;
 
 /// Build one preview element set for a page/run.
 pub fn preview_elements(category: Category, settings: &Settings) -> Vec<PlotElement> {
@@ -259,14 +260,11 @@ pub fn preview_elements(category: Category, settings: &Settings) -> Vec<PlotElem
                     layer,
                     *lon,
                     *lat,
-                    settings.f32("size_px", 32.0),
-                    settings.usize("icon", 0) as u32,
+                    settings.f32("size_px", 64.0),
+                    DEFAULT_ICON_ASSET_ID,
                 );
                 if let Some(PlotElement::Icon(icon)) = document.element_mut(id) {
                     icon.set_rotation_deg(settings.f32("rotation_deg", 0.0));
-                    if settings.flag("use_asset", false) {
-                        icon.set_asset(settings.usize("asset", 0).min(u16::MAX as usize) as u16);
-                    }
                     if settings.flag("use_tint", false) {
                         icon.set_tint(Some(settings.rgba("tint_rgba", [1.0, 1.0, 1.0, 1.0])));
                     }
@@ -281,4 +279,51 @@ pub fn preview_elements(category: Category, settings: &Settings) -> Vec<PlotElem
     document.elements().to_vec()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ew_gis::scene::plot::Element;
 
+    #[test]
+    fn icon_preview_uses_the_bundled_default_icon() {
+        let settings = Settings {
+            count: 1,
+            ..Settings::default()
+        };
+        let elements = preview_elements(Category::Icon, &settings);
+        assert_eq!(elements.len(), 1);
+        match &elements[0] {
+            ew_gis::scene::plot::PlotElement::Icon(icon) => {
+                assert_eq!(icon.asset, Some(DEFAULT_ICON_ASSET_ID));
+                assert_eq!(icon.size_px, 64.0);
+            }
+            _ => panic!("expected icon element"),
+        }
+    }
+    #[test]
+    #[ignore = "requires a GPU; verifies the test-lab preview path"]
+    fn icon_preview_renders_the_default_sphere_in_a_viewer() {
+        let settings = Settings {
+            count: 1,
+            ..Settings::default()
+        };
+        let mut elements = preview_elements(Category::Icon, &settings);
+        let Ok(mut viewer) = ew_gis::viewer::Viewer::new(ew_gis::viewer::ViewerOptions {
+            width: 320,
+            height: 200,
+            demo: false,
+            ..ew_gis::viewer::ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let layer = viewer.document().layers().default_layer();
+        for element in &mut elements {
+            element.set_layer(layer);
+        }
+        viewer.document_mut().add_elements(elements);
+        viewer.document_mut().touch();
+        let frame = viewer.render_rgba().expect("icon preview frame");
+        assert!(!frame.bytes.is_empty());
+        assert_eq!(viewer.plot_icon_instance_count(), 1);
+    }
+}

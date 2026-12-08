@@ -1,0 +1,18 @@
+[package]
+name = "ew_gis_icons"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "PNG icon catalog and file-system manager for EW GIS"
+
+[lib]
+name = "ew_gis_icons"
+path = "src/lib.rs"
+
+[dependencies]
+image = { workspace = true }
+thiserror = { workspace = true }
