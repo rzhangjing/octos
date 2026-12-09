@@ -219,7 +219,10 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            dpi: false,
+            // DPI is the default backend: it loads `dmdpi.dll` directly and
+            // does not depend on a separately registered ODBC driver. ODBC
+            // remains available through the window's backend switch.
+            dpi: true,
             driver: dm_core::DEFAULT_DRIVER.to_owned(),
             server: "127.0.0.1".to_owned(),
             port: dm_core::DEFAULT_PORT.to_string(),
@@ -1308,7 +1311,7 @@ mod tests {
         assert_eq!(params.server, "127.0.0.1");
         assert_eq!(params.rows, 32);
         assert_eq!(params.table, "ZED_DAMENG_TEST");
-        assert!(!params.dpi, "ODBC is the default backend");
+        assert!(params.dpi, "DPI is the default backend");
     }
 
     /// A port that is not a port is reported as one, rather than becoming `0`
