@@ -25,7 +25,6 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "windows")]
 use ew_gis::gpu::shared::{SharedFrame, SharedTarget};
 use ew_gis::menu::{CommandId, MenuModifiers, MenuPointer, MenuProvider, MenuTarget, ResolvedMenu};
-use ew_gis::scene::SceneMode;
 use ew_gis::scene::plot::LayerId;
 use ew_gis::scene::plot::element::Element;
 use ew_gis::screenshot::FrameRgba;
@@ -412,7 +411,6 @@ fn new_viewer(width: u32, height: u32) -> Result<Viewer, String> {
     let options = |backends| ViewerOptions {
         width,
         height,
-        mode: SceneMode::Plane,
         // The integrated panel is a clean operational view. The old demo
         // shapes looked like accumulated test plots and made the map unusable.
         demo: false,

@@ -26,7 +26,7 @@ pub struct GlobePass {
     bind_group: wgpu::BindGroup,
     /// 相机 uniform 缓冲，复用瓦片通道的 80 字节布局。
     ///
-    /// 独立于 `TilePass` 的那一块：两个通道的相机不同（地球是 ECEF 轨道相机，
+    /// 与瓦片通道分离：地球使用 ECEF 轨道相机，
     /// 平面是局部透视相机），共用一个缓冲会在同一帧里互相覆盖。
     uniform: wgpu::Buffer,
 }

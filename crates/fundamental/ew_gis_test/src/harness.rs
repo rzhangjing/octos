@@ -37,13 +37,12 @@ pub enum Category {
     Viewer,
     Screenshot,
     App,
-    Scene,
     Gpu,
 }
 
 impl Category {
     /// Every category in display order.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 25] = [
         Self::Point,
         Self::Line,
         Self::Area,
@@ -68,7 +67,6 @@ impl Category {
         Self::Viewer,
         Self::Screenshot,
         Self::App,
-        Self::Scene,
         Self::Gpu,
     ];
 
@@ -99,7 +97,6 @@ impl Category {
             Self::Viewer => "查看器",
             Self::Screenshot => "截图",
             Self::App => "配置",
-            Self::Scene => "场景",
             Self::Gpu => "GPU",
         }
     }
@@ -131,7 +128,6 @@ impl Category {
             Self::Viewer => "GPU Viewer 创建、视图、渲染、缩放、输入",
             Self::Screenshot => "FrameRgba 校验、PNG 编码",
             Self::App => "Config 默认值与命令行配置",
-            Self::Scene => "SceneMode 与场景默认值",
             Self::Gpu => "无头 GPU 上下文、尺寸与 aspect",
         }
     }

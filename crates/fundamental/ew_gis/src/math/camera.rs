@@ -12,7 +12,7 @@
 //! 两个相机的所有输入方法（缩放、拖拽、平移）都在返回前把状态钳制回合法范围，
 //! 因此调用方可以无条件使用 `height`/`distance` 而不必自己检查边界。
 
-use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
+use glam::{DMat4, DVec3, DVec4, Mat4};
 
 use crate::math::geo::{EARTH_RADIUS, Ellipsoid};
 
@@ -29,29 +29,12 @@ pub const GLOBE_MIN_ALTITUDE: f64 = 2_000.0;
 /// 再远地球只剩几十像素，且远平面需要继续拉大，因此作为缩放下限的对称量。
 pub const GLOBE_MAX_DISTANCE: f64 = EARTH_RADIUS * 8.0;
 
-/// 2D 视点最低高度（米），与地球共用的 z=16 下限对齐。
-///
-/// 平面相机在 20 km 高度时一块 z=16 瓦片已接近全屏，再近就只剩单块瓦片，
-/// 缩放会失去信息量。
-pub const PLANE_MIN_HEIGHT: f64 = 20_000.0;
-/// 2D 视点高度的绝对上限（米）。
-///
-/// 实际生效的缩小上限依赖视口：`PlaneCamera::max_height` 把可见经度跨度限制在
-/// 360° 以内。这个常量只兜底"视口比宽还窄"的极端情况——那种视口要装下整个
-/// 世界需要比这更高的视点。
-pub const PLANE_MAX_HEIGHT: f64 = 80_000_000.0;
-
 /// 使视点高度放大 `e` 倍所需的竖直拖拽距离（像素）。
 ///
 /// 因此 900 px 的拖拽约对应 15 倍高度变化；这个手感与滚轮缩放一致，又不会
 /// 像滚轮那样一碰就跳。
 pub const HEIGHT_DRAG_E_FOLD_PX: f64 = 320.0;
 
-/// 2D 下每格滚轮的 e 折高度变化：一格把视点高度乘以 `exp(-0.08)`，约 8%。
-///
-/// 故意取得很小——带刻度的滚轮一次滑动会触发多行，而查看器会在
-/// `ZOOM_GLIDE_SECONDS` 内平滑过渡到目标高度；步长再大就会让人感觉是"跳变"。
-pub const PLANE_WHEEL_E_FOLD: f64 = 0.08;
 /// 3D 下每格滚轮的 e 折高度变化：一格把视点高度（`distance − R`）乘以
 /// `exp(-0.09)`，约 8.6%。
 ///
@@ -66,230 +49,6 @@ pub const GLOBE_WHEEL_E_FOLD: f64 = 0.09;
 /// [`GlobeCamera::orbit_degrees_per_pixel`]，它会随视点高度变化，从而始终让
 /// 光标抓住的地面点跟手。
 pub const GLOBE_ORBIT_DEG_PER_PIXEL: f64 = 0.11;
-
-/// 显示的纬度极限（度）。2D 平面恰好展示 `[-90, 90]` 范围：相机中心被钳制，
-/// 使可见跨度不会越过极点；极区由世界底图填充，因为 Mercator 瓦片覆盖不到那里。
-///
-/// 注意钳制的是"可见范围"而不是"中心"：在 Zoom 到整个世界时，中心会被强制
-/// 移到赤道（见 `clamp_center`）。
-pub const PLANE_LAT_LIMIT: f64 = 90.0;
-
-/// 2D 平面相机：以相机正下方地面点为原点的窄视场透视相机。
-///
-/// 之所以用"相机脚下的地面点"而不是"世界原点"作为渲染原点：世界原点在等距圆柱
-/// 映射下对应 (0°, 0°)，离任何真实视图都可能有一万公里，`f32` 在那里只有几十米
-/// 分辨率。把原点搬到相机脚下之后，坐标量级是"可见范围"，`f32` 的精度足够。
-///
-/// 不变量：`height` 位于 `[PLANE_MIN_HEIGHT, max_height(aspect)]`，`center_lon`
-/// 位于 `[-180, 180)`，`center_lat` 使得可见跨度不越过极点。这些约束由各
-/// 变更方法在返回前统一调用 `clamp_center` / `clamp_height` 维持，外部代码
-/// 直接读字段是安全的。
-#[derive(Clone, Debug)]
-pub struct PlaneCamera {
-    /// 视图中心经度（度），值域 `[-180, 180)`。
-    pub center_lon: f64,
-    /// 视图中心纬度（度），被钳制以保证可见纬度范围落在两极之内。
-    pub center_lat: f64,
-    /// 视点相对 z=0 平面的高度（米）。
-    pub height: f64,
-    /// 竖直视场角（度）。默认 30°，窄视场让远处瓦片的透视变形接近正交。
-    pub fov_y_deg: f64,
-    /// 近平面距离（米）。平面场景在 z≈0 附近有几何，因此比地球路径小得多。
-    pub near: f32,
-    /// 远平面距离（米）。要容纳整个世界对角线，故取 2e8 米。
-    pub far: f32,
-}
-
-impl Default for PlaneCamera {
-    /// 默认视角：中国东部上空 9 000 km，30° 竖直视场。
-    ///
-    /// 这个高度下可见范围约 21.7° 纬度（见 `latitude_half_span_deg`），既能看到
-    /// 区域轮廓，又不至于让瓦片数量超过图集预算。
-    fn default() -> Self {
-        Self {
-            center_lon: 120.0,
-            center_lat: 30.0,
-            height: 9_000_000.0,
-            fov_y_deg: 30.0,
-            near: 500.0,
-            far: 200_000_000.0,
-        }
-    }
-}
-
-impl PlaneCamera {
-    /// 把视图钳制回世界范围。
-    ///
-    /// 中心经度通过 `rem_euclid` 回绕到 `[-180, 180)`，因此地图可以向东/向西
-    /// 无限平移而不会撞墙；中心纬度则按"可见跨度"钳制：`limit = 90 − 半跨度`，
-    /// 使可见范围始终落在 `[-90, 90]` 之内。当整个世界都装得下时
-    /// （`limit` 变为 0），中心被强制到赤道，避免露出地图外的空白。
-    pub fn clamp_center(&mut self) {
-        self.center_lon = (self.center_lon + 180.0).rem_euclid(360.0) - 180.0;
-        let half_lat = self.latitude_half_span_deg();
-        let limit = (PLANE_LAT_LIMIT - half_lat).max(0.0);
-        self.center_lat = self.center_lat.clamp(-limit, limit);
-    }
-
-    /// 可见纬度跨度的一半（度）。
-    ///
-    /// 由"半高 = height·tan(fov/2)"换算成米，再除以地球半径变成角度；这是
-    /// 平面近似（等距圆柱），在区域尺度上与真实投影一致。
-    pub fn latitude_half_span_deg(&self) -> f64 {
-        let half_y_m = self.height * (self.fov_y_deg * DEG_TO_RAD * 0.5).tan();
-        half_y_m / EARTH_RADIUS * (1.0 / DEG_TO_RAD)
-    }
-
-    /// 处理滚轮缩放（不锚定光标）：`line_delta` 为正表示向上滚（拉近）。
-    ///
-    /// 高度按 `exp(-line_delta · PLANE_WHEEL_E_FOLD)` 指数缩放，再钳制到
-    /// `[PLANE_MIN_HEIGHT, PLANE_MAX_HEIGHT]`。缩小会加宽可见跨度，所以必须
-    /// 重新执行 `clamp_center`，否则视图可能越过极点。
-    pub fn zoom_wheel(&mut self, line_delta: f32) {
-        // 向上滚 -> 高度更小 -> 视图更近。每格步长很小，因为查看器会在若干帧
-        // 内缓动到目标高度，而不是在事件里一次到位。 The per-line step is
-        let factor = (-line_delta as f64 * PLANE_WHEEL_E_FOLD).exp();
-        self.height = (self.height * factor).clamp(PLANE_MIN_HEIGHT, PLANE_MAX_HEIGHT);
-        // 缩小会加宽可见跨度，因此必须重新执行纬度钳制，否则视图可能越过极点。
-        self.clamp_center();
-    }
-
-    /// 中键拖拽控制高度：`dy` 是指针位移（像素），向下为正。
-    ///
-    /// 向下拖把地面拉向观察者（缩小），向上拖则下降（放大）。高度按指数缩放，
-    /// 因此 20 km 与 20 000 km 处的手感相同。`dy` 非有限值或为 0 时直接返回，
-    /// 防止 NaN 污染相机状态。
-    pub fn drag_height(&mut self, dy: f64) {
-        if !dy.is_finite() || dy == 0.0 {
-            return;
-        }
-        // 指数缩放：拖拽距离除以 e 折距离后取 exp，因此每 320 px 高度变化 e 倍。
-        let factor = (dy / HEIGHT_DRAG_E_FOLD_PX).exp();
-        self.height = (self.height * factor).clamp(PLANE_MIN_HEIGHT, PLANE_MAX_HEIGHT);
-        // 高度变了，可见跨度也变了，中心钳制必须跟上。
-        self.clamp_center();
-    }
-
-    /// 按屏幕像素平移：向右拖地图等于相机向西移动。
-    ///
-    /// 用当前高度下的"米/像素"把像素位移换算成球面角度偏移；经度与纬度各自
-    /// 除以 `R·DEG_TO_RAD`，再交给 `clamp_center` 回绕与钳制。
-    pub fn pan_pixels(&mut self, dx: f64, dy: f64, viewport_height: f64) {
-        // 先把像素位移换算成米（用当前高度的地面分辨率），再除以弧长得到角度。
-        let mpp = self.meters_per_pixel(viewport_height);
-        let dlon = dx * mpp / (EARTH_RADIUS * DEG_TO_RAD);
-        let dlat = dy * mpp / (EARTH_RADIUS * DEG_TO_RAD);
-        self.center_lon -= dlon;
-        self.center_lat += dlat;
-        self.clamp_center();
-    }
-
-    /// 当前高度下每个屏幕像素对应多少米（地面分辨率）。
-    ///
-    /// `2·height·tan(fov/2) / viewport_height`：可见高度（米）除以像素高度。
-    /// `viewport_height` 为 0 时按 1 处理，避免除零。
-    pub fn meters_per_pixel(&self, viewport_height: f64) -> f64 {
-        2.0 * self.height * (self.fov_y_deg * DEG_TO_RAD * 0.5).tan() / viewport_height.max(1.0)
-    }
-
-    /// 可见范围的半宽与半高（米），顺序为 `(half_x, half_y)`。
-    ///
-    /// 半高由竖直视场决定，半宽再乘宽高比；`aspect` 下限取 0.01，防止极小
-    /// 窗口让半宽退化为 0。
-    pub fn half_extent(&self, aspect: f64) -> (f64, f64) {
-        let half_y = self.height * (self.fov_y_deg * DEG_TO_RAD * 0.5).tan();
-        (half_y * aspect.max(0.01), half_y)
-    }
-
-    /// 使可见宽度恰好等于一个完整世界的最大视点高度。
-    ///
-    /// 可见半宽是 `height · tan(fov/2) · aspect`，要装下 360° 经度需要的半宽是
-    /// `π·EARTH_RADIUS`，由此解出给定宽高比下的上限。超过它就会看到不止一个
-    /// 世界，两侧出现空白。`PLANE_MAX_HEIGHT` 仍然是绝对安全上限，因此"比宽
-    /// 还窄"的视口会停在不到 360° 的位置，而不是无限升高。
-    pub fn max_height(&self, aspect: f64) -> f64 {
-        let half_width_per_height = (self.fov_y_deg * DEG_TO_RAD * 0.5).tan() * aspect.max(0.01);
-        (std::f64::consts::PI * EARTH_RADIUS / half_width_per_height).min(PLANE_MAX_HEIGHT)
-    }
-
-    /// 把高度钳制到与视口相关的缩小上限，然后重新执行中心钳制——因为可见
-    /// 跨度依赖高度，高度变化后中心也必须跟着调整。
-    pub fn clamp_height(&mut self, aspect: f64) {
-        self.height = self.height.clamp(PLANE_MIN_HEIGHT, self.max_height(aspect));
-        self.clamp_center();
-    }
-
-    /// 屏幕像素对应的世界点，用平面米制坐标（`x` 向东、`y` 向北）表示的
-    /// 绝对坐标。
-    ///
-    /// 之所以是"绝对"坐标：它由中心经纬度乘以半径得到，不随渲染原点移动。
-    /// 因此一次"保持光标下点不动"的缩放前后，该值在子午线接缝处最多相差一个
-    /// 周长（经度回绕），这也是调用方比较锚点时用 1 米容差的原因。
-    pub fn world_point_at(&self, cursor: [f64; 2], screen: [f64; 2]) -> [f64; 2] {
-        let mpp = self.meters_per_pixel(screen[1]);
-        // 中心点的绝对坐标，加上光标相对屏幕中心的像素偏移（换算成米）。
-        // y 取负是因为屏幕 y 向下、世界 y 向北。
-        [
-            self.center_lon * DEG_TO_RAD * EARTH_RADIUS + (cursor[0] - screen[0] * 0.5) * mpp,
-            self.center_lat * DEG_TO_RAD * EARTH_RADIUS - (cursor[1] - screen[1] * 0.5) * mpp,
-        ]
-    }
-
-    /// 在当前高度下把 `anchor`（绝对平面米制坐标）重新放回 `cursor` 之下。
-    ///
-    /// 查看器在滚轮缩放缓动的每一帧都会调用它，因此整个滑动过程中地理内容
-    /// 始终停在指针下方。这是 `world_point_at` 的解析逆运算，无迭代。
-    pub fn recenter_on(&mut self, anchor: [f64; 2], cursor: [f64; 2], screen: [f64; 2]) {
-        let mpp = self.meters_per_pixel(screen[1]);
-        self.center_lon =
-            (anchor[0] - (cursor[0] - screen[0] * 0.5) * mpp) / (DEG_TO_RAD * EARTH_RADIUS);
-        self.center_lat =
-            (anchor[1] + (cursor[1] - screen[1] * 0.5) * mpp) / (DEG_TO_RAD * EARTH_RADIUS);
-        self.clamp_center();
-    }
-
-    /// 锚定在 `cursor` 的滚轮缩放：缩放过程中指针下方的地理点保持不动，因此
-    /// 放大是"从光标处推开"，而不是从窗口中心推开。
-    ///
-    /// 步骤：记录锚点绝对坐标 → 改变高度 → 按视口钳制高度 → 重新对准锚点。
-    pub fn zoom_wheel_at(&mut self, lines: f32, cursor: [f64; 2], screen: [f64; 2], aspect: f64) {
-        let anchor = self.world_point_at(cursor, screen);
-        self.zoom_wheel(lines);
-        self.clamp_height(aspect);
-        self.recenter_on(anchor, cursor, screen);
-    }
-
-    /// 相机在局部渲染空间中的位置（米）。
-    ///
-    /// 渲染空间原点就在相机脚下，所以 x/y 恒为 0，只有高度进入 z；这也是
-    /// 平面路径不会出现精度问题的原因。
-    pub fn eye(&self) -> [f32; 3] {
-        [0.0, 0.0, self.height as f32]
-    }
-
-    /// 计算平面的 view-projection 矩阵。
-    ///
-    /// 视图矩阵朝下看（`look_at_rh` 的 up 为 +Y，即北），投影是标准右手
-    /// 透视，深度范围为 wgpu 的 `[0, 1]`。所有中间量都是 `f32`，因为坐标本身
-    /// 已经足够小；`aspect` 同样有 0.01 下限。
-    pub fn view_proj(&self, aspect: f64) -> Mat4 {
-        // 视点在原点正上方，看向原点，up 取 +Y（北）。
-        let eye = Vec3::new(0.0, 0.0, self.height as f32);
-        let view = Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
-        let proj = Mat4::perspective_rh(
-            (self.fov_y_deg as f32).to_radians(),
-            aspect.max(0.01) as f32,
-            self.near,
-            self.far,
-        );
-        proj * view
-    }
-
-    /// 当前高度对应的目标瓦片层级，交给瓦片系统决定请求哪一级。
-    pub fn target_zoom(&self, viewport_height: f64) -> u32 {
-        crate::math::geo::zoom_for_height(self.height, viewport_height, self.fov_y_deg)
-    }
-}
 
 /// 一帧解算完成的地球相机：`f64` 的 ECEF 视点与 view-projection，外加
 /// uniform 缓冲所需的 `f32` 裁剪空间矩阵。
@@ -366,34 +125,6 @@ impl Default for GlobeCamera {
 }
 
 impl GlobeCamera {
-    /// 按平面相机的位置与缩放建立轨道相机。
-    ///
-    /// 视点高度 1:1 搬过来（只在轨道限制范围内钳制），因此 2D → 3D → 2D 往返
-    /// 会保持原来的缩放级别，而不会像旧版那样每次切换都乘上 1.5 倍的"尺度感"
-    /// 系数，导致来回切换时缩放不断漂移。纬度被钳制到 ±80°，给轨道姿态留出
-    /// 余量（相机自身的极限是 ±85°）。
-    pub fn from_plane(plane: &PlaneCamera) -> Self {
-        Self {
-            yaw_deg: plane.center_lon,
-            pitch_deg: plane.center_lat.clamp(-80.0, 80.0),
-            distance: (EARTH_RADIUS + plane.height)
-                .clamp(EARTH_RADIUS + GLOBE_MIN_ALTITUDE, GLOBE_MAX_DISTANCE),
-            ..Default::default()
-        }
-    }
-
-    /// 把平面相机移到当前轨道的方向与高度上。
-    ///
-    /// 是 [`Self::from_plane`] 在轨道限制范围内的逆运算：高度由
-    /// `distance − R` 得到，并钳制到平面自己的缩放范围（而不是更窄的范围），
-    /// 因此来回切换不会产生累积漂移。
-    pub fn apply_to_plane(&self, plane: &mut PlaneCamera) {
-        plane.center_lon = self.yaw_deg;
-        plane.center_lat = self.pitch_deg;
-        plane.height = (self.distance - EARTH_RADIUS).clamp(PLANE_MIN_HEIGHT, PLANE_MAX_HEIGHT);
-        plane.clamp_center();
-    }
-
     /// 视图需要转过多少度，才能让抓住的地面点正好移动一个像素。
     ///
     /// 离相机最近的地面点距视点 `distance − R`，投影焦距为
@@ -715,7 +446,7 @@ impl GlobeCamera {
     ///
     /// 取 `near = altitude × 0.08` 时，2 km 下限处曲面上最小的深度步长仍为
     /// `near / altitude²` ≈ 每米 4e-5，远大于 `f32` 的 epsilon，所以近处地面
-    /// 不会 z-fighting。沿用标准投影也让 2D 的瓦片/图标通道完全不受影响。
+    /// 不会 z-fighting。
     ///
     /// 远平面取 `distance + 2·max_radius`，保证地球背面与背面的裙边都在视锥内；
     /// 近平面再钳到 `[20, 2e6]` 米，防止极低轨道时近平面过小导致精度不足。
@@ -880,142 +611,6 @@ mod tests {
     use super::*;
     use crate::math::geo::TileId;
 
-    /// 可见范围必须与视点高度成正比：高度翻倍，半宽半高都翻倍。
-    #[test]
-    fn plane_half_extent_is_proportional_to_height() {
-        let a = PlaneCamera::default();
-        let mut b = a.clone();
-        b.height *= 2.0;
-        let (ax, ay) = a.half_extent(16.0 / 9.0);
-        let (bx, by) = b.half_extent(16.0 / 9.0);
-        assert!((bx / ax - 2.0).abs() < 1e-9);
-        assert!((by / ay - 2.0).abs() < 1e-9);
-    }
-
-    /// 纬度钳制要保证【可见范围】不越过极点：中心被推到 `90 − 半跨度` 处为止。
-    #[test]
-    fn plane_latitude_clamp_keeps_the_visible_span_inside_the_poles() {
-        let mut camera = PlaneCamera::default();
-        // 9 000 km 高度下的"高窗口"：可见半跨度约 21.7°。
-        let half = camera.latitude_half_span_deg();
-        assert!((half - 21.7).abs() < 0.5, "half span {half}");
-        camera.center_lat = 89.0;
-        camera.clamp_center();
-        assert!((camera.center_lat - (90.0 - half)).abs() < 1e-9);
-        assert!(camera.center_lat + half <= 90.0 + 1e-9);
-        camera.center_lat = -89.0;
-        camera.clamp_center();
-        assert!((camera.center_lat + (90.0 - half)).abs() < 1e-9);
-    }
-
-    /// 中心经度回绕到 `[-180, 180)`，因此向东拖拽可以无限进行而不会撞墙。
-    #[test]
-    fn plane_center_longitude_wraps_so_panning_never_stops() {
-        let mut camera = PlaneCamera::default();
-        camera.center_lon = 181.0;
-        camera.clamp_center();
-        assert!((camera.center_lon - -179.0).abs() < 1e-9);
-        camera.center_lon = -181.0;
-        camera.clamp_center();
-        assert!((camera.center_lon - 179.0).abs() < 1e-9);
-
-        // 向东拖拽可以永远进行下去：中心会回绕到 [-180, 180)，但每一步拖拽仍然
-        // 把地图推进同样的距离，所以平移在反子午线处永远不会撞墙。
-        camera.center_lon = 170.0;
-        let step_mpp = camera.meters_per_pixel(900.0);
-        let step_deg = 2000.0 * step_mpp / (EARTH_RADIUS * DEG_TO_RAD);
-        let mut unwrapped = 170.0;
-        for _ in 0..24 {
-            camera.pan_pixels(-2000.0, 0.0, 900.0);
-            // 向左拖拽（dx 为负）是向东看，中心经度随之增大。
-            unwrapped += step_deg;
-            let expected = (unwrapped + 180.0).rem_euclid(360.0) - 180.0;
-            assert!((camera.center_lon - expected).abs() < 1e-9);
-            assert!(camera.center_lon >= -180.0 && camera.center_lon < 180.0);
-        }
-        assert!(unwrapped > 180.0, "the drag travelled past the seam");
-    }
-
-    /// 锚定缩放在放大与缩小两个方向上都要让光标下的点保持不动（1 米容差）。
-    #[test]
-    fn plane_zoom_at_the_cursor_keeps_the_point_under_it() {
-        let mut camera = PlaneCamera::default();
-        let screen = [1600.0, 900.0];
-        let cursor = [1180.0, 260.0];
-        let before = camera.world_point_at(cursor, screen);
-        let aspect = screen[0] / screen[1];
-        camera.zoom_wheel_at(2.5, cursor, screen, aspect);
-        let after = camera.world_point_at(cursor, screen);
-        assert!(camera.height < PlaneCamera::default().height);
-        assert!(
-            (after[0] - before[0]).abs() < 1.0 && (after[1] - before[1]).abs() < 1.0,
-            "anchored point moved: {before:?} -> {after:?}"
-        );
-
-        // 围绕同一个像素缩小，同样要保持锚定。
-        camera.zoom_wheel_at(-6.0, cursor, screen, aspect);
-        let after_out = camera.world_point_at(cursor, screen);
-        assert!(
-            (after_out[0] - before[0]).abs() < 1.0 && (after_out[1] - before[1]).abs() < 1.0,
-            "anchored point moved while zooming out: {before:?} -> {after_out:?}"
-        );
-    }
-
-    /// 缩到可见整个世界时，纬度无法再偏移，中心必须被强制到赤道。
-    #[test]
-    fn plane_zoom_out_centres_the_equator() {
-        let aspect = 16.0 / 9.0;
-        let mut camera = PlaneCamera::default();
-        camera.center_lat = 60.0;
-        camera.height = camera.max_height(aspect);
-        camera.clamp_center();
-        assert_eq!(camera.center_lat, 0.0);
-        assert!(camera.latitude_half_span_deg() >= PLANE_LAT_LIMIT);
-    }
-
-    /// 不断缩小后可见半宽恰好等于一个世界的半宽；比宽还窄的视口则停在绝对上限。
-    #[test]
-    fn plane_zoom_out_stops_at_one_world_of_longitude() {
-        let half_world = std::f64::consts::PI * EARTH_RADIUS;
-        let aspect = 16.0 / 9.0;
-        let mut camera = PlaneCamera::default();
-        for _ in 0..200 {
-            camera.zoom_wheel(-10.0);
-            camera.clamp_height(aspect);
-        }
-        let (half_x, _) = camera.half_extent(aspect);
-        assert!(
-            (half_x - half_world).abs() < 1.0,
-            "half width {half_x} should equal one world half width {half_world}"
-        );
-        assert_eq!(camera.center_lat, 0.0);
-
-        // "不比宽还宽"的视口要装下 360° 需要高于绝对上限的视点，因此它只会停在
-        // 不足一个世界的位置，而不会显示出超过一个世界。
-        let tall = 0.6;
-        let mut tall_camera = PlaneCamera::default();
-        tall_camera.height = 1.0e9;
-        tall_camera.clamp_height(tall);
-        assert_eq!(tall_camera.height, PLANE_MAX_HEIGHT);
-        let (half_x, _) = tall_camera.half_extent(tall);
-        assert!(half_x < half_world);
-    }
-
-    /// 竖直拖拽按 e 指数改变高度，并在到达上下限时饱和。
-    #[test]
-    fn plane_height_drag_is_exponential_and_clamped() {
-        let mut camera = PlaneCamera::default();
-        let start = camera.height;
-        camera.drag_height(HEIGHT_DRAG_E_FOLD_PX);
-        assert!((camera.height / start - std::f64::consts::E).abs() < 1e-9);
-        camera.drag_height(-2.0 * HEIGHT_DRAG_E_FOLD_PX);
-        assert!((camera.height / start - 1.0 / std::f64::consts::E).abs() < 1e-9);
-        camera.drag_height(1.0e6);
-        assert_eq!(camera.height, PLANE_MAX_HEIGHT);
-        camera.drag_height(-1.0e6);
-        assert_eq!(camera.height, PLANE_MIN_HEIGHT);
-    }
-
     /// 地球轨道的高度拖拽同样是指数的，且被钳制在最小高度与最远距离之间。
     #[test]
     fn globe_height_drag_moves_the_orbit_between_its_limits() {
@@ -1132,38 +727,6 @@ mod tests {
             (camera.orbit_degrees_per_pixel(screen_height) - 0.01).abs() < 1.0e-9,
             "the 1:1 rate must be clamped at the low end"
         );
-    }
-
-    /// 2D → 3D → 2D 往返必须保留视图中心经纬度。
-    #[test]
-    fn globe_plane_roundtrip_keeps_center() {
-        let mut plane = PlaneCamera::default();
-        plane.center_lon = 12.0;
-        plane.center_lat = -33.0;
-        let globe = GlobeCamera::from_plane(&plane);
-        globe.apply_to_plane(&mut plane);
-        assert!((plane.center_lon - 12.0).abs() < 1e-9);
-        assert!((plane.center_lat + 33.0).abs() < 1e-9);
-    }
-
-    /// 2D 与 3D 之间的往返切换必须保留缩放级别（高度误差在 1 米以内）。
-    #[test]
-    fn mode_switch_round_trip_keeps_the_zoom() {
-        for height in [3_000_000.0, 9_000_000.0, 30_000_000.0] {
-            let mut plane = PlaneCamera::default();
-            plane.height = height;
-            plane.center_lon = 121.0;
-            plane.center_lat = 31.0;
-            plane.clamp_center();
-            let globe = GlobeCamera::from_plane(&plane);
-            globe.apply_to_plane(&mut plane);
-            assert!(
-                (plane.height - height).abs() < 1.0,
-                "2D height {height} came back as {}",
-                plane.height
-            );
-            assert!((plane.center_lon - 121.0).abs() < 1.0e-9);
-        }
     }
 
     /// 解算出的视点必须位于椭球面之上，且地心距与 `distance` 相差不超过 30 km（扁率）。

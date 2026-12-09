@@ -5,15 +5,10 @@
 //! 这一层是“压力演示”而非业务功能：它把实例缓冲、切线坐标系与环绕处理
 //! 放在一起验证，`plot` 的图标元素复用的是同一套图集与实例布局。
 //!
-//! # 两种模式的差别
+//! # 模式
 //!
-//! * **2D 平面**：实例位置是相对相机中心的平面偏移，离面高度固定为
-//!   [`demo_altitude`]；经度差按一个地球周长取模，避免跨接缝时跳变。
-//! * **3D 地球**：实例位置是椭球表面点（抬升若干米），并左乘一个
-//!   `(east, north, up)` 切空间旋转；背向相机的图标被缩成零尺寸以省掉
-//!   片元着色。
-//!
-//! 两条路径共用同一个实例缓冲与调色板，因此切换场景模式时视觉风格连续。
+//! 实例锚定在 WGS84 椭球表面，并左乘一个 `(east, north, up)` 切空间旋转；
+//! 背向相机的图标被缩成零尺寸以省掉片元着色。
 //!
 //! # 实例布局
 //!
@@ -27,7 +22,6 @@
 //! |------|----|------|
 //! | `ICON_COUNT` | 1024 | 32×32 网格，正好铺满默认视野 |
 //! | `ICON_TEXTURE_SIZE` | 256 | 足以画出五角星与圆环的细节 |
-//! | `ICON_ALTITUDE_MAX` | 150 km | 防止拉远后图标飞出瓦片层 |
 //!
 //! 调色板与相位常量写死在函数里而不是做成配置：它们只服务演示，真正的
 //! 业务图标颜色由 `plot` 的 `CommonStyle` 决定。
@@ -36,33 +30,14 @@ use bytemuck::{Pod, Zeroable};
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 
 use crate::gpu::GpuContext;
-use crate::math::camera::{GlobeCamera, PlaneCamera};
-use crate::math::geo::{EARTH_CIRCUMFERENCE, Ellipsoid, lonlat_to_plane};
+use crate::math::camera::GlobeCamera;
+use crate::math::geo::Ellipsoid;
 
 /// 演示图标的实例数量。1024 足以填满一个中等视口，同时只占约 72 KiB
 /// 实例缓冲。
 pub const ICON_COUNT: usize = 1024;
 /// 演示图标纹理边长，单位像素。
 pub const ICON_TEXTURE_SIZE: u32 = 256;
-/// 2D 图标叠层的最大离面高度，单位米。
-///
-/// 上限防止相机拉远后图标浮到瓦片上方几十公里、在透视下明显错位。
-const ICON_ALTITUDE_MAX: f32 = 150_000.0;
-
-/// 给定眼高时，2D 图标叠层相对瓦片平面的离面高度。
-///
-/// 取眼高的 1.5%，并夹在 `[500 m, 150 km]`：太近会与瓦片共面产生 z 冲突
-/// （半透明填充会把图标“打洞”），太远则在斜视时明显错位。
-///
-/// 矢量绘图通道共用这个高度，并据此限制裁剪空间的深度偏移，保证先绘制
-/// 的半透明填充永远无法把图标通道挤出去（图标最后绘制且不写深度）。
-///
-/// 线性项 0.015 的含义：相机在 9 km 高时图标离面约 135 m，恰好高于瓦片
-/// 的 z 抖动幅度；低于 `500 m` 的下限保证贴地视角也有分离量。
-pub fn demo_altitude(height_m: f32) -> f32 {
-    (height_m * 0.015).clamp(500.0, ICON_ALTITUDE_MAX)
-}
-
 /// 单个图标的 GPU 实例数据。
 ///
 /// `repr(C)` + `Pod` 使其可以直接按字节上传到顶点缓冲；布局必须与
@@ -86,10 +61,9 @@ pub struct IconInstance {
 /// 在无网络的验收环境里也能跑。实例缓冲与 `plot` 的图标实例布局相同，
 /// 但这里演示的是“自由旋转的贴图四边形”，不是屏幕朝向的态势符号。
 ///
-/// 三个并行向量 `positions`/`lonlats`/`sizes` 按实例下标对齐：2D 模式用
+/// 地理锚点向量 `lonlats` 按实例下标对齐：
 /// `positions`（平面坐标，避免每帧重复换算），3D 模式用 `lonlats`（地理
-/// 锚点）与 `sizes`（世界尺寸）。两者不能互相推导——平面投影在 3D 模式
-/// 下没有意义，反之亦然。
+/// 每个图标使用自己的经纬度锚点。
 pub struct IconDemo {
     /// 拥有 GPU 纹理；绑定组使用的是 `view`。
     ///
@@ -104,12 +78,8 @@ pub struct IconDemo {
     pub instances: Vec<IconInstance>,
     /// GPU 实例缓冲，容量为 [`ICON_COUNT`]。
     pub buffer: wgpu::Buffer,
-    /// 每个图标在平面坐标系中的位置（2D 模式使用）。
-    positions: Vec<[f64; 2]>,
-    /// 每个图标的地理锚点，地球模式复用。
+    /// 每个图标的地理锚点。
     lonlats: Vec<[f64; 2]>,
-    /// 每个图标的世界尺寸，单位米。
-    sizes: Vec<f32>,
 }
 
 impl IconDemo {
@@ -172,9 +142,7 @@ impl IconDemo {
         // 以默认东亚视图为中心的 32×32 网格。位置锚定在世界坐标（而非
         // 屏幕坐标）上，因此平移地图时演示图标跟着地图移动。图标刻意
         // 保持较小，让下方的瓦片网格与海岸线仍然可读。
-        let mut positions = Vec::with_capacity(ICON_COUNT);
         let mut lonlats = Vec::with_capacity(ICON_COUNT);
-        let mut sizes = Vec::with_capacity(ICON_COUNT);
         let grid = 32.0f64;
         for index in 0..ICON_COUNT {
             let gx = (index % 32) as f64;
@@ -182,12 +150,7 @@ impl IconDemo {
             // 把网格索引映射到以 (120°, 30°) 为中心的经纬度。
             let lon = 120.0 + (gx - (grid - 1.0) * 0.5) * 2.15;
             let lat = 30.0 + (gy - (grid - 1.0) * 0.5) * 1.25;
-            positions.push(lonlat_to_plane(lon, lat));
             lonlats.push([lon, lat]);
-            // 廉价的确定性“噪声”：sin 哈希只用于让尺寸看起来参差，
-            // 不要求统计性质，也不参与任何几何计算。
-            let wobble = ((index as f32 * 12.9898).sin() * 0.5 + 0.5).abs();
-            sizes.push(78_000.0 + wobble * 44_000.0);
         }
 
         Self {
@@ -196,66 +159,8 @@ impl IconDemo {
             sampler,
             instances: vec![IconInstance::zeroed(); ICON_COUNT],
             buffer,
-            positions,
             lonlats,
-            sizes,
         }
-    }
-
-    /// 每帧更新 2D 模式下所有实例的模型矩阵与颜色，并上传到 GPU。
-    ///
-    /// 图标在世界空间的尺寸随相机高度线性缩放（`height / 9e6`），从而在
-    /// 整个缩放范围内保持大致恒定的屏幕大小；离面高度由
-    /// [`demo_altitude`] 给出。经度偏移按一个地球周长取模，避免相机跨过
-    /// 日期变更线时图标整圈跳变。
-    ///
-    /// 复杂度 O(ICON_COUNT)，即固定 1024 次矩阵构造。
-    pub fn update(&mut self, gpu: &GpuContext, camera: &PlaneCamera, time: f32) {
-        let center = lonlat_to_plane(camera.center_lon, camera.center_lat);
-        // 让演示图标在整个缩放范围内保持大致恒定的屏幕尺寸、并略微浮在
-        // 平面之上。
-        let size_scale = (camera.height / 9_000_000.0) as f32;
-        let altitude = demo_altitude(camera.height as f32);
-        /// 六色调色板：高亮度、低饱和，叠在瓦片上仍然可读。
-        const PALETTE: [[f32; 3]; 6] = [
-            [0.38, 0.92, 1.00],
-            [1.00, 0.76, 0.30],
-            [0.55, 1.00, 0.62],
-            [1.00, 0.42, 0.58],
-            [0.78, 0.67, 1.00],
-            [1.00, 0.95, 0.82],
-        ];
-
-        for (index, instance) in self.instances.iter_mut().enumerate() {
-            let position = self.positions[index];
-            // 把一个世界的宽度取模，让图标留在相机正在看的那一份拷贝里，
-            // 而不是在视线跨过日期变更线时整圈跳走。
-            let mut east = position[0] - center[0];
-            east -= (east / EARTH_CIRCUMFERENCE).round() * EARTH_CIRCUMFERENCE;
-            let relative = Vec3::new(east as f32, (position[1] - center[1]) as f32, altitude);
-
-            // 三个轴用不同的速度与相位旋转，避免所有图标同步旋转。
-            let phase = index as f32;
-            let rx = time * 0.58 + phase * 0.137 + (phase * 0.71).sin() * 0.85;
-            let ry = time * 0.81 + phase * 0.093 + (phase * 0.37).cos() * 0.70;
-            let rz = time * 0.43 + phase * 0.618;
-            let rotation = Quat::from_euler(EulerRot::XYZ, rx, ry, rz);
-            let scale = self.sizes[index] * size_scale;
-            let model = Mat4::from_scale_rotation_translation(
-                Vec3::new(scale, scale, 1.0),
-                rotation,
-                relative,
-            );
-
-            let color = PALETTE[index % PALETTE.len()];
-            // 0.78~1.0 的缓慢脉动，让画面有生命感又不至于闪烁刺眼。
-            let pulse = 0.78 + 0.22 * (time * 1.7 + phase * 0.31).sin().abs();
-            instance.model = model.to_cols_array_2d();
-            instance.color = [color[0], color[1], color[2], pulse];
-        }
-
-        gpu.queue
-            .write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.instances));
     }
 
     /// 地球叠层：同样的 1024 个实例，锚定到 WGS84 表面并使用切空间坐标系
@@ -272,7 +177,7 @@ impl IconDemo {
         viewport_height: f64,
         time: f32,
     ) {
-        /// 与 2D 模式相同的六色调色板，保持两种模式视觉一致。
+        /// 六色调色板，保持演示图标风格一致。
         const PALETTE: [[f32; 3]; 6] = [
             [0.38, 0.92, 1.00],
             [1.00, 0.76, 0.30],
@@ -323,7 +228,7 @@ impl IconDemo {
                 continue;
             }
 
-            // 与 2D 路径相同的三轴旋转与相位，只是再左乘切空间旋转。
+            // 三轴旋转与相位，再左乘切空间旋转。
             let phase = index as f32;
             let rx = time * 0.58 + phase * 0.137 + (phase * 0.71).sin() * 0.85;
             let ry = time * 0.81 + phase * 0.093 + (phase * 0.37).cos() * 0.70;

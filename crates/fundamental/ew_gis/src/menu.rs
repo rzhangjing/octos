@@ -51,7 +51,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
-use crate::scene::SceneMode;
 use crate::scene::plot::element::{Element, ElementKind};
 use crate::scene::plot::{ElementId, GroupId, LayerId, PlotDocument, PlotElement, SelectionMode};
 
@@ -62,8 +61,6 @@ pub struct MenuPointer {
     pub screen_px: [f32; 2],
     /// 屏幕点反投影得到的经纬度。
     pub lonlat: Option<[f64; 2]>,
-    /// 经纬度对应的平面米坐标。
-    pub plane_m: Option<[f64; 2]>,
 }
 
 /// 右键时的修饰键快照。
@@ -162,8 +159,6 @@ pub struct MenuContext<'a> {
     pub pointer: MenuPointer,
     /// 修饰键快照。
     pub modifiers: MenuModifiers,
-    /// 当前 2D/3D 模式。
-    pub mode: SceneMode,
     /// 宿主声明的能力集合。
     pub capabilities: BTreeSet<String>,
     /// 查看器视口物理像素。
@@ -1004,8 +999,6 @@ pub struct ResolvedMenu {
     pub pointer: MenuPointer,
     /// 修饰键快照。
     pub modifiers: MenuModifiers,
-    /// 场景模式。
-    pub mode: SceneMode,
     /// 生成该菜单时的文档 revision；用于宿主判断菜单是否已过期。
     pub revision: u64,
 }
@@ -1128,7 +1121,6 @@ impl<'a> MenuResolver<'a> {
             selection: self.ctx.selection.clone(),
             pointer: self.ctx.pointer,
             modifiers: self.ctx.modifiers,
-            mode: self.ctx.mode,
             revision: menu_revision(self.ctx),
         }
     }
@@ -1839,10 +1831,8 @@ mod tests {
             pointer: MenuPointer {
                 screen_px: [10.0, 20.0],
                 lonlat: Some([116.0, 39.0]),
-                plane_m: Some([0.0, 0.0]),
             },
             modifiers: MenuModifiers::default(),
-            mode: SceneMode::Plane,
             capabilities: ["clipboard".to_owned()].into_iter().collect(),
             viewport: [800.0, 600.0],
         }

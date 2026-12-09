@@ -27,7 +27,7 @@
 //!                                              │
 //!         ┌────────────────────────────────────┘
 //!         ▼
-//!  toggle_at / run_plot_script / viewer.update
+//!  run_plot_script / viewer.update
 //!         ▼
 //!  get_current_texture ──失败──► 本帧放弃（下一帧重试）
 //!         ▼
@@ -44,7 +44,7 @@
 //! | 中键拖拽 | 同上 | 改变视点高度 |
 //! | 右键 | 转发（保留） | 目前不移动相机 |
 //! | 滚轮 | 线/像素增量 → 格 | 锚定光标的缓动缩放 |
-//! | Tab/1/2/Delete/Ctrl+Z/Esc | 物理键位映射 | 模式、删除、撤销、清选择 |
+//! | Delete/Ctrl+Z/Esc | 物理键位映射 | 删除、撤销、清选择 |
 //!
 //! 输入事件只“触发”，不直接渲染：每个分支末尾都 `request_redraw`，真正的一帧
 //! 仍然从 `draw_frame` 开始，保证一次绘制只看到一致的场景状态。
@@ -93,7 +93,6 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::render::Renderer;
-use crate::scene::SceneMode;
 use crate::scene::icons::ICON_COUNT;
 use crate::scene::mvt_layer;
 use crate::scene::pick::{self, ScreenProjection};
@@ -110,7 +109,7 @@ const TITLE_PREFIX: &str = "EW GIS";
 /// 构造后就不会再被修改（`App` 只读），所以一次运行的行为完全由它决定，
 /// 便于把验收命令原样复现。字段分四类：
 ///
-/// * 窗口/帧数/场景模式：决定开窗尺寸、渲染帧数与初始 2D/3D；
+/// * 窗口/帧数：决定开窗尺寸与渲染帧数；
 /// * 影像与瓦片提供方：在线/离线/程序化、代理、MVT、图标资源；
 /// * 脚本化验收动作：在固定帧上模拟输入，走的是真实事件处理路径；
 /// * 导出：截图路径。
@@ -125,8 +124,6 @@ pub struct Config {
     pub height: u32,
     /// 渲染多少帧后自动退出；0 表示一直运行到窗口关闭。
     pub frames: u64,
-    /// 初始场景模式（2D 平面或 3D 地球），Tab 可在运行时切换。
-    pub mode: SceneMode,
     /// 非 `None` 时在满足就绪条件后离屏渲染一帧 PNG 到该路径。
     pub screenshot: Option<PathBuf>,
     /// 瓦片来源的网络策略；`None` 表示由提供方配置自行决定（默认为 auto）。
@@ -143,8 +140,6 @@ pub struct Config {
     pub geojson: Vec<PathBuf>,
     /// 抑制内置演示图形（`--no-demo`）。
     pub no_demo: bool,
-    /// 无头验收用：在第 N 帧执行一次等价于 Tab 的模式切换。
-    pub toggle_at: u64,
     /// 打印用法并直接退出，不创建窗口。
     pub print_help: bool,
     /// 脚本化按下位置，物理像素（走真实输入路径）。
@@ -202,7 +197,7 @@ pub struct Config {
     pub icon_dir: Option<String>,
 }
 
-/// 内置默认配置：1600x900、2D、不限制帧数、在线瓦片、演示图形开启。
+/// 内置默认配置：1600x900、3D 地球、不限制帧数、在线瓦片、演示图形开启。
 ///
 /// 这些值刻意与 `--help` 中写的一致；脚本化动作默认全部关闭，`plot_at` 取 2，
 /// 因为第 1 帧还没有可用的相机投影/瓦片，太早执行拾取只能拿到空结果。
@@ -214,7 +209,6 @@ impl Default for Config {
             width: 1600,
             height: 900,
             frames: 0,
-            mode: SceneMode::Plane,
             screenshot: None,
             tile_source: None,
             imagery: ImageryOptions::default(),
@@ -222,7 +216,6 @@ impl Default for Config {
             shapefiles: Vec::new(),
             geojson: Vec::new(),
             no_demo: false,
-            toggle_at: 0,
             print_help: false,
             click_at: None,
             click_plot: None,
@@ -328,17 +321,6 @@ impl Config {
                 // `--help` / `-h`：只置位帮助标志，真正的打印在 `run` 里完成，
                 // 因此这里不会创建窗口或 GPU 设备。
                 "--help" | "-h" => config.print_help = true,
-                // `--mode 2d|3d`：初始场景模式。无法识别的值只记日志并保留
-                // 当前值（默认 2D），不会让启动失败。
-                "--mode" => {
-                    if let Some(value) = next() {
-                        config.mode = parse_mode(value).unwrap_or(config.mode);
-                        index += 1;
-                    }
-                }
-                value if value.starts_with("--mode=") => {
-                    config.mode = parse_mode(&value[7..]).unwrap_or(config.mode);
-                }
                 // `--frames N`：渲染 N 帧后退出；0（默认）表示一直运行到关窗。
                 // 解析失败时不消耗下标，下一个 token 会被当作独立参数处理。
                 "--frames" => {
@@ -412,19 +394,6 @@ impl Config {
                 }
                 value if value.starts_with("--proxy=") => {
                     config.proxy = Some(value[8..].to_string());
-                }
-                // `--toggle-at N`：第 N 帧模拟一次 Tab。用于在同一个进程里验证
-                // 2D→3D 切换后仍能正常渲染与截图。
-                "--toggle-at" => {
-                    if let Some(value) = next().and_then(|value| value.parse().ok()) {
-                        config.toggle_at = value;
-                        index += 1;
-                    }
-                }
-                value if value.starts_with("--toggle-at=") => {
-                    if let Ok(frame) = value[12..].parse() {
-                        config.toggle_at = frame;
-                    }
                 }
                 // 指针手势三件套：`--click-at` 指定按下点，松开点由
                 // `--drag-to`（绝对）或 `--drag-by`（相对）给出；只给按下点
@@ -747,11 +716,6 @@ impl Config {
                 config.screenshot = Some(PathBuf::from(path));
             }
         }
-        if let Ok(mode) = std::env::var("EW_GIS_MODE") {
-            if let Some(mode) = parse_mode(&mode) {
-                config.mode = mode;
-            }
-        }
         if let Ok(frames) = std::env::var("EW_GIS_FRAMES") {
             if let Ok(frames) = frames.parse() {
                 config.frames = frames;
@@ -805,17 +769,6 @@ impl Config {
             config.frames = config.frames.max(config.plot_at + 4);
         }
         config
-    }
-}
-
-/// 解析 `--mode` 的取值：`2d|plane|map` → 平面，`3d|globe|earth` → 地球。
-///
-/// 大小写不敏感并会去掉首尾空白；无法识别时返回 `None`，调用方保持原模式。
-fn parse_mode(value: &str) -> Option<SceneMode> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "2d" | "plane" | "map" => Some(SceneMode::Plane),
-        "3d" | "globe" | "earth" => Some(SceneMode::Globe),
-        _ => None,
     }
 }
 
@@ -1065,7 +1018,6 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
              Usage: cargo run -p ew_gis -- [options]\n\
              \n\
              Options:\n\
-               --mode 2d|3d          initial scene (Tab toggles)\n\
                --frames N            exit after N rendered frames (0 = run until close)\n\
                --size WxH            window size (default 1600x900)\n\
                --width W --height H  window size\n\
@@ -1093,7 +1045,6 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
                --mvt-url TEMPLATE    MVT vector tiles, {{z}}/{{x}}/{{y}}.mvt URL template\n\
                --mvt-dir PATH        MVT tile root on disk, PATH/{{z}}/{{x}}/{{y}}.mvt\n\
                --mvt-max-tiles N     resident/visible MVT tile cap (default 64)\n\
-               --toggle-at N         headless test: perform the Tab toggle at frame N\n\
              \n\
              Vector plot selection/editing (scripted, for screenshots and regression):\n\
                --click-at X,Y        press the left button at this pixel (real pick path)\n\
@@ -1110,8 +1061,8 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
                --pick-probe X,Y      log which shape a pick at this pixel would hit\n\
                --plot-at N           frame the scripted plot actions run on (default 2)\n\
                --zoom N              scripted wheel zoom, in wheel lines (positive zooms in)\n\
-               --zoom-at X,Y         anchor the scripted zoom at this pixel (2D keeps the\n\
-                                     geographic point under the pointer in place)\n\
+               --zoom-at X,Y         anchor the scripted zoom at this pixel (the surface\n\
+                                     point under the pointer stays in place)\n\
                --center LON,LAT      scripted initial camera centre, degrees (e.g. 180,0 for the seam)\n\
                --wheel LINES         scripted wheel notches through the eased interactive path\n\
                                      (one notch is ~8%, glided over a few frames)\n\
@@ -1125,8 +1076,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
              \n\
              Environment:\n\
                EW_GIS_SCREENSHOT     screenshot path (same as --screenshot)\n\
-               EW_GIS_MODE           2d|3d\n\
-               EW_GIS_FRAMES         frame limit\n\
+                 EW_GIS_FRAMES         frame limit\n\
                EW_GIS_ICON_DIR        PNG 图标目录（命名：库号##编号##库名##图标名.png）\n\
                EW_GIS_TILE_SOURCE    auto|online|offline|procedural\n\
                EW_GIS_TILE_DIR       local tile root (default crates/fundamental/ew_gis/assets/tiles)\n\
@@ -1149,7 +1099,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
                EW_GIS_GLOBE_TARGET_PX     screen-space LOD target, pixels (64..1024)\n\
                EW_GIS_GLOBE_MAX_Z         deepest quadtree level (3..18)\n\
              \n\
-             Controls: Tab 2D/3D, left drag pan/orbit, middle drag eye height,\n\
+             Controls: left drag orbit, middle drag eye altitude,\n\
              click a plot shape to select, drag it to move, Delete/Backspace delete,\n\
              Ctrl+Z undo, wheel zoom, Esc clear selection (again to quit)."
         );
@@ -1314,7 +1264,7 @@ struct App {
 ///
 /// ```text
 /// 空闲 ──左键按下──► 若命中标签/控制柄/顶点/图形：编辑型拖拽
-///   │                否则：相机拖拽（2D 平移 / 3D 环绕）
+///   │                否则：相机拖拽（地球环绕）
 ///   ├──Shift+左键──► 框选（松开时按矩形选）
 ///   ├──中键按下────► 视点高度拖拽
 ///   └──滚轮────────► 缓动缩放（不占用 drag_button）
@@ -1404,7 +1354,6 @@ impl App {
                 backends: None,
                 width: size.width.max(1),
                 height: size.height.max(1),
-                mode: self.config.mode,
                 demo: !self.config.no_demo,
                 imagery: self.config.imagery.clone(),
                 tile_source: self.config.tile_source,
@@ -1428,17 +1377,15 @@ impl App {
         // 标绘规模与文档构成一次性写进日志，验收脚本比对它就能知道场景是否
         // 与预期一致。字段顺序有意与历史输出保持一致。
         log::info!(
-            "EW GIS ready: mode {}, {}x{}, icon instances {}, draw calls {} \
-             (base + plot fill/line/point + icons); \
+            "EW GIS ready: {}x{}, icon instances {}, draw calls {} (globe + plot + icons); \
              globe LOD {} ({} vertex / {} index buffer slots); \
              vector plot {} fill triangles, {} line segments, {} point markers; \
              plot document: {} shapes ({} points / {} lines / {} polygons / {} sectors), ids 0..{}; \
-             controls: Tab switch, drag pan/orbit, click/drag shape, Delete, Ctrl+Z, wheel zoom, Esc",
-            viewer.mode.label(),
+             controls: drag pan/orbit, click/drag shape, Delete, Ctrl+Z, wheel zoom, Esc",
             viewer.gpu.width,
             viewer.gpu.height,
             ICON_COUNT,
-            Renderer::draw_calls(viewer.mode, viewer.plot_copies(), viewer.plot_draw_calls()),
+            Renderer::draw_calls(viewer.plot_draw_calls()),
             viewer.globe.config.label(),
             crate::scene::globe::GlobeScene::max_vertices(),
             crate::scene::globe::GlobeScene::max_indices(),
@@ -1466,17 +1413,6 @@ impl App {
         self.log_timer = Instant::now();
         self.frame_index = 0;
         Ok(())
-    }
-
-    /// 切换 2D/3D，等价于用户按 Tab。
-    ///
-    /// 没初始化时静默忽略：`--toggle-at` 可能配置在初始化失败前的那一帧。
-    /// 切换本身由 viewer 负责（它会带着相机状态一起过去），宿主不保存模式副本，
-    /// 避免两份状态互相矛盾。
-    fn switch_mode(&mut self) {
-        if let Some(viewer) = self.viewer.as_mut() {
-            viewer.toggle_mode();
-        }
     }
 
     /// 当前模式下的世界→像素映射，使用的正是下一帧将要渲染的那份相机状态。
@@ -1811,7 +1747,7 @@ impl App {
     ///
     /// 实现路径与交互拖拽一致：先把图形中心反投影成经纬度锚点，再用
     /// `pixel_to_lonlat(中心 + 偏移)` 得到目标点，由 `drag_delta_from` 求经纬度
-    /// 增量。这样 2D/3D 的球面/平面换算规则都由同一处决定，脚本平移和鼠标拖拽
+    /// 增量。这样球面拾取/拖拽规则都由同一处决定，脚本平移和鼠标拖拽
     /// 不会产生不同结果。
     ///
     /// 失败时会分别告警：没有选中集、图形无法投影、锚点无法落地、目标点越界。
@@ -1981,84 +1917,44 @@ impl App {
             plot.rebuilds,
             plot.rebuild_ms,
             plot.tessellate_ms,
-            Renderer::draw_calls(viewer.mode, viewer.plot_copies(), viewer.plot_draw_calls())
+            Renderer::draw_calls(viewer.plot_draw_calls())
         );
         let mvt_text = viewer.mvt_summary();
         // 两种模式的统计字段不同：平面看瓦片网格（可见/精确/兜底/z），地球看
         // 四叉树遍历（分割、视锥剔除、地平线剔除、预算限制）。分成两条日志，
         // 保证每一条都能被同一套 grep 规则解析。
-        match viewer.mode {
-            SceneMode::Plane => {
-                // 平面模式：瓦片网格统计 + 图集上传/淘汰，能看出“画面糊”
-                // 是因为停在低层级、还是因为瓦片一直没上传。
-                let stats = viewer.plane.stats;
-                log::info!(
-                    "summary: rendered_frames={} samples={} mode={} avg={:.2} ms ({:.1} FPS) min={:.2} ms max={:.2} ms; \
-                     draw_calls={}; visible_tiles={} exact={} fallback={} target_z={}; atlas_uploads={} evictions={}; \
-                     {plot_text}; {mvt_text}",
-                    self.frame_index,
-                    self.frame_stats.total_frames,
-                    viewer.mode.label(),
-                    avg,
-                    if avg > 0.0 { 1000.0 / avg } else { 0.0 },
-                    min,
-                    max,
-                    Renderer::draw_calls(
-                        viewer.mode,
-                        viewer.plot_copies(),
-                        viewer.plot_draw_calls()
-                    ),
-                    stats.visible_tiles,
-                    stats.exact_tiles,
-                    stats.fallback_tiles,
-                    stats.target_z,
-                    uploads,
-                    evictions,
-                );
-            }
-            SceneMode::Globe => {
-                // 地球模式：四叉树遍历统计。`caps` 是本次遍历实际使用的
-                // （瓦片数, 深度）上限，`budget_limited` 表示撞到了上限而
-                // 提前停止分割——它和 `max_z` 一起解释了画面为何停在粗层级。
-                let globe = viewer.globe.stats;
-                let lod = globe.lod;
-                log::info!(
-                    "summary: rendered_frames={} samples={} mode={} avg={:.2} ms ({:.1} FPS) min={:.2} ms max={:.2} ms; \
-                     draw_calls={}; quadtree: visible_tiles={} exact={} fallback={} max_z={} splits={} \
-                     frustum_culled={} horizon_culled={} budget_limited={} caps=({},{}); \
-                     vertices={} indices={} rebuilds={} last_rebuild={:.2} ms; atlas_uploads={} evictions={}; \
-                     {plot_text}; {mvt_text}",
-                    self.frame_index,
-                    self.frame_stats.total_frames,
-                    viewer.mode.label(),
-                    avg,
-                    if avg > 0.0 { 1000.0 / avg } else { 0.0 },
-                    min,
-                    max,
-                    Renderer::draw_calls(
-                        viewer.mode,
-                        viewer.plot_copies(),
-                        viewer.plot_draw_calls()
-                    ),
-                    globe.visible_tiles,
-                    globe.exact_tiles,
-                    globe.fallback_tiles,
-                    globe.max_depth,
-                    lod.splits,
-                    lod.frustum_culled,
-                    lod.horizon_culled,
-                    lod.budget_limited,
-                    lod.caps[0],
-                    lod.caps[1],
-                    globe.vertices,
-                    globe.indices,
-                    globe.rebuilds,
-                    globe.rebuild_ms,
-                    uploads,
-                    evictions,
-                );
-            }
-        }
+        let globe = viewer.globe.stats;
+        let lod = globe.lod;
+        log::info!(
+            "summary: rendered_frames={} samples={} mode=3D Globe avg={:.2} ms ({:.1} FPS) min={:.2} ms max={:.2} ms; \
+             draw_calls={}; quadtree: visible_tiles={} exact={} fallback={} max_z={} splits={} \
+             frustum_culled={} horizon_culled={} budget_limited={} caps=({},{}); \
+             vertices={} indices={} rebuilds={} last_rebuild={:.2} ms; atlas_uploads={} evictions={}; \
+             {plot_text}; {mvt_text}",
+            self.frame_index,
+            self.frame_stats.total_frames,
+            avg,
+            if avg > 0.0 { 1000.0 / avg } else { 0.0 },
+            min,
+            max,
+            Renderer::draw_calls(viewer.plot_draw_calls()),
+            globe.visible_tiles,
+            globe.exact_tiles,
+            globe.fallback_tiles,
+            globe.max_depth,
+            lod.splits,
+            lod.frustum_culled,
+            lod.horizon_culled,
+            lod.budget_limited,
+            lod.caps[0],
+            lod.caps[1],
+            globe.vertices,
+            globe.indices,
+            globe.rebuilds,
+            globe.rebuild_ms,
+            uploads,
+            evictions,
+        );
     }
 
     /// 渲染并呈现一帧，随后执行截图/退出/HUD 策略。
@@ -2066,7 +1962,6 @@ impl App {
     /// 单帧顺序（顺序本身是行为的一部分）：
     ///
     /// 1. 递增帧号并采样帧间隔（第 1 帧不计入，因为它的 `dt` 是初始化耗时）；
-    /// 2. `--toggle-at` 模式切换；
     /// 3. 脚本化输入（在几何更新之前，保证“编辑 + 重建”落在同一帧）；
     /// 4. `viewer.update`：上传瓦片、更新 LOD/网格/叠加层、写相机 uniform；
     /// 5. 取交换链纹理 → 渲染 → `present`；
@@ -2099,12 +1994,6 @@ impl App {
         }
         let time = now.duration_since(self.started).as_secs_f32();
 
-        // 无头验收的模式切换钩子：在第 N 帧插入一次 Tab，用于验证两套管线都能
-        // 在同一个进程里完成初始化与渲染。
-        if self.config.toggle_at > 0 && self.frame_index == self.config.toggle_at {
-            self.switch_mode();
-        }
-
         // 脚本化验收输入在几何更新之前运行，这样一次编辑和它的重建落在同一帧，
         // 截图不会拍到“改了文档但几何还没重建”的中间状态。
         self.run_plot_script();
@@ -2119,10 +2008,7 @@ impl App {
             // 缓动结束的那一帧记录最终视点高度，验收日志据此断言缩放确实生效。
             if self.wheel_easing && !viewer.zoom_is_easing() {
                 self.wheel_easing = false;
-                let eye = match viewer.mode() {
-                    SceneMode::Plane => viewer.plane_camera.height,
-                    SceneMode::Globe => viewer.globe_camera.altitude(),
-                };
+                let eye = viewer.globe_camera.altitude();
                 log::info!("scripted wheel glide settled at eye {eye:.0} m");
             }
 
@@ -2177,7 +2063,7 @@ impl App {
         }
 
         // 截图策略：先满足最小帧数，再短暂等待可见的“精确”瓦片，避免 PNG 里
-        // 只有根级兜底图。两种模式共用一个门控：2D 等精确网格，3D 等四叉树叶
+        // 只有根级兜底图。截图门控等待四叉树叶节点。
         // （否则拍到的是 layer-0 世界地图）。12 s 兜底超时让坏掉或很慢的瓦片源
         // 不会把整次运行挂住。
         //
@@ -2210,8 +2096,6 @@ impl App {
                     &viewer.plot,
                     &viewer.icons,
                     &viewer.globe,
-                    viewer.mode,
-                    viewer.plot_copies(),
                     &path,
                 ) {
                     Ok(path) => {
@@ -2278,46 +2162,24 @@ impl App {
                         )
                     })
                     .unwrap_or_else(|| "off".to_string());
-                match viewer.mode {
-                    SceneMode::Plane => log::info!(
-                        "fps={:.1} frame={:.2} ms mode={} tiles={} (exact {}, fallback {}) z={} layers={}/64 pending={} mvt={mvt_line} title={:?}",
-                        fps,
-                        avg_ms,
-                        viewer.mode.label(),
-                        viewer.plane.stats.visible_tiles,
-                        viewer.plane.stats.exact_tiles,
-                        viewer.plane.stats.fallback_tiles,
-                        viewer.plane.stats.target_z,
-                        layers,
-                        pending,
-                        self.last_title
-                    ),
-                    SceneMode::Globe => {
-                        let globe = viewer.globe.stats;
-                        log::info!(
-                            "fps={:.1} frame={:.2} ms mode={} tiles={} (exact {}, fallback {}) z={} layers={}/64 pending={} verts={} indices={} rebuild={:.2} ms changed={} draws={} mvt={mvt_line} title={:?}",
-                            fps,
-                            avg_ms,
-                            viewer.mode.label(),
-                            globe.visible_tiles,
-                            globe.exact_tiles,
-                            globe.fallback_tiles,
-                            globe.max_depth,
-                            layers,
-                            pending,
-                            globe.vertices,
-                            globe.indices,
-                            globe.rebuild_ms,
-                            globe.geometry_changed,
-                            Renderer::draw_calls(
-                                viewer.mode,
-                                viewer.plot_copies(),
-                                viewer.plot_draw_calls()
-                            ),
-                            self.last_title
-                        );
-                    }
-                }
+                let globe = viewer.globe.stats;
+                log::info!(
+                    "fps={:.1} frame={:.2} ms mode=3D Globe tiles={} (exact {}, fallback {}) z={} layers={}/64 pending={} verts={} indices={} rebuild={:.2} ms changed={} draws={} mvt={mvt_line} title={:?}",
+                    fps,
+                    avg_ms,
+                    globe.visible_tiles,
+                    globe.exact_tiles,
+                    globe.fallback_tiles,
+                    globe.max_depth,
+                    layers,
+                    pending,
+                    globe.vertices,
+                    globe.indices,
+                    globe.rebuild_ms,
+                    globe.geometry_changed,
+                    Renderer::draw_calls(viewer.plot_draw_calls()),
+                    self.last_title
+                );
             }
             self.log_timer = now;
         }
@@ -2330,10 +2192,10 @@ impl App {
     /// 处理一次键盘输入。
     ///
     /// 只响应“刚按下”的键：松开与自动重复（`event.repeat`）都被丢弃，否则按住
-    /// Tab 会在一帧内来回切换模式、按住 Ctrl+Z 会一次撤空历史。
+    /// 按住 Ctrl+Z 会一次撤空历史。
     ///
     /// 用物理键位（`physical_key`）而不是逻辑字符：这样在非英文键盘布局下
-    /// Tab/Delete/Esc 依然有效。Ctrl+Z 需要同时检查修饰键状态。
+    /// Delete/Esc 依然有效。Ctrl+Z 需要同时检查修饰键状态。
     ///
     /// 返回值不是错误，而是“viewer 是否消费了该键”：Esc 有优先语义——先清选择，
     /// 没有选择时才退出程序。
@@ -2346,12 +2208,9 @@ impl App {
             return;
         }
         // 未绑定的键返回 `None`，直接忽略（不阻拦窗口管理器的其它快捷键）。
-        // 键位选择：Tab 切模式；1/2 直接选平面/地球；Delete 与 Backspace 等价
-        // （笔记本键盘常没有独立 Delete）；Ctrl+Z 撤销；Esc 分级处理。
+        // 键位选择：Delete 与 Backspace 等价（笔记本键盘常没有独立 Delete）；
+        // Ctrl+Z 撤销；Esc 分级处理。
         let key = match event.physical_key {
-            PhysicalKey::Code(KeyCode::Tab) => Some(ViewerKey::Tab),
-            PhysicalKey::Code(KeyCode::Digit1) => Some(ViewerKey::Plane),
-            PhysicalKey::Code(KeyCode::Digit2) => Some(ViewerKey::Globe),
             PhysicalKey::Code(KeyCode::Delete) | PhysicalKey::Code(KeyCode::Backspace) => {
                 Some(ViewerKey::Delete)
             }
@@ -2508,7 +2367,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(position) => (position.y / 60.0) as f32,
                 };
                 if let Some(viewer) = self.viewer.as_mut() {
-                    // 2D 缩放锚定在指针处：光标下的点保持不动，放大某个目标时
+                    // 缩放锚定在指针处：光标下的地表点保持不动，放大某个目标时
                     // 它不会向窗口中心漂移。没有光标（尚未收到 CursorMoved）时
                     // 退回视口中心。
                     let cursor = self

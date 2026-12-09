@@ -1,10 +1,10 @@
-//! EW GIS：原生 `wgpu` 2D 地图 + WGS84 四叉树 LOD 地球。
+//! EW GIS：原生 `wgpu` WGS84 四叉树 LOD 地球。
 //!
 //! 本 crate 以库的形式提供，宿主可以嵌入手势/渲染逻辑，而不必启动独立的
 //! `winit` 可执行程序：
 //!
-//! * [`viewer::Viewer`] 持有 GPU 设备、瓦片图集、2D 平面、3D 地球、矢量标绘、
-//!   MVT 叠加层以及两台相机，并负责把一帧渲染到窗口表面
+//! * [`viewer::Viewer`] 持有 GPU 设备、瓦片图集、3D 地球、矢量标绘、
+//!   MVT 叠加层以及地球相机，并负责把一帧渲染到窗口表面
 //!   （[`viewer::Viewer::render_to_view`]）或离屏纹理后回读
 //!   （[`viewer::Viewer::render_rgba`]）。它不创建窗口，也从不启动 `winit`。
 //! * [`app`] 是独立宿主：一个 `winit` 窗口、输入、HUD、脚本化验收动作，以及

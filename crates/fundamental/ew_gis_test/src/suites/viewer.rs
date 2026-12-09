@@ -1,10 +1,7 @@
 //! GPU viewer APIs.
 
 use crate::harness::{Case, CaseResult, Category, Run, Settings};
-use ew_gis::{
-    scene::SceneMode,
-    viewer::{ViewState, Viewer, ViewerOptions},
-};
+use ew_gis::viewer::{ViewState, Viewer, ViewerOptions};
 
 /// Viewer cases.
 pub fn cases() -> Vec<Case> {
@@ -41,7 +38,6 @@ fn run(settings: &Settings) -> CaseResult {
     result.eq("视口宽", viewer.gpu.width, width);
     result.eq("视口高", viewer.gpu.height, height);
     let target = ViewState {
-        mode: SceneMode::Plane,
         center: [
             settings.f64("center_lon", 116.0),
             settings.f64("center_lat", 39.0),

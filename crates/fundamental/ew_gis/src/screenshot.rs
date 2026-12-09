@@ -41,7 +41,6 @@ use std::path::{Path, PathBuf};
 use crate::gpu::GpuContext;
 use crate::gpu::frame::OffscreenTarget;
 use crate::render::Renderer;
-use crate::scene::SceneMode;
 use crate::scene::globe::GlobeScene;
 use crate::scene::icons::IconDemo;
 use crate::scene::plot::PlotScene;
@@ -121,28 +120,15 @@ impl FrameRgba {
 /// * `gpu`：设备、队列与尺寸/格式来源；
 /// * `renderer`：场景渲染器（持有各 pass 的管线与缓冲）；
 /// * `plot`/`icons`/`globe`：三种可选图层的场景数据；
-/// * `mode`：决定渲染 2D 平面还是 3D 地球；
-/// * `plot_copies`：标绘几何在 2D 下需要绘制的世界拷贝数（接缝两侧）。
 pub fn render_rgba(
     gpu: &GpuContext,
     renderer: &Renderer,
     plot: &PlotScene,
     icons: &IconDemo,
     globe: &GlobeScene,
-    mode: SceneMode,
-    plot_copies: usize,
 ) -> Result<FrameRgba, ScreenshotError> {
     let target = OffscreenTarget::new(&gpu.device, gpu.width, gpu.height, gpu.format);
-    render_rgba_into(
-        gpu,
-        &target,
-        renderer,
-        plot,
-        icons,
-        globe,
-        mode,
-        plot_copies,
-    )
+    render_rgba_into(gpu, &target, renderer, plot, icons, globe)
 }
 
 /// 把场景渲染进既有的离屏目标并回读。
@@ -158,8 +144,6 @@ pub fn render_rgba_into(
     plot: &PlotScene,
     icons: &IconDemo,
     globe: &GlobeScene,
-    mode: SceneMode,
-    plot_copies: usize,
 ) -> Result<FrameRgba, ScreenshotError> {
     // 尺寸兜底为 1：0 宽/高的纹理在 wgpu 上是校验错误，而窗口最小化时确实
     // 会传来 0；这里返回 1x1 的黑帧，让调用方继续工作而不是崩溃。
@@ -175,11 +159,9 @@ pub fn render_rgba_into(
         &mut encoder,
         &target.color_view,
         &target.depth.view,
-        mode,
         plot,
         icons,
         globe,
-        plot_copies,
     );
 
     // 纹理行距必须按 COPY_BYTES_PER_ROW_ALIGNMENT（256 字节）对齐，否则
@@ -289,11 +271,9 @@ pub fn capture(
     plot: &PlotScene,
     icons: &IconDemo,
     globe: &GlobeScene,
-    mode: SceneMode,
-    plot_copies: usize,
     path: &Path,
 ) -> Result<PathBuf, ScreenshotError> {
-    let frame = render_rgba(gpu, renderer, plot, icons, globe, mode, plot_copies)?;
+    let frame = render_rgba(gpu, renderer, plot, icons, globe)?;
 
     // `Path::parent` 对裸文件名返回空串（而非 None），所以还要判断是否为空，
     // 否则会拿 "" 去 create_dir_all 并失败。
@@ -312,13 +292,11 @@ pub fn capture(
         image::ColorType::Rgba8,
     )?;
     // 日志里带尺寸、模式与纹理格式：格式是排查“红蓝反了”的第一手线索，模式
-    // 则说明这张图来自 2D 还是 3D 管线。
     log::info!(
-        "screenshot written: {} ({}x{}, mode {}, {:?})",
+        "screenshot written: {} ({}x{}, {:?})",
         path.display(),
         frame.width,
         frame.height,
-        mode.label(),
         gpu.format
     );
     Ok(path.to_path_buf())

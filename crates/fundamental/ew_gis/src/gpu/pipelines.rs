@@ -30,7 +30,6 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::gpu::frame::DEPTH_FORMAT;
 use crate::scene::icons::IconInstance;
-use crate::scene::plane::TileInstance;
 use crate::scene::plot::{BlendMode, PlotLineInstance, PlotPointInstance, PlotVertex};
 
 /// 瓦片、地球与图标着色器共用的相机 uniform，恰好 80 字节。
@@ -108,21 +107,6 @@ impl PlotUniform {
         }
     }
 }
-
-/// 瓦片实例的属性布局：平面矩形（最小/最大 xy）、纹理 UV 矩形、图集层号。
-///
-/// 与 `scene::plane::TileInstance` 一一对应；层号用 `Uint32` 而不是浮点，避免
-/// 大层号（> 2^24）在 `f32` 下无法精确表示。
-const TILE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-    // 0：瓦片在平面上的最小角 `(x, y)`，平面米。
-    0 => Float32x2,
-    // 1：瓦片在平面上的最大角 `(x, y)`；与最小角一起定义矩形。
-    1 => Float32x2,
-    // 2：瓦片在图集内的 UV 矩形 `(u0, v0, u1, v1)`。
-    2 => Float32x4,
-    // 3：纹理数组层号；0 是第 0 层世界底图。
-    3 => Uint32,
-];
 
 /// 图标实例的属性布局：中心+尺寸、朝向+动画相位、颜色、图集 UV、附加参数。
 ///
@@ -211,21 +195,6 @@ const PLOT_POINT_ATTRIBUTES: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_arra
     2 => Float32x4,
 ];
 
-/// 瓦片实例缓冲布局：步进模式为 `Instance`，步长等于 `TileInstance` 的大小。
-///
-/// 用 `size_of` 推导步长而不是写死常量，可以在结构体加字段时自动保持一致
-/// （真正会漏掉的是属性表本身，因此两者必须成对修改）。
-pub fn tile_instance_layout() -> wgpu::VertexBufferLayout<'static> {
-    wgpu::VertexBufferLayout {
-        // 步长由结构体大小推出：结构体加字段时布局自动跟随，不会静默错位。
-        array_stride: std::mem::size_of::<TileInstance>() as u64,
-        // 每块瓦片一个实例，因此是 `Instance` 步进而不是 `Vertex`。
-        step_mode: wgpu::VertexStepMode::Instance,
-        attributes: &TILE_ATTRIBUTES,
-    }
-}
-
-/// 图标实例缓冲布局：`Instance` 步进，步长等于 `IconInstance` 的大小。
 pub fn icon_instance_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout {
         // 每个图标一个实例；步长等于 `IconInstance` 的大小（5 个 vec4）。
@@ -428,65 +397,6 @@ pub fn plot_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// 创建平面瓦片管线。
-///
-/// 关键状态：三角形列表、无剔除、深度写入 + `Less`、alpha 混合。深度写入是必要的
-/// ——同一平面上重叠的瓦片（跨子午线的副本）要靠深度决定谁在前。着色器源码在
-/// 编译期用 `include_str!` 内嵌，运行时不读文件。
-pub fn create_tile_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    layout: &wgpu::PipelineLayout,
-) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        // WGSL 在编译期内嵌，运行时不读文件，因此部署只需一个可执行文件。
-        label: Some("ew_gis tile shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/tile.wgsl").into()),
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        // 一个实例 = 一块瓦片的两个三角形；片元做一次纹理数组采样并 alpha 混合。
-        label: Some("ew_gis tile pipeline"),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[Some(tile_instance_layout())],
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: None,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                // WMS 图层可能返回 nodata 像素；不混合的话它们会把零 alpha
-                // 直接拷进颜色目标，在画面上挖出一个洞。因此底图也必须混合。
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
-/// 屏幕空间标签通道的视口 uniform：`xy` 为物理像素尺寸，`zw` 为其倒数。
-///
-/// 只有 16 字节，是 uniform 缓冲允许的最小尺寸；着色器用它把像素坐标换算到裁剪
-/// 空间（乘以 `2/size`）以及把 SDF 距离换算成像素。
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct ScreenUniform {

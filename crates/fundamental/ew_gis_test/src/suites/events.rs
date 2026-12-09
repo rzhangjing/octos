@@ -3,7 +3,6 @@
 use crate::harness::{Case, CaseResult, Category, Run, Settings};
 use ew_gis::{
     events::ViewerEvent,
-    scene::SceneMode,
     viewer::{PointerButton, ViewState},
 };
 
@@ -37,7 +36,6 @@ fn run(settings: &Settings) -> CaseResult {
             button: PointerButton::Left,
         },
         ViewerEvent::CameraChanged(ViewState {
-            mode: SceneMode::Plane,
             center: [116.0, 39.0],
             altitude_m: 1_000_000.0,
         }),

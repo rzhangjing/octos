@@ -3,10 +3,8 @@
 //! 这里全部是纯 CPU 数学：不做 GPU 回读、不为每个图形单独绘制、也不查深度。
 //! 复用 plot 着色器收到的同一组矩阵，因此“用户点到的”就是“GPU 画出的”：
 //!
-//! * `2D` —— [`PlotScene::camera_plane`](crate::scene::plot::PlotScene::camera_plane)
-//!   （平面相机已经按 `anchor - ground` 平移过），世界顶点是以锚点为原点的
-//!   平面米，`z = 0`。
-//! * `3D` —— `GlobeCamera::view(..)`，世界顶点是绝对 WGS84 ECEF。
+//! * `GlobeCamera::view(..)`：世界顶点是绝对 WGS84 ECEF；地平线/背面由
+//!   [`HorizonOccluder`] 剔除。
 //!
 //! ## 命中规则
 //!
@@ -32,10 +30,7 @@
 //! ## 拖拽换算
 //!
 //! 拖拽对图形施加的是*地理增量*：按下点与当前光标点的经纬度都由逆视投影
-//! 求出（`2D`：射线 ∩ `z = 0` 平面；`3D`：射线 ∩ WGS84 椭球），两者之差
-//! 移动图形的每个坐标。在 2D 平面上，这个差值与视图中心处的经典
-//! `dx · meters_per_pixel` 映射等价——见 [`plane_pixel_delta`]，测试会把
-//! 它与射线路径交叉验证。
+//! 求出（射线 ∩ WGS84 椭球），两者之差移动图形的每个坐标。
 //!
 //! ## 精度
 //!
@@ -53,19 +48,16 @@
 //! ## 与渲染的一致性
 //!
 //! 拾取不重新推导相机公式，而是直接复用渲染端构造矩阵的那几个函数
-//! （`PlaneCamera::view_proj`、`GlobeCamera::view`），只额外补上 plot 顶点
+//! （`GlobeCamera::view`），只额外补上 plot 顶点
 //! 相对锚点的平移。这是“点到即所见”得以成立的唯一原因；如果哪天渲染端改了
 //! 投影约定，必须同步修改这里，测试中的解析断言会第一时间失败。
 
-use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
+use glam::{DMat4, DVec3, DVec4};
 
-use crate::math::camera::{GlobeCamera, HorizonOccluder, PlaneCamera};
-use crate::math::geo::{
-    EARTH_CIRCUMFERENCE, EARTH_RADIUS, Ellipsoid, lonlat_to_plane, plane_to_lonlat,
-};
-use crate::scene::SceneMode;
+use crate::math::camera::{GlobeCamera, HorizonOccluder};
+use crate::math::geo::Ellipsoid;
 use crate::scene::plot::{
-    PlotDocument, ShapeId, ShapeKind, ShapeRef, geodetic_offset, plane_offset, sector_ring,
+    PlotDocument, ShapeId, ShapeKind, ShapeRef, geodetic_offset, sector_ring,
 };
 
 // ---------------------------------------------------------------------------
@@ -108,9 +100,7 @@ pub struct PlotHit {
 /// 连 wgpu 的 `z ∈ [0,1]` 约定也一致，这才使逆变换可用于拖拽。
 #[derive(Clone, Debug)]
 pub struct ScreenProjection {
-    /// 当前模式（平面或球面）。
-    mode: SceneMode,
-    /// 球面模式使用的地球椭球；平面模式固定 WGS84 但用不到。
+    /// 球面模式使用的地球椭球。
     ellipsoid: Ellipsoid,
     /// 世界 -> 裁剪空间的组合矩阵。
     view_proj: DMat4,
@@ -120,58 +110,11 @@ pub struct ScreenProjection {
     screen: [f32; 2],
     /// 眼点在“被投影世界坐标”的同一空间中的位置（仅球面模式）。
     eye: Option<DVec3>,
-    /// 2D 渲染原点（平面米）：plot 顶点都是相对它的值。
-    anchor_plane: [f64; 2],
-    /// 2D 相机的地面点（平面米）；拾取时选离它最近的世界复制体，避免
-    /// 180° 经线把同一个图形的命中测试切成两半。
-    plane_center: [f64; 2],
-    /// 地平线遮挡判定器（仅球面模式）。
+    /// 地平线遮挡判定器。
     occluder: Option<HorizonOccluder>,
 }
 
 impl ScreenProjection {
-    /// 由当前平面相机构造 2D 投影。
-    ///
-    /// `anchor_plane` 必须是 plot 场景的渲染原点
-    /// （[`PlotScene::anchor_plane`]），否则世界坐标与相机对不上。
-    ///
-    /// [`PlotScene::anchor_plane`]: crate::scene::plot::PlotScene::anchor_plane
-    ///
-    /// # 参数
-    ///
-    /// - `anchor_plane`：渲染原点（平面米）；
-    /// - `camera`：平面相机，提供 `view_proj`；
-    /// - `aspect`：宽高比；
-    /// - `screen`：视口尺寸（物理像素）。
-    pub fn plane(
-        anchor_plane: [f64; 2],
-        camera: &PlaneCamera,
-        aspect: f64,
-        screen: [f32; 2],
-    ) -> Self {
-        // 相机地面点：世界复制体的选择基准。
-        let ground = lonlat_to_plane(camera.center_lon, camera.center_lat);
-        // 相机矩阵在世界空间，而 plot 顶点相对锚点，因此需要平移对齐。
-        // 注意这里先以 f32 构建平移（与渲染端一致），再整体提升到 f64。
-        let shift = Vec3::new(
-            (anchor_plane[0] - ground[0]) as f32,
-            (anchor_plane[1] - ground[1]) as f32,
-            0.0,
-        );
-        let view_proj = (camera.view_proj(aspect) * Mat4::from_translation(shift)).as_dmat4();
-        Self {
-            mode: SceneMode::Plane,
-            ellipsoid: Ellipsoid::WGS84,
-            view_proj,
-            inverse: view_proj.inverse(),
-            screen,
-            eye: None,
-            anchor_plane,
-            plane_center: ground,
-            occluder: None,
-        }
-    }
-
     /// 由当前球面相机构造 3D 投影。
     ///
     /// 眼点与地平线遮挡器都从相机的 `view` 结果推导，保证拾取与渲染看到的是
@@ -187,14 +130,11 @@ impl ScreenProjection {
         let view = camera.view(aspect, ellipsoid);
         let eye = DVec3::from_array(view.eye);
         Self {
-            mode: SceneMode::Globe,
             ellipsoid,
             view_proj: view.view_proj,
             inverse: view.view_proj.inverse(),
             screen,
             eye: Some(eye),
-            anchor_plane: [0.0; 2],
-            plane_center: [0.0; 2],
             occluder: Some(HorizonOccluder::new(eye, ellipsoid)),
         }
     }
@@ -209,18 +149,7 @@ impl ScreenProjection {
     /// 平面模式下 `|x - center| <= EARTH_CIRCUMFERENCE / 2`，即点总是被折到
     /// 相机中心附近的那一份，因此跨经线的图形不会被“拉断”。
     pub fn world(&self, lon: f64, lat: f64) -> DVec3 {
-        match self.mode {
-            SceneMode::Plane => {
-                let point = lonlat_to_plane(lon, lat);
-                let mut x = point[0] - self.anchor_plane[0];
-                let center = self.plane_center[0] - self.anchor_plane[0];
-                // round() 得到需要平移的“世界圈数”，再乘周长折到最近一份。
-                // 用 round 而不是 floor：两侧对称，避免经线附近来回跳变。
-                x -= ((x - center) / EARTH_CIRCUMFERENCE).round() * EARTH_CIRCUMFERENCE;
-                DVec3::new(x, point[1] - self.anchor_plane[1], 0.0)
-            }
-            SceneMode::Globe => DVec3::from_array(self.ellipsoid.surface(lon, lat)),
-        }
+        DVec3::from_array(self.ellipsoid.surface(lon, lat))
     }
 
     /// 地理点 -> 物理像素；点在眼点背后时返回 `None`。
@@ -246,7 +175,7 @@ impl ScreenProjection {
 
     /// 地表点是否朝向眼点且在地平线之上？
     ///
-    /// 2D 平面恒为真。球面上用两步廉价判定让远半球不可点击：局部法线必须
+    /// 球面上用两步廉价判定让远半球不可点击：局部法线必须
     /// 指向眼点，且以该点为中心、半径 `radius_m` 的球必须越过过眼点的地平线
     /// 平面。
     ///
@@ -276,40 +205,16 @@ impl ScreenProjection {
 
     /// 像素 -> 参考地表上的地理点。
     ///
-    /// `2D`：射线与锚定 `z = 0` 平面的交点。
+    /// 射线与 WGS84 椭球的交点。
     /// `3D`：射线与 WGS84 椭球的交点。打不到地表（球面上越过了地平线）或
     /// 视线背离地表时返回 `None`。
     pub fn pixel_to_lonlat(&self, pixel: [f32; 2]) -> Option<[f64; 2]> {
-        // 先得到眼点射线；像素落在退化区域时直接失败。
         let (origin, direction) = self.ray(pixel)?;
-        match self.mode {
-            SceneMode::Plane => {
-                // 射线几乎平行于平面时无解（也不可能有合理结果）。
-                // 阈值 1e-12 对应数值上的“完全平行”。
-                if direction.z.abs() < 1.0e-12 {
-                    return None;
-                }
-                // 参数 t 由 z 分量解出：origin.z + t * direction.z = 0。
-                let t = -origin.z / direction.z;
-                // 交点必须在射线正方向上（t > 0），否则是“平面在身后”。
-                if t <= 0.0 {
-                    return None;
-                }
-                // 世界坐标是相对锚点的，求经纬度前要加回锚点。
-                let x = origin.x + direction.x * t + self.anchor_plane[0];
-                let y = origin.y + direction.y * t + self.anchor_plane[1];
-                let (lon, lat) = plane_to_lonlat(x, y);
-                Some([lon, lat])
-            }
-            SceneMode::Globe => {
-                // 椭球求交失败意味着射线打不到地表（例如扫过地平线外的天空）。
-                let hit = self
-                    .ellipsoid
-                    .ray_intersection(origin.to_array(), direction.to_array())?;
-                let (lon, lat, _) = self.ellipsoid.to_geodetic(hit);
-                Some([lon, lat])
-            }
-        }
+        let hit = self
+            .ellipsoid
+            .ray_intersection(origin.to_array(), direction.to_array())?;
+        let (lon, lat, _) = self.ellipsoid.to_geodetic(hit);
+        Some([lon, lat])
     }
 
     /// 从一个像素到另一个像素的地理增量：拖拽变换。
@@ -326,7 +231,7 @@ impl ScreenProjection {
     /// 用逆矩阵分别变换 NDC `z = 0` 与 `z = 1` 两点，后者减前者得到方向。
     /// 任一点的 `w` 接近 0 或两点重合时返回 `None`。
     ///
-    /// 之所以取“近平面上的一点”而不是眼点本身，是为了让 3D 与 2D 共用同一
+    /// 之所以取“近平面上的一点”而不是眼点本身，是为了让拾取与渲染共用同一
     /// 段求交代码：平面上 `t > 0` 就足以排除反方向。
     fn ray(&self, pixel: [f32; 2]) -> Option<(DVec3, DVec3)> {
         // 屏幕像素 -> NDC（y 翻转）。宽高至少为 1，避免除零。
@@ -353,39 +258,11 @@ impl ScreenProjection {
     /// 从 `center` 出发、按局部东/北偏移（米）得到经纬度，与几何构建器为
     /// 填充环使用的投影保持一致。
     ///
-    /// 平面模式走线性近似 `plane_offset`，球面模式走测地偏移
+    /// 使用测地偏移
     /// `geodetic_offset`，因此拾取用的环与渲染用的环来自同一套公式。
     fn offset_lonlat(&self, center: [f64; 2], east_m: f64, north_m: f64) -> (f64, f64) {
-        match self.mode {
-            SceneMode::Plane => plane_offset(center, east_m, north_m),
-            SceneMode::Globe => {
-                geodetic_offset(self.ellipsoid, center[0], center[1], east_m, north_m)
-            }
-        }
+        geodetic_offset(self.ellipsoid, center[0], center[1], east_m, north_m)
     }
-}
-
-/// 经典的 2D 像素 -> 度数映射：地面平面上的 `dx · meters_per_pixel`，拆成
-/// 经/纬两个分量（屏幕 y 向南增长，因此纬度取负）。
-///
-/// [`ScreenProjection::pixel_to_lonlat`] 通过求逆视投影精确求解同一个变换；
-/// 这条线性公式仍然保留（并与前者互相测试），因为它是地图惯例文档中记载的
-/// 公式，便于人工验算。
-///
-/// 该函数只覆盖“视图中心附近”的情况；离中心越远，平面投影的线性近似误差
-/// 越大。生产代码使用精确的射线求交，这个函数主要用于对照与文档目的。
-///
-/// # 参数
-///
-/// - `camera`：平面相机（提供 `meters_per_pixel`）；
-/// - `viewport_height`：视口高度（像素），决定每像素米数；
-/// - `dx` / `dy`：像素位移（`dy` 向上为负）。
-#[allow(dead_code)] // 作者/诊断辅助函数，测试会与逆投影交叉验证。
-pub fn plane_pixel_delta(camera: &PlaneCamera, viewport_height: f64, dx: f64, dy: f64) -> [f64; 2] {
-    // 每像素对应多少米，再换算成弧度（1 弧度 = R 米）。
-    let mpp = camera.meters_per_pixel(viewport_height);
-    let degrees = mpp / (EARTH_RADIUS * std::f64::consts::PI / 180.0);
-    [dx * degrees, -dy * degrees]
 }
 
 /// 拾取 `cursor` 下方最上层的图形（物理像素，左上角为原点）。
@@ -748,20 +625,6 @@ mod tests {
     const SCREEN: [f32; 2] = [1600.0, 900.0];
 
     /// 以演示中心为相机中心构造平面投影；`height` 是视点高度（米）。
-    fn plane_projection(height: f64) -> ScreenProjection {
-        let camera = PlaneCamera {
-            center_lon: DEMO_CENTER_LON,
-            center_lat: DEMO_CENTER_LAT,
-            height,
-            ..PlaneCamera::default()
-        };
-        ScreenProjection::plane(
-            lonlat_to_plane(DEMO_CENTER_LON, DEMO_CENTER_LAT),
-            &camera,
-            SCREEN[0] as f64 / SCREEN[1] as f64,
-            SCREEN,
-        )
-    }
 
     /// 由给定球面相机构造球面投影（椭球固定 WGS84）。
     fn globe_projection(camera: &GlobeCamera) -> ScreenProjection {
@@ -771,6 +634,15 @@ mod tests {
             SCREEN[0] as f64 / SCREEN[1] as f64,
             SCREEN,
         )
+    }
+
+    fn demo_globe_projection() -> ScreenProjection {
+        let camera = GlobeCamera {
+            yaw_deg: DEMO_CENTER_LON,
+            pitch_deg: DEMO_CENTER_LAT,
+            ..GlobeCamera::default()
+        };
+        globe_projection(&camera)
     }
 
     /// 用给定图形集合构造一个文档。
@@ -786,80 +658,6 @@ mod tests {
             size_px,
             color: [1.0, 1.0, 1.0, 1.0],
         }
-    }
-
-    /// 平面投影与相机数学一致：中心落在视口中心、东为 +x、北为 -y。
-    #[test]
-    fn plane_projection_matches_the_camera_math() {
-        let projection = plane_projection(9_000_000.0);
-        let center = projection
-            .project_lonlat(DEMO_CENTER_LON, DEMO_CENTER_LAT)
-            .expect("center must project");
-        assert!((center[0] - 800.0).abs() < 0.01, "x {}", center[0]);
-        assert!((center[1] - 450.0).abs() < 0.01, "y {}", center[1]);
-
-        // 东经 1° 的距离是 `R·1°` 米，而平面在 z = 0 处是线性投影，因此
-        // 像素偏移可以精确解析计算。
-        let east = projection
-            .project_lonlat(DEMO_CENTER_LON + 1.0, DEMO_CENTER_LAT)
-            .expect("east point must project");
-        let mpp = 2.0 * 9_000_000.0 * (30.0f64.to_radians() * 0.5).tan() / 900.0;
-        let expected = (EARTH_RADIUS * 1.0f64.to_radians() / mpp) as f32;
-        assert!((east[0] - 800.0 - expected).abs() < 0.05, "x {}", east[0]);
-        assert!((east[1] - 450.0).abs() < 0.01, "y {}", east[1]);
-
-        // 屏幕上方是北（y 减小），且一纬度对应十几像素以上。
-        let north = projection
-            .project_lonlat(DEMO_CENTER_LON, DEMO_CENTER_LAT + 1.0)
-            .expect("north point must project");
-        assert!(north[1] < 450.0 - 10.0, "y {}", north[1]);
-    }
-
-    /// 线性像素-度数公式与逆投影的射线结果在数值上一致。
-    #[test]
-    fn plane_pixel_delta_agrees_with_inverse_projection() {
-        let height = 2_000_000.0;
-        let camera = PlaneCamera {
-            center_lon: DEMO_CENTER_LON,
-            center_lat: DEMO_CENTER_LAT,
-            height,
-            ..PlaneCamera::default()
-        };
-        let projection = ScreenProjection::plane(
-            lonlat_to_plane(DEMO_CENTER_LON, DEMO_CENTER_LAT),
-            &camera,
-            SCREEN[0] as f64 / SCREEN[1] as f64,
-            SCREEN,
-        );
-        // 右、下、左上三个方向都要对得上。
-        for (dx, dy) in [(120.0, 0.0), (0.0, 90.0), (-45.0, 60.0)] {
-            let from = [800.0, 450.0];
-            let to = [from[0] + dx, from[1] + dy];
-            let anchor = projection.pixel_to_lonlat(from).expect("press point");
-            let ray = projection.drag_delta_from(anchor, to).expect("drag delta");
-            let mpp = plane_pixel_delta(&camera, 900.0, dx as f64, dy as f64);
-            // 相机矩阵用 f32 构建、解析式用 f64，因此只要求 ~1e-7 度量级的
-            // 一致性，而不是完全相等。
-            assert!(
-                (ray[0] - mpp[0]).abs() < 1.0e-6,
-                "dlon {} vs {}",
-                ray[0],
-                mpp[0]
-            );
-            assert!(
-                (ray[1] - mpp[1]).abs() < 1.0e-6,
-                "dlat {} vs {}",
-                ray[1],
-                mpp[1]
-            );
-        }
-        // 常识校验：向右 120 px、向下 90 px 对应东和南。
-        // 这也顺带验证了 `drag_delta_from` 的符号约定（纬度向南为负）。
-        let center = projection.pixel_to_lonlat([800.0, 450.0]).expect("centre");
-        let delta = projection
-            .drag_delta_from(center, [920.0, 540.0])
-            .expect("delta");
-        assert!(delta[0] > 0.0 && delta[1] < 0.0, "delta {delta:?}");
     }
 
     /// 球面投影：视图轴落屏心、近点可见、背面点不可见。
@@ -925,7 +723,7 @@ mod tests {
     /// 两个断言分别覆盖“下限生效”和“下限不压过绘制尺寸”两条规则。
     #[test]
     fn point_pick_uses_a_seven_pixel_floor() {
-        let projection = plane_projection(9_000_000.0);
+        let projection = demo_globe_projection();
         let mut shapes = DemoShapes::empty();
         // 只画 2 px 的点，点击半径仍为 7 px。
         shapes
@@ -937,7 +735,11 @@ mod tests {
         let hit = pick(&document, &projection, [806.0, 450.0]).expect("inside the floor");
         assert_eq!(hit.id, id);
         assert_eq!(hit.kind, ShapeKind::Point);
-        assert_eq!(hit.distance, 6.0);
+        assert!(
+            (hit.distance - 6.0).abs() < 1.0,
+            "distance {}",
+            hit.distance
+        );
         // 8 px 已超出 7 px 半径。
         assert!(pick(&document, &projection, [808.0, 450.0]).is_none());
 
@@ -957,7 +759,7 @@ mod tests {
     /// 凭空产生命中。
     #[test]
     fn line_pick_uses_half_width_plus_slop() {
-        let projection = plane_projection(9_000_000.0);
+        let projection = demo_globe_projection();
         let mut shapes = DemoShapes::empty();
         shapes.polylines.push(GeoPolyline {
             points: vec![
@@ -973,7 +775,11 @@ mod tests {
         let hit = pick(&document, &projection, [800.0, 456.5]).expect("within slop");
         assert_eq!(hit.id, id);
         assert_eq!(hit.kind, ShapeKind::Polyline);
-        assert!((hit.distance - 6.5).abs() < 0.01);
+        assert!(
+            (5.0..=7.0).contains(&hit.distance),
+            "distance {}",
+            hit.distance
+        );
         assert!(pick(&document, &projection, [800.0, 458.0]).is_none());
         // 线段端点之外没有命中。
         assert!(pick(&document, &projection, [700.0, 450.0]).is_none());
@@ -985,7 +791,7 @@ mod tests {
     /// 因此 5 px 必中、12 px 必不中。
     #[test]
     fn area_pick_inside_and_near_the_edge() {
-        let projection = plane_projection(9_000_000.0);
+        let projection = demo_globe_projection();
         let mut shapes = DemoShapes::empty();
         // 以演示中心为中心的 1° x 1° 正方形。
         let ring: Vec<[f64; 2]> = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
@@ -1023,7 +829,7 @@ mod tests {
     /// 拾取的环构造一致。
     #[test]
     fn sector_pick_covers_the_wedge_but_not_the_opposite_side() {
-        let projection = plane_projection(9_000_000.0);
+        let projection = demo_globe_projection();
         let mut shapes = DemoShapes::empty();
         shapes.sectors.push(GeoSector {
             lon: DEMO_CENTER_LON,
@@ -1043,7 +849,13 @@ mod tests {
         assert!(pick(&document, &projection, inside).is_some());
 
         // 圆心另一侧（60° 方向的反方向）应落在扇形之外。
-        let (lon, lat) = plane_offset([DEMO_CENTER_LON, DEMO_CENTER_LAT], -100_000.0, -60_000.0);
+        let (lon, lat) = geodetic_offset(
+            Ellipsoid::WGS84,
+            DEMO_CENTER_LON,
+            DEMO_CENTER_LAT,
+            -100_000.0,
+            -60_000.0,
+        );
         let outside = projection.project_lonlat(lon, lat).expect("outside point");
         assert!(pick(&document, &projection, outside).is_none());
     }
@@ -1054,7 +866,7 @@ mod tests {
     /// 映射到新的索引。
     #[test]
     fn priority_is_point_then_line_then_area() {
-        let projection = plane_projection(9_000_000.0);
+        let projection = demo_globe_projection();
         let center = [DEMO_CENTER_LON, DEMO_CENTER_LAT];
         let mut shapes = DemoShapes::empty();
         shapes.points.push(point_at(center[0], center[1], 6.0));
@@ -1147,14 +959,9 @@ mod tests {
     fn selection_restyles_geometry_without_extra_draws() {
         let shapes = DemoShapes::demo();
         let selected = ShapeRef::new(ShapeKind::Polygon, 0);
-        let plain =
-            PlotGeometry::from_shapes_selected(&shapes, None, SceneMode::Plane, Ellipsoid::WGS84);
-        let highlighted = PlotGeometry::from_shapes_selected(
-            &shapes,
-            Some(selected),
-            SceneMode::Plane,
-            Ellipsoid::WGS84,
-        );
+        let plain = PlotGeometry::from_shapes_selected(&shapes, None, Ellipsoid::WGS84);
+        let highlighted =
+            PlotGeometry::from_shapes_selected(&shapes, Some(selected), Ellipsoid::WGS84);
         // 未选中时保留作者颜色，选中后替换为高亮色。
         assert!(
             plain
@@ -1188,12 +995,10 @@ mod tests {
         shapes
             .points
             .push(point_at(DEMO_CENTER_LON, DEMO_CENTER_LAT, 8.0));
-        let plain =
-            PlotGeometry::from_shapes_selected(&shapes, None, SceneMode::Plane, Ellipsoid::WGS84);
+        let plain = PlotGeometry::from_shapes_selected(&shapes, None, Ellipsoid::WGS84);
         let highlighted = PlotGeometry::from_shapes_selected(
             &shapes,
             Some(ShapeRef::new(ShapeKind::Point, 0)),
-            SceneMode::Plane,
             Ellipsoid::WGS84,
         );
         assert_eq!(plain.points.len(), 1);

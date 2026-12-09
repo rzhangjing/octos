@@ -2018,9 +2018,6 @@ fn viewer_key(event: &KeyDownEvent) -> Option<ViewerKey> {
     }
     let keystroke = &event.keystroke;
     match keystroke.key.to_ascii_lowercase().as_str() {
-        "tab" => Some(ViewerKey::Tab),
-        "1" => Some(ViewerKey::Plane),
-        "2" => Some(ViewerKey::Globe),
         "delete" | "backspace" => Some(ViewerKey::Delete),
         "z" if keystroke.modifiers.control => Some(ViewerKey::Undo),
         "escape" => Some(ViewerKey::Escape),
@@ -2238,7 +2235,6 @@ mod tests {
                     selection: Vec::new(),
                     pointer: MenuPointer::default(),
                     modifiers: MenuModifiers::default(),
-                    mode: ew_gis::scene::SceneMode::Plane,
                     revision: 0,
                 };
                 let host = Rc::new(RefCell::new(HashMap::new()));
@@ -2354,10 +2350,6 @@ mod tests {
         };
 
         assert_eq!(
-            viewer_key(&event("tab", false, false)),
-            Some(ViewerKey::Tab)
-        );
-        assert_eq!(
             viewer_key(&event("delete", false, false)),
             Some(ViewerKey::Delete)
         );
@@ -2374,17 +2366,9 @@ mod tests {
         assert_eq!(
             viewer_key(&event("tab", false, true)),
             None,
-            "a held key must not repeat Tab"
+            "a held key must not repeat"
         );
         assert_eq!(viewer_key(&event("a", false, false)), None);
-    }
-
-    /// `SceneMode` is re-exported by the viewer, matching the standalone host's
-    /// default. This guards the library boundary the window depends on.
-    #[test]
-    fn the_viewer_starts_on_the_2d_plane() {
-        use ew_gis::scene::SceneMode;
-        assert_eq!(SceneMode::Plane.label(), "2D Plane");
     }
 
     fn assert_close(actual: f32, expected: f32) {

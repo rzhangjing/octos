@@ -2,12 +2,9 @@
 
 use ew_gis::{
     math::geo::Ellipsoid,
-    scene::{
-        SceneMode,
-        plot::{
-            CommonStyle, DashStyle, DemoShapes, Element, ElementId, FillStyle, LayerId,
-            PlotDocument, PlotElement, PlotGeometry, PointElement, PointShape,
-        },
+    scene::plot::{
+        CommonStyle, DashStyle, DemoShapes, Element, ElementId, FillStyle, LayerId, PlotDocument,
+        PlotElement, PlotGeometry, PointElement, PointShape,
     },
 };
 
@@ -52,7 +49,7 @@ pub fn apply_common(document: &mut PlotDocument, id: ElementId, settings: &Setti
 
 /// Build the `PlotGeometry` for a document in plane mode.
 pub fn geometry(document: &PlotDocument) -> PlotGeometry {
-    PlotGeometry::from_document(document, SceneMode::Plane, Ellipsoid::WGS84)
+    PlotGeometry::from_document(document, Ellipsoid::WGS84)
 }
 
 /// Add points in a small grid and return their ids.

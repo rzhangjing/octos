@@ -1,84 +1,10 @@
 //! 批量矢量标绘模块：点标记、折线、多边形填充、圆与扇区。
 //!
-//! 本模块负责把一份地理坐标描述（[`DemoShapes`]）投影到当前场景模式的
-//! 渲染空间，并组织成三个 GPU 批次。同一份描述既能画在 2D 平面
-//! （[`SceneMode::Plane`]），也能画在 3D 地球（[`SceneMode::Globe`]）上，
-//! 区别只在于 [`Projector`] 采用的投影方式：
+//! 本模块把一份地理坐标描述（[`DemoShapes`]）投影到 WGS84 ECEF 渲染空间，
+//! 并组织成三个 GPU 批次。所有顶点都是绝对 ECEF，并沿椭球法线抬起数百米
+//! （见 [`LIFT_FILL_M`] 等常量），避免叠加层与地表发生深度冲突。
 //!
-//! * `Plane`：以固定演示锚点 [`DEMO_CENTER_LON`]/[`DEMO_CENTER_LAT`] 为原点
-//!   的等距圆柱平面，单位是米；所有顶点的 `z` 恒为 0，因为瓦片平面
-//!   本身就是严格共面的。
-//! * `Globe`：与地球网格使用同一椭球（[`Ellipsoid`]）的绝对 WGS84 ECEF
-//!   坐标，并沿法线抬高数百米（见 [`LIFT_FILL_M`] 等常量），确保叠加层
-//!   不会输掉与球壳的深度测试。
-//!
-//! ## 三个批次与重建策略
-//!
-//! 整个叠加层恰好是三个 GPU 批次：
-//! * `fill` —— 三角形填充（[`PlotVertex`]）；
-//! * `lines` —— 实例化屏幕空间线段（[`PlotLineInstance`]）；
-//! * `points` —— 实例化点四边形（[`PlotPointInstance`]）。
-//!
-//! 因此一次完整绘制只有三次 draw call。几何只在以下情况重建：场景模式
-//! 或参考椭球变化、文档被编辑（选择、拖拽、删除、撤销）。相机运动只
-//! 重写每帧共享的 [`PlotCamera`] uniform，与地球网格的策略一致；这避免
-//! 了平移/旋转时重新三角化，也是 [`PlotScene::update`] 不接收相机参数
-//! 的原因。
-//!
-//! ## 曲率与 3D 抬升
-//!
-//! 平面三角形无法贴合椭球面，因此填充在*地理空间*中用
-//! `FILL_RADIAL_STEPS` 层同心环细分，长线段则按 `MAX_CHORD_M` 米一段
-//! 切分；这样演示数据（半径约 250 km）的最大弦高约 100 m。三层分别
-//! 抬高 [`LIFT_FILL_M`] / [`LIFT_LINE_M`] / [`LIFT_POINT_M`] 米，代价是
-//! 在最低允许轨道高度环绕时最多产生同样量级的视差；该高度下这种尺寸
-//! 的图形本就在屏幕外，因此暂不实现更密的屏幕空间自适应细分。
-//!
-//! ## 文档、选择与编辑
-//!
-//! [`PlotDocument`] 持有编辑数据（[`DemoShapes`]）、每个图形的稳定
-//! [`ShapeId`]、当前选择以及撤销栈。每次编辑（拖拽、删除）都是演示规模
-//! 的整文档快照，既便宜又不会让并行的 id 表失去同步。渲染几何完全由
-//! 文档重建（三次 draw call，演示数据约 0.3–0.5 ms）；拾取与拖拽坐标
-//! 换算位于 [`crate::scene::pick`]，从不接触 GPU。
-//!
-//! ## 子模块组织
-//!
-//! 图元类型各自放在独立子模块（`point`、`line`、`area`……），本文件
-//! 只保留枚举分派、文档模型、几何生成与场景资源管理。这样新增一种
-//! 图元时只需扩展 [`PlotElement`] 与若干 `match`，不会让几何代码继续
-//! 膨胀。
-//!
-//! ## 不变量
-//!
-//! * `elements` 中每个元素的 `id` 唯一，且与 `index` 中的下标一致；
-//! * `hierarchy` 中不存在环，深度不超过 [`MAX_HIERARCHY_DEPTH`]；
-//! * `selection` 只包含 `elements` 中存在的 id；
-//! * 任何编辑都必须最终置位 `dirty`，否则 GPU 批次会过期。
-//!
-//! ## 数值与边界约定
-//!
-//! 本模块的所有几何量都使用 `f64` 计算、`f32` 上传 GPU，因此必须
-//! 清楚每一步的精度边界：
-//!
-//! * 经纬度以度为单位，写回文档前归一化到 `[-180, 180)`；
-//! * 平面坐标以米为单位，锚定在演示中心，数值量级约 10^7；
-//! * ECEF 坐标量级约 6.4×10^6 米，f32 在该量级的分辨率约 0.5 米；
-//! * 深度偏置是裁剪空间比例，典型值 10^-7–10^-3；
-//! * 像素尺寸（点直径、线宽、图案间距）始终是屏幕空间量，不随缩放
-//!   改变。
-//!
-//! 边界条件：
-//!
-//! * 空环/空路径返回空批次，不产生 draw call；
-//! * 少于 2 点的线、少于 3 点的面在渲染阶段被跳过；
-//! * 删除顶点时线/箭头/曲线保底 2 点、面积/搜索区域保底 3 点；
-//! * 层级深度上限 8，超过时拒绝挂接而不是截断；
-//! * 撤销栈上限 64，超过时丢弃最旧条目；
-//! * 图像图案只保留一个活动槽位，新图案覆盖旧图案。
-//!
-//! 这些边界与渲染、拾取、撤销三处共享；修改任何一条都需要同步更新
-//! 对应的单元测试，否则行为会在不同路径间不一致。
+//! [`Projector`] 负责把局部东/北米制偏移反解成经纬度，再取椭球面位置。
 
 // ---------------------------------------------------------------------------
 // 依赖导入
@@ -95,12 +21,8 @@ use glam::{Mat4, Vec3};
 
 // crate 内部：GPU 资源创建、相机参数、地理投影工具与场景模式。
 use crate::gpu::GpuContext;
-use crate::math::camera::{GlobeView, PlaneCamera};
-use crate::math::geo::{
-    EARTH_CIRCUMFERENCE, Ellipsoid, distance_m, lonlat_to_plane, plane_to_lonlat, sphere_offset,
-};
-use crate::scene::SceneMode;
-use crate::scene::icons::demo_altitude;
+use crate::math::camera::GlobeView;
+use crate::math::geo::{Ellipsoid, distance_m, sphere_offset};
 
 // ---------------------------------------------------------------------------
 // 子模块与公开导出
@@ -625,11 +547,7 @@ impl PlotElement {
     }
 }
 
-/// 演示数据组的几何中心。
-///
-/// 取在两个默认视角（2D 中心 120E 30N、3D 子相机 110E 25N）之间，
-/// 这样不移动相机也能同时看到全部形状；同时它也是 2D 平面的渲染
-/// 锚点（[`Projector::anchor`]）。
+/// 演示数据组的几何中心，位于默认地球视角内。
 pub const DEMO_CENTER_LON: f64 = 115.0;
 /// 演示数据中心的纬度（度）。
 pub const DEMO_CENTER_LAT: f64 = 27.5;
@@ -676,15 +594,6 @@ const LIFT_LINE_M: f64 = 320.0;
 /// 点标记层的抬升量（米），保证点不被线或填充遮挡。
 const LIFT_POINT_M: f64 = 420.0;
 
-/// 2D 裁剪空间深度偏置的下界。
-///
-/// 取值见 [`plane_depth_bias`]：太小会被浮点舍入吃掉，太大会把图标
-/// 叠加层顶掉。
-const PLANE_BIAS_MIN: f32 = 2.5e-7;
-/// 2D 深度偏置的上界。
-const PLANE_BIAS_MAX: f32 = 5.0e-7;
-/// 填充/线/点三层之间递进的偏置步长。
-const PLANE_BIAS_STEP: f32 = 3.0e-7;
 /// 3D 裁剪空间的深度偏置，依次对应填充、线、点。
 ///
 /// 顺序保证越靠上的层越“近”，从而压住下一层。这里用常数裁剪偏置
@@ -782,7 +691,7 @@ pub struct PlotStats {
 pub struct PlotCamera {
     /// 视图投影矩阵（相机矩阵或平面模式的平移后矩阵）。
     pub view_proj: Mat4,
-    /// 视点位置（3D 相对坐标/2D 平面坐标），用于着色器的距离衰减。
+    /// 视点位置（ECEF 相对坐标），用于着色器的距离衰减。
     pub eye: [f32; 3],
     /// 视口尺寸（物理像素）。
     pub screen: [f32; 2],
@@ -3182,11 +3091,12 @@ impl PlotDocument {
         }
         for sector in &shapes.sectors {
             // `sector_ring` 返回的是局部东/北米制偏移，而元素模型存经纬度；
-            // 这里用 `plane_offset` 把它抬回地理坐标，保证导入后与旧路径同形。
+            // 这里用测地偏移把它抬回地理坐标。
             let ring = sector_ring(sector)
                 .into_iter()
                 .map(|[east, north]| {
-                    let (lon, lat) = plane_offset([sector.lon, sector.lat], east, north);
+                    let (lon, lat) =
+                        geodetic_offset(Ellipsoid::WGS84, sector.lon, sector.lat, east, north);
                     [lon, lat]
                 })
                 .collect();
@@ -4435,62 +4345,33 @@ pub struct PlotGeometry {
 }
 
 impl PlotGeometry {
-    /// 返回三个批次在锚定平面米空间中的 x 范围 `[min, max]`。
-    ///
-    /// 只对 [`SceneMode::Plane`] 有意义（`z = 0`）；球面顶点是绝对 ECEF，
-    /// 不能按 x 做世界副本裁剪。没有顶点时返回 `[0, 0]`。
-    fn x_bounds(&self) -> [f64; 2] {
-        let mut min = f64::INFINITY;
-        let mut max = f64::NEG_INFINITY;
-        // 闭包累加 min/max；遍历三个批次的所有端点。
-        let mut include = |x: f32| {
-            min = min.min(x as f64);
-            max = max.max(x as f64);
-        };
-        for vertex in &self.fill {
-            include(vertex.position[0]);
-        }
-        for line in &self.lines {
-            include(line.a[0]);
-            include(line.b[0]);
-        }
-        for point in &self.points {
-            include(point.center[0]);
-        }
-        if min.is_finite() {
-            [min, max]
-        } else {
-            [0.0, 0.0]
-        }
-    }
-
     /// 构造演示几何，不依赖文档。
     ///
     /// 保留为纯形状入口（验收工具与测试使用）；实时场景通过
     /// [`Self::from_document`] 重建，以便带上选择高亮与元素。
     #[allow(dead_code)]
     // 演示几何不读取文档，因此没有选择高亮与分层元素。
-    pub fn demo(mode: SceneMode, ellipsoid: Ellipsoid) -> Self {
+    pub fn demo(ellipsoid: Ellipsoid) -> Self {
         // 演示几何不读取文档，因此没有选择高亮与分层元素。
-        Self::from_shapes(&DemoShapes::demo(), mode, ellipsoid)
+        Self::from_shapes(&DemoShapes::demo(), ellipsoid)
     }
 
     /// 对给定形状做三角化，不带任何选择高亮。
     #[allow(dead_code)]
-    pub fn from_shapes(shapes: &DemoShapes, mode: SceneMode, ellipsoid: Ellipsoid) -> Self {
+    pub fn from_shapes(shapes: &DemoShapes, ellipsoid: Ellipsoid) -> Self {
         // 纯形状入口不带选择；selected 传 None。
-        Self::from_shapes_selected(shapes, None, mode, ellipsoid)
+        Self::from_shapes_selected(shapes, None, ellipsoid)
     }
 
     /// 三角化整个文档，并给选中的形状重新着色。
     ///
     /// 先构建旧版形状批次，再按绘制顺序追加元素；两类数据共享同一组
     /// 三个缓冲区，因此没有元素的文档与旧行为逐字节一致。
-    pub fn from_document(document: &PlotDocument, mode: SceneMode, ellipsoid: Ellipsoid) -> Self {
+    pub fn from_document(document: &PlotDocument, ellipsoid: Ellipsoid) -> Self {
         // 先形状后元素：旧路径的批次在前，元素追加在后。
         let mut geometry =
-            Self::from_shapes_selected(document.shapes(), document.selected_ref(), mode, ellipsoid);
-        geometry.push_elements(&Projector::new(mode, ellipsoid), document, None);
+            Self::from_shapes_selected(document.shapes(), document.selected_ref(), ellipsoid);
+        geometry.push_elements(&Projector::new(ellipsoid), document, None);
         geometry
     }
 
@@ -4498,13 +4379,12 @@ impl PlotGeometry {
     /// `cache` when its revision and layer opacity are unchanged.
     pub fn from_document_cached(
         document: &PlotDocument,
-        mode: SceneMode,
         ellipsoid: Ellipsoid,
         cache: &mut ElementGeometryCache,
     ) -> Self {
         let mut geometry =
-            Self::from_shapes_selected(document.shapes(), document.selected_ref(), mode, ellipsoid);
-        geometry.push_elements(&Projector::new(mode, ellipsoid), document, Some(cache));
+            Self::from_shapes_selected(document.shapes(), document.selected_ref(), ellipsoid);
+        geometry.push_elements(&Projector::new(ellipsoid), document, Some(cache));
         geometry
     }
 
@@ -4966,42 +4846,19 @@ impl PlotGeometry {
                         );
                         continue;
                     }
-                    // 球面扇区不能用局部东/北坐标系：极区该坐标系奇异且严重畸变，
-                    // 因此直接用地理环投影到 ECEF。
-                    if projector.mode == SceneMode::Globe {
-                        self.push_globe_sector(
-                            projector,
-                            [sector.lon, sector.lat],
-                            &ring,
-                            sector.is_full_circle(),
-                            dim(sector.resolved_fill()),
-                            sector.fill_style,
-                            dim(sector.resolved_stroke()),
-                            sector.resolved_stroke_px(),
-                            sector.dash,
-                        );
-                        continue;
-                    }
-                    let center = ring_center(&ring);
-                    let local = local_path(projector, &ring, center);
-                    self.push_fill_styled(
+                    // 球面扇区直接用地理环投影到 ECEF，避免极区局部坐标系奇异。
+                    self.push_globe_sector(
                         projector,
-                        center,
-                        &local,
-                        true,
+                        [sector.lon, sector.lat],
+                        &ring,
+                        sector.is_full_circle(),
                         dim(sector.resolved_fill()),
                         sector.fill_style,
-                    );
-                    let mut outline = local.clone();
-                    outline.push(local[0]);
-                    self.push_segments_styled(
-                        projector,
-                        center,
-                        &outline,
-                        sector.resolved_stroke_px(),
                         dim(sector.resolved_stroke()),
+                        sector.resolved_stroke_px(),
                         sector.dash,
                     );
+                    continue;
                 }
                 // 图标/标签已在上方 continue，这里只是让 match 完整。
                 PlotElement::Icon(_) | PlotElement::Label(_) => {}
@@ -5045,11 +4902,9 @@ impl PlotGeometry {
     pub fn from_shapes_selected(
         shapes: &DemoShapes,
         selected: Option<ShapeRef>,
-        mode: SceneMode,
         ellipsoid: Ellipsoid,
     ) -> Self {
-        // 投影器同时决定平面/球面两种坐标空间。
-        let projector = Projector::new(mode, ellipsoid);
+        let projector = Projector::new(ellipsoid);
         let mut geometry = Self::default();
         let is_selected =
             |kind: ShapeKind, index: usize| selected == Some(ShapeRef::new(kind, index));
@@ -5175,7 +5030,7 @@ impl PlotGeometry {
             let geographic = geosector_ring(sector);
             // 球面扇区的填充与描边分别处理，描边需要沿大圆插值细分。
             // 球面扇区的描边沿大圆插值，避免弦线穿过球体。
-            if projector.mode == SceneMode::Globe {
+            {
                 geometry.push_globe_sector_fill(
                     &projector,
                     center,
@@ -5209,45 +5064,6 @@ impl PlotGeometry {
                     );
                 }
                 continue;
-            }
-
-            let ring = sector_ring(sector);
-            geometry.push_fill(&projector, center, &ring, full, fill);
-
-            // 平面扇区轮廓：整圆用闭合环，扇区额外连回圆心形成两条半径。
-            let mut outline: Vec<[f64; 2]> = Vec::with_capacity(ring.len() + 2);
-            if !full {
-                outline.push([0.0, 0.0]);
-            }
-            outline.extend_from_slice(&ring);
-            if full {
-                outline.push(ring[0]);
-            } else {
-                outline.push([0.0, 0.0]);
-            }
-            if highlighted {
-                geometry.push_segments(
-                    &projector,
-                    center,
-                    &outline,
-                    sector.width_px + SELECT_GLOW_BONUS_PX,
-                    SELECT_GLOW,
-                );
-                geometry.push_segments(
-                    &projector,
-                    center,
-                    &outline,
-                    sector.width_px + SELECT_WIDTH_BONUS_PX,
-                    SELECT_STROKE,
-                );
-            } else {
-                geometry.push_segments(
-                    &projector,
-                    center,
-                    &outline,
-                    sector.width_px,
-                    sector.stroke,
-                );
             }
         }
 
@@ -5556,11 +5372,7 @@ impl PlotGeometry {
         let length = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
         // 球面按最大弦长切分；平面不需要，保持 1 段以省实例。
         // 球面按最大弦长切分；平面模式固定 1 段，避免无谓实例。
-        let steps = if projector.mode == SceneMode::Globe {
-            ((length / MAX_CHORD_M).ceil() as usize).max(1)
-        } else {
-            1
-        };
+        let steps = ((length / MAX_CHORD_M).ceil() as usize).max(1);
         // 线宽以像素给出，着色器按半宽扩展成屏幕空间四边形。
         let half_width = width_px * 0.5;
         let params = [dash.code(), dash_m, gap_m, 0.0];
@@ -5894,23 +5706,14 @@ impl PlotGeometry {
 /// 能共用同一个环的原因。
 #[derive(Clone, Copy, Debug)]
 struct Projector {
-    /// 当前场景模式，决定平面还是 ECEF 投影。
-    mode: SceneMode,
-    /// 2D 渲染原点（平面米），固定为演示中心。
-    anchor: [f64; 2],
     /// 参考椭球，决定 ECEF 坐标与局部曲率半径。
     ellipsoid: Ellipsoid,
 }
 
 impl Projector {
     /// 构造投影器：平面模式预先算出固定锚点，球面模式只保存椭球。
-    fn new(mode: SceneMode, ellipsoid: Ellipsoid) -> Self {
-        // 平面锚点在构造时算一次；球面模式不使用它。
-        Self {
-            mode,
-            anchor: lonlat_to_plane(DEMO_CENTER_LON, DEMO_CENTER_LAT),
-            ellipsoid,
-        }
+    fn new(ellipsoid: Ellipsoid) -> Self {
+        Self { ellipsoid }
     }
 
     /// 返回地理点相对 `center` 的局部东/北米制偏移。
@@ -5923,23 +5726,12 @@ impl Projector {
         // 把经度展开到离中心最近的等价值，解决 ±180° 接缝处的跳变。
         // 经度展开是跨接缝正确性的关键；展开后再算差，避免 358° 长路径。
         let lon = nearest_lon(lon, center[0]);
-        match self.mode {
-            // 平面模式：等距圆柱投影，直接用两点的平面坐标差。
-            SceneMode::Plane => {
-                let point = lonlat_to_plane(lon, lat);
-                let origin = lonlat_to_plane(center[0], center[1]);
-                [point[0] - origin[0], point[1] - origin[1]]
-            }
-            // 球面模式：用该纬度的两个曲率半径把“角度差”换算成米。
-            SceneMode::Globe => {
-                let (prime_vertical, meridian) = local_radii(self.ellipsoid, center[1]);
-                let lat_rad = center[1].to_radians();
-                [
-                    (lon - center[0]).to_radians() * prime_vertical * lat_rad.cos(),
-                    (lat - center[1]).to_radians() * meridian,
-                ]
-            }
-        }
+        let (prime_vertical, meridian) = local_radii(self.ellipsoid, center[1]);
+        let lat_rad = center[1].to_radians();
+        [
+            (lon - center[0]).to_radians() * prime_vertical * lat_rad.cos(),
+            (lat - center[1]).to_radians() * meridian,
+        ]
     }
 
     /// 返回从 `(lon, lat)` 出发、偏移 `(east_m, north_m)` 米并抬升
@@ -5950,25 +5742,9 @@ impl Projector {
     // 平面分支只做加法；球面分支要把米制偏移反解成经纬度，再取
     // ECEF，因此两条路径的输入相同但计算量差异很大。
     fn project(&self, lon: f64, lat: f64, east_m: f64, north_m: f64, lift_m: f64) -> [f32; 3] {
-        match self.mode {
-            SceneMode::Plane => {
-                // 平面：局部米制偏移与平面米同尺度，直接相加。
-                // 平面分支：局部米制偏移与平面米同尺度，直接相加。
-                let origin = lonlat_to_plane(lon, lat);
-                [
-                    (origin[0] - self.anchor[0] + east_m) as f32,
-                    (origin[1] - self.anchor[1] + north_m) as f32,
-                    0.0,
-                ]
-            }
-            SceneMode::Globe => {
-                // 球面：先把米制偏移反解成经纬度，再取该点的 ECEF。
-                let (target_lon, target_lat) =
-                    geodetic_offset(self.ellipsoid, lon, lat, east_m, north_m);
-                let point = self.ellipsoid.point(target_lon, target_lat, lift_m);
-                [point[0] as f32, point[1] as f32, point[2] as f32]
-            }
-        }
+        let (target_lon, target_lat) = geodetic_offset(self.ellipsoid, lon, lat, east_m, north_m);
+        let point = self.ellipsoid.point(target_lon, target_lat, lift_m);
+        [point[0] as f32, point[1] as f32, point[2] as f32]
     }
 }
 
@@ -5978,21 +5754,8 @@ impl Projector {
     /// 这是 [`Self::project`] 在 `east = north = 0` 时的快捷路径，避免
     /// 无意义的偏移计算。
     fn project_lonlat(&self, lon: f64, lat: f64, lift_m: f64) -> [f32; 3] {
-        // 平面分支与 project 相同，只是没有局部偏移。
-        match self.mode {
-            SceneMode::Plane => {
-                let origin = lonlat_to_plane(lon, lat);
-                [
-                    (origin[0] - self.anchor[0]) as f32,
-                    (origin[1] - self.anchor[1]) as f32,
-                    0.0,
-                ]
-            }
-            SceneMode::Globe => {
-                let point = self.ellipsoid.point(lon, lat, lift_m);
-                [point[0] as f32, point[1] as f32, point[2] as f32]
-            }
-        }
+        let point = self.ellipsoid.point(lon, lat, lift_m);
+        [point[0] as f32, point[1] as f32, point[2] as f32]
     }
 }
 
@@ -6008,18 +5771,6 @@ fn local_radii(ellipsoid: Ellipsoid, lat_deg: f64) -> (f64, f64) {
     let sin = lat_deg.to_radians().sin();
     let w = (1.0 - e2 * sin * sin).sqrt();
     (ellipsoid.a / w, ellipsoid.a * (1.0 - e2) / (w * w * w))
-}
-
-/// 把平面上的局部东/北米制偏移抬回经纬度。
-///
-/// 平面定义为 `x = R·lon_rad, y = R·lat_rad`，因此米制偏移等价于
-/// 角度偏移；这是 [`Projector::project`] 平面分支的地理逆变换，
-/// CPU 拾取用它重建扇区轮廓。
-// 平面投影下米制偏移等价于角度偏移，因此直接用 plane_to_lonlat
-// 反解即可，不需要迭代。
-pub(crate) fn plane_offset(center: [f64; 2], east_m: f64, north_m: f64) -> (f64, f64) {
-    let origin = lonlat_to_plane(center[0], center[1]);
-    plane_to_lonlat(origin[0] + east_m, origin[1] + north_m)
 }
 
 /// 把椭球上的局部东/北米制偏移换算成目标经纬度。
@@ -6375,16 +6126,10 @@ pub struct PlotScene {
     draw_calls: u32,
     /// 最近一次重建的统计信息。
     pub stats: PlotStats,
-    /// 2D 渲染原点（平面米）；uniform 把平面相机平移
-    /// `anchor - camera ground point`。
-    pub anchor_plane: [f64; 2],
-    /// 平面模式下三个批次的 x 范围（相对 `anchor_plane`），用于判断
-    /// 视口跨越对经线时需要绘制哪些世界副本。
-    plane_x_bounds: [f64; 2],
     /// 背后的可编辑文档。
     document: PlotDocument,
-    /// 上次构建对应的（模式，椭球）；用于跳过无变化的重建。
-    built: Option<(SceneMode, Ellipsoid)>,
+    /// 上次构建使用的椭球；用于跳过无变化的重建。
+    built: Option<Ellipsoid>,
     /// 文档编辑置位；下一次 [`Self::update`] 必须重建。
     dirty: bool,
     /// 累计 GPU 缓冲区重新分配次数，用于验证容量复用。
@@ -6393,44 +6138,6 @@ pub struct PlotScene {
     element_cache: ElementGeometryCache,
     /// Image-pattern revision associated with the cache.
     cached_image_revision: Option<u64>,
-}
-
-/// 计算与视口相交的世界副本的平面 x 偏移。
-///
-/// `x_bounds` 是相对 `anchor_plane` 的批次范围，因此绝对范围是
-/// `anchor_plane[0] + x_bounds`。把该范围整体平移整数个地球周长，
-/// 与视口 x 区间重叠的副本就需要绘制。
-///
-/// 独立函数（而不是 `PlotScene` 方法）便于在没有 GPU 的情况下做
-/// 单元测试。最多返回 3 个偏移（-1、0、+1 个世界）。
-// 只检查 -1、0、+1 三个世界副本：相机中心被夹在 ±180°，一个
-// 视口最多跨两个世界，第三个副本不可能可见。
-pub(crate) fn world_copies_in_view(
-    anchor_plane: [f64; 2],
-    x_bounds: [f64; 2],
-    camera: &PlaneCamera,
-    aspect: f64,
-) -> Vec<f64> {
-    // 平面相机的半宽由纵横比与视高决定；中心经度换算成平面米。
-    // 半宽由相机高度与纵横比共同决定。
-    // 视口半宽由相机高度与纵横比决定；中心经度先换算成平面米。
-    let half_width = camera.half_extent(aspect).0;
-    let center_x = lonlat_to_plane(camera.center_lon, camera.center_lat)[0];
-    let view_min = center_x - half_width;
-    let view_max = center_x + half_width;
-    // 批次绝对范围加上锚点偏移。
-    let min_x = anchor_plane[0] + x_bounds[0];
-    let max_x = anchor_plane[0] + x_bounds[1];
-    let mut offsets = Vec::with_capacity(3);
-    // 只考虑相邻三个世界副本：相机中心被夹在 ±180° 内，跨两个世界
-    // 已是极限。
-    for copy in -1..=1 {
-        let offset = copy as f64 * EARTH_CIRCUMFERENCE;
-        if max_x + offset >= view_min && min_x + offset <= view_max {
-            offsets.push(offset);
-        }
-    }
-    offsets
 }
 
 // ---------------------------------------------------------------------------
@@ -6444,10 +6151,7 @@ pub(crate) fn world_copies_in_view(
 //    （空批次），渲染器必须先检查对应的 `*_count` 再提交 draw。
 // 3. `groups` 为空表示旧形状路径：三个批次各画一次；非空时按分组
 //    顺序提交，每组使用自己的混合模式与图层顺序。
-// 4. 相机 uniform 每帧通过 `camera_plane`/`camera_plane_at`/
-//    `camera_globe` 生成，不修改场景状态，也不触发重建。
-// 5. 平面模式可能返回多个世界副本偏移；渲染器对每个偏移调用一次
-//    `camera_plane_at` 并重复提交同一组缓冲区。
+// 4. 相机 uniform 每帧通过 `camera_globe` 生成，不修改场景状态，也不触发重建。
 // 6. 球面模式的顶点是绝对 ECEF，直接使用地球的视图投影矩阵。
 // 7. 标签与图标由模型承载，但当前不产生几何；渲染器不应假设它们
 //    出现在三个批次中。
@@ -6460,10 +6164,9 @@ pub(crate) fn world_copies_in_view(
 // * 任何几何/样式修改都必须经过场景方法或显式 `touch`。
 impl PlotScene {
     /// 用默认演示文档构造场景。
-    pub fn new(gpu: &GpuContext, mode: SceneMode, ellipsoid: Ellipsoid) -> Self {
-        // 默认场景使用演示文档。
+    pub fn new(gpu: &GpuContext, ellipsoid: Ellipsoid) -> Self {
         // 默认场景使用演示文档；构造时立即 update 一次。
-        Self::with_document(gpu, PlotDocument::demo(), mode, ellipsoid)
+        Self::with_document(gpu, PlotDocument::demo(), ellipsoid)
         // 构造时立即重建一次，保证返回的场景可直接绘制。
     }
 
@@ -6471,12 +6174,7 @@ impl PlotScene {
     ///
     /// 构造时立即执行一次 [`Self::update`]，因此缓冲区与计数在返回时
     /// 已经可用。
-    pub fn with_document(
-        gpu: &GpuContext,
-        document: PlotDocument,
-        mode: SceneMode,
-        ellipsoid: Ellipsoid,
-    ) -> Self {
+    pub fn with_document(gpu: &GpuContext, document: PlotDocument, ellipsoid: Ellipsoid) -> Self {
         // 先构造空缓冲区，再调用 update 填充；update 内部会重新分配。
         // 先分配空缓冲区，再交给 update 统一填充。
         let mut scene = Self {
@@ -6492,8 +6190,6 @@ impl PlotScene {
             groups: Vec::new(),
             draw_calls: 0,
             stats: PlotStats::default(),
-            anchor_plane: lonlat_to_plane(DEMO_CENTER_LON, DEMO_CENTER_LAT),
-            plane_x_bounds: [0.0, 0.0],
             document,
             built: None,
             dirty: true,
@@ -6501,7 +6197,7 @@ impl PlotScene {
             element_cache: ElementGeometryCache::default(),
             cached_image_revision: None,
         };
-        scene.update(gpu, mode, ellipsoid);
+        scene.update(gpu, ellipsoid);
         scene
     }
 
@@ -6533,22 +6229,21 @@ impl PlotScene {
 
     /// 在模式/椭球变化或文档被编辑时重建 CPU 三角化与三个缓冲区。
     ///
-    /// 返回是否真的重写了缓冲区。没有相机参数是有意设计：顶点已经
-    /// 锚定（2D）或绝对（3D），平移/环绕无需重建；相机只贡献每帧的
-    /// 裁剪矩阵（[`Self::camera_plane`] / [`Self::camera_globe`]）。
+    /// 返回是否真的重写了缓冲区。没有相机参数是有意设计：顶点已经是
+    /// 绝对 ECEF，平移/环绕无需重建；相机只贡献每帧的裁剪矩阵。
     // 重建条件：模式/椭球变化、场景脏、文档脏。三者都只与编辑数据
     // 有关，与相机无关，因此平移环绕不会触发三角化。
-    pub fn update(&mut self, gpu: &GpuContext, mode: SceneMode, ellipsoid: Ellipsoid) -> bool {
+    pub fn update(&mut self, gpu: &GpuContext, ellipsoid: Ellipsoid) -> bool {
         // 同时消费场景自身的脏标记与文档的脏标记；任一为真都要重建。
         // 同时消费两个脏标记：场景自身（替换文档）与文档（编辑）。
         let document_dirty = self.document.take_dirty();
         // 模式、椭球、场景、文档四者都没变时直接返回，避免无谓上传。
-        if self.built == Some((mode, ellipsoid)) && !self.dirty && !document_dirty {
+        if self.built == Some(ellipsoid) && !self.dirty && !document_dirty {
             return false;
         }
         let started = std::time::Instant::now();
-        let mode_changed = self.built != Some((mode, ellipsoid));
-        if mode_changed {
+        let ellipsoid_changed = self.built != Some(ellipsoid);
+        if ellipsoid_changed {
             self.element_cache.clear();
         }
         let image_revision = self
@@ -6568,18 +6263,8 @@ impl PlotScene {
                 .collect();
             self.element_cache.retain_ids(&live);
         }
-        let geometry = PlotGeometry::from_document_cached(
-            &self.document,
-            mode,
-            ellipsoid,
-            &mut self.element_cache,
-        );
-        // 平面模式记录批次 x 范围用于世界副本裁剪；球面模式不需要。
-        self.plane_x_bounds = if mode == SceneMode::Plane {
-            geometry.x_bounds()
-        } else {
-            [0.0, 0.0]
-        };
+        let geometry =
+            PlotGeometry::from_document_cached(&self.document, ellipsoid, &mut self.element_cache);
         let tessellate_ms = started.elapsed().as_secs_f64() * 1000.0;
 
         // Buffers are persistent: only grow when the new geometry exceeds the
@@ -6677,13 +6362,12 @@ impl PlotScene {
             cache_hits: self.element_cache.hits(),
             cache_misses: self.element_cache.misses(),
         };
-        // 记录本次构建的（模式，椭球），作为下次跳过的依据。
-        self.built = Some((mode, ellipsoid));
+        // 记录本次构建的椭球，作为下次跳过的依据。
+        self.built = Some(ellipsoid);
         self.dirty = false;
 
         log::info!(
-            "plot geometry rebuilt for {}: {} fill triangles ({} vertices), {} segments, {} points, {:.3} ms (tessellation {:.3} ms)",
-            mode.label(),
+            "plot geometry rebuilt: {} fill triangles ({} vertices), {} segments, {} points, {:.3} ms (tessellation {:.3} ms)",
             self.stats.fill_triangles,
             self.stats.fill_vertices,
             self.stats.segments,
@@ -6754,58 +6438,6 @@ impl PlotScene {
         self.draw_calls
     }
 
-    /// 构造平面模式的相机 uniform。
-    // 平面 uniform 的关键是把“以相机地面点为原点”的矩阵平移到
-    // “以 anchor_plane 为原点”，否则标绘会整体偏移。
-    pub fn camera_plane(&self, camera: &PlaneCamera, aspect: f64, screen: [f32; 2]) -> PlotCamera {
-        // 平面 uniform 由相机矩阵左乘平移得到。
-        self.camera_plane_at(camera, aspect, screen, 0.0)
-    }
-
-    /// 在平面 x 方向平移 `offset_m` 后的相机 uniform，用于视口跨越
-    /// 对经线时绘制多个世界副本。
-    pub fn camera_plane_at(
-        &self,
-        camera: &PlaneCamera,
-        aspect: f64,
-        screen: [f32; 2],
-        offset_m: f64,
-    ) -> PlotCamera {
-        // 平面相机以“地面点”为中心，而顶点以 anchor_plane 为原点；
-        // 因此需要把矩阵平移 anchor - ground，才能让两者对齐。
-        // 相机地面点与锚点可能不同，需要平移矩阵对齐。
-        // 把相机矩阵从“地面点为原点”平移到“anchor_plane 为原点”。
-        // 平移矩阵让锚定顶点落在相机注视的地面点上。
-        let ground = lonlat_to_plane(camera.center_lon, camera.center_lat);
-        let shift = Vec3::new(
-            (self.anchor_plane[0] + offset_m - ground[0]) as f32,
-            (self.anchor_plane[1] - ground[1]) as f32,
-            0.0,
-        );
-        PlotCamera {
-            view_proj: camera.view_proj(aspect) * Mat4::from_translation(shift),
-            eye: camera.eye(),
-            screen,
-            depth_bias: plane_depth_bias(camera.height, camera.near),
-        }
-    }
-
-    /// 返回批次在平面米空间中的 x 范围（相对 `anchor_plane`）。
-    pub fn plane_x_bounds(&self) -> [f64; 2] {
-        // 相对 anchor_plane 的 x 范围；球面模式为 [0,0]。
-        self.plane_x_bounds
-    }
-
-    /// 返回需要绘制世界副本的平面 x 偏移。
-    ///
-    /// 相机中心被夹在 ±180°，一个视口最多跨两个世界，因此最多两个
-    /// 锚定副本可见；空结果表示整个叠加层在屏幕外。
-    pub fn plane_copy_offsets(&self, camera: &PlaneCamera, aspect: f64) -> Vec<f64> {
-        // 纯函数，便于无 GPU 单测。
-        // 纯函数，便于无 GPU 单测；最多三个世界副本。
-        world_copies_in_view(self.anchor_plane, self.plane_x_bounds, camera, aspect)
-    }
-
     /// 构造 3D 地球的相机 uniform。
     ///
     /// 顶点已经是绝对 ECEF，因此直接使用地球的裁剪矩阵，不加平移。
@@ -6818,31 +6450,6 @@ impl PlotScene {
             depth_bias: GLOBE_BIAS,
         }
     }
-}
-
-/// 计算 2D 平面的裁剪空间深度偏置（`w` 的比例）。
-///
-/// 标绘与瓦片严格共面，而 9,000 km 视高下一个 f32 深度步长约等于
-/// 10 km 地面距离，因此必须人造一个分离量。两个边界决定取值：
-///
-/// * 至少几个 f32 深度 ULP，保证瓦片/标绘的舍入误差不会决定胜负
-///   （两条路径以不同顺序计算同一个矩阵乘积）；
-/// * 至多图标叠加层高度的一半，因为图标在填充之后绘制且不写深度，
-///   不能被标绘“顶穿”。
-// 偏置随视高平方反比缩放：近处小到几米、远处大到数公里，
-// 始终让标绘稳定压在瓦片之上而不顶掉图标。
-fn plane_depth_bias(height: f64, near: f32) -> [f32; 3] {
-    // 偏置上界随视高平方衰减，近处只相当于几米。
-    let height = height.max(1.0);
-    // 低于 1 米的高度没有现实意义，夹到 1 避免除零。
-    // 视高至少 1 米；净空取图标高度的一半，防止标绘顶掉图标。
-    let clearance = 0.5 * demo_altitude(height as f32) as f64;
-    // 预留出图标高度的一半作为净空，再换算成裁剪空间偏置。
-    // 净空取图标高度的一半，防止标绘顶掉图标叠加层。
-    let cap = clearance * near.max(1.0) as f64 / (height * height);
-    // 上界随视高平方衰减：越近偏置越小，越远越大但仍受 MIN/MAX 限制。
-    let base = (cap as f32).clamp(PLANE_BIAS_MIN, PLANE_BIAS_MAX);
-    [base, base + PLANE_BIAS_STEP, base + 2.0 * PLANE_BIAS_STEP]
 }
 
 /// 创建一个动态顶点/实例缓冲区，大小至少 4 字节。
@@ -6888,7 +6495,6 @@ fn dynamic_vertex_buffer(gpu: &GpuContext, label: &str, size: usize) -> wgpu::Bu
 // * 像素/米制比较使用 1e-6 或更大的绝对容差：f32 在百万量级只有
 //   约 0.1 米分辨率；
 // * 球面投影比较允许 1 ulp 差异，测试用公里级容差而不是精确相等；
-// * 深度偏置是 f32 且依赖视高，边界断言必须留出 PLANE_BIAS_STEP；
 // * 演示数据的随机抖动使用整数哈希，保证跨平台完全一致。
 // ---------------------------------------------------------------------------
 // 实现细节与常见陷阱
@@ -7610,7 +7216,7 @@ mod tests {
                 rotation_deg: 0.0,
             });
         }
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(geometry.fill.len() / 3 > 100);
     }
 
@@ -7659,7 +7265,7 @@ mod tests {
                 rotation_deg: 0.0,
             });
         }
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         let uvs: HashSet<[u32; 2]> = geometry
             .fill
             .iter()
@@ -7701,7 +7307,7 @@ mod tests {
                 rotation_deg: 0.0,
             });
         }
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         let uvs: HashSet<[u32; 2]> = geometry
             .fill
             .iter()
@@ -7774,7 +7380,7 @@ mod tests {
                 angle_deg: 0.0,
             });
         }
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         let colors: HashSet<[u32; 4]> = geometry
             .fill
             .iter()
@@ -7807,7 +7413,7 @@ mod tests {
         if let Some(PlotElement::Curve(curve)) = document.element_mut(id) {
             curve.set_arrows(LineArrow::Both, 20_000.0);
         }
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
     }
@@ -7845,7 +7451,7 @@ mod tests {
                 ElementKind::SearchArea
             );
         }
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
@@ -7890,12 +7496,12 @@ mod tests {
         let layer = document.layers().default_layer();
         let points = vec![[116.0, 39.0], [117.0, 40.0], [118.0, 39.5], [119.0, 40.5]];
         let open = document.add_curve(layer, points.clone(), CurveKind::Cardinal);
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.lines.is_empty());
         assert!(geometry.fill.is_empty());
 
         let closed = document.add_curve(layer, points, CurveKind::Closed);
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
 
         let first = document.upsert_curve(
@@ -7934,7 +7540,7 @@ mod tests {
         let layer = document.layers().default_layer();
         let id = document.add_arc(layer, 116.0, 39.0, 100_000.0, 0.0, 90.0);
         assert_eq!(document.element(id).unwrap().kind(), ElementKind::Arc);
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.lines.is_empty());
         assert!(geometry.fill.is_empty());
 
@@ -7963,7 +7569,7 @@ mod tests {
         let layer = document.layers().default_layer();
         let id = document.add_ellipse(layer, 116.0, 39.0, 100_000.0, 40_000.0);
         assert_eq!(document.element(id).unwrap().kind(), ElementKind::Ellipse);
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
@@ -7992,7 +7598,7 @@ mod tests {
         let layer = document.layers().default_layer();
         let id = document.add_rectangle(layer, 116.0, 39.0, 100_000.0, 50_000.0);
         assert_eq!(document.element(id).unwrap().kind(), ElementKind::Rectangle);
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
@@ -8027,7 +7633,7 @@ mod tests {
         if let Some(PlotElement::Line(line)) = document.element_mut(id) {
             line.set_arrows(LineArrow::End, 20_000.0);
         }
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
@@ -8035,13 +7641,13 @@ mod tests {
             line.set_arrows(LineArrow::Both, 20_000.0);
             line.set_arrow_head_width_m(30_000.0);
         }
-        let both = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let both = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(both.fill.len() > geometry.fill.len());
 
         if let Some(PlotElement::Line(line)) = document.element_mut(id) {
             line.set_arrows(LineArrow::None, 0.0);
         }
-        let none = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let none = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(none.fill.is_empty());
     }
 
@@ -8091,7 +7697,7 @@ mod tests {
             20_000.0,
         );
         assert_eq!(document.element(id).unwrap().kind(), ElementKind::Arrow);
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Globe, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
 
@@ -8329,7 +7935,7 @@ mod tests {
             ring.iter()
                 .all(|point| point[1] >= -90.0 && point[1] <= 90.0)
         );
-        let geometry = PlotGeometry::from_shapes(&shapes, SceneMode::Globe, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_shapes(&shapes, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         assert!(!geometry.lines.is_empty());
         assert!(
@@ -8627,7 +8233,7 @@ mod tests {
                 .set_layer_blend_mode(layer, BlendMode::Additive)
         );
         document.add_point(layer, 116.0, 39.0, 4.0);
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(
             geometry
                 .groups
@@ -8674,7 +8280,6 @@ mod tests {
                 .is_none()
         );
     }
-    use crate::math::geo::EARTH_RADIUS;
 
     /// 验证演示数据符合规格。
     ///
@@ -8727,13 +8332,10 @@ mod tests {
     /// 点批次不做视锥剔除，因此数量必须与输入严格一致。
     #[test]
     fn point_markers_all_come_through() {
-        for mode in [SceneMode::Plane, SceneMode::Globe] {
-            // 两种模式都跑一遍，确保点投影没有分支遗漏。
-            let geometry = PlotGeometry::demo(mode, Ellipsoid::WGS84);
-            assert_eq!(geometry.points.len(), DEMO_POINT_COUNT);
-            assert!(geometry.points.iter().all(|point| point.center[3] >= 4.0));
-            assert!(geometry.points.iter().all(|point| point.color[3] > 0.0));
-        }
+        let geometry = PlotGeometry::demo(Ellipsoid::WGS84);
+        assert_eq!(geometry.points.len(), DEMO_POINT_COUNT);
+        assert!(geometry.points.iter().all(|point| point.center[3] >= 4.0));
+        assert!(geometry.points.iter().all(|point| point.color[3] > 0.0));
     }
 
     /// 验证跨对经线时选择“近路”经度。
@@ -8785,135 +8387,6 @@ mod tests {
         assert!((span - 2.0).abs() < 1.0e-9, "ring spans {span}°");
     }
 
-    /// 验证跨对经线的折线走 2° 短路径而不是绕地球一圈。
-    ///
-    /// 场景：两点折线 `[179,10] -> [-179,10]`，平面模式三角化。
-    ///
-    /// 断言：只生成 1 条线段；线段的 x 跨度约等于 2° 对应的米数（容差
-    /// 1 km）。
-    ///
-    /// 该测试防止局部坐标未展开经度，导致线段横穿整个世界。
-    #[test]
-    // 若经度未展开，线段会横穿整个世界；这里用 2° 对应的米数做断言。
-    fn polyline_across_the_antimeridian_takes_the_seam() {
-        let shapes = DemoShapes {
-            // 两点折线跨接缝；若经度未展开，线段会横穿整个世界。
-            points: Vec::new(),
-            polylines: vec![GeoPolyline {
-                points: vec![[179.0, 10.0], [-179.0, 10.0]],
-                width_px: 2.0,
-                color: [1.0, 1.0, 1.0, 1.0],
-            }],
-            polygons: Vec::new(),
-            sectors: Vec::new(),
-        };
-        let geometry = PlotGeometry::from_shapes(&shapes, SceneMode::Plane, Ellipsoid::WGS84);
-        assert_eq!(geometry.lines.len(), 1, "one two-point segment");
-        let line = &geometry.lines[0];
-        let dx = (line.b[0] - line.a[0]).abs() as f64;
-        let expected = 2.0_f64.to_radians() * EARTH_RADIUS;
-        assert!(
-            (dx - expected).abs() < 1_000.0,
-            "segment spans {dx:.0} m, expected the 2° seam crossing ({expected:.0} m)"
-        );
-    }
-
-    /// 验证平面模式的 x 包围盒覆盖所有批次。
-    ///
-    /// 场景：同一条跨对经线折线，三角化后取 `x_bounds`。
-    ///
-    /// 断言：min < max；跨度小于 4° 对应的米数，说明包围盒仍停留在
-    /// 接缝附近。
-    ///
-    /// 包围盒用于世界副本裁剪，若它错误地覆盖整圈会多画无用的副本。
-    #[test]
-    fn plane_bounds_cover_every_layer() {
-        let shapes = DemoShapes {
-            // 与接缝测试共用数据，检查 x_bounds 没有错误地覆盖整圈。
-            points: Vec::new(),
-            polylines: vec![GeoPolyline {
-                points: vec![[179.0, 10.0], [-179.0, 10.0]],
-                width_px: 2.0,
-                color: [1.0, 1.0, 1.0, 1.0],
-            }],
-            polygons: Vec::new(),
-            sectors: Vec::new(),
-        };
-        let geometry = PlotGeometry::from_shapes(&shapes, SceneMode::Plane, Ellipsoid::WGS84);
-        let bounds = geometry.x_bounds();
-        assert!(bounds[0] < bounds[1], "bounds {bounds:?} should be a range");
-        assert!(
-            (bounds[1] - bounds[0]) < 4.0_f64.to_radians() * EARTH_RADIUS,
-            "bounds {bounds:?} should stay near the seam"
-        );
-    }
-
-    /// 验证视口离开标绘区域时不再绘制世界副本。
-    ///
-    /// 场景：把平面相机中心移到 -70.6677°，然后再移回 120°。
-    ///
-    /// 断言：第一次 `world_copies_in_view` 为空；第二次恰好一个偏移且
-    /// 为 0.0。
-    ///
-    /// 这是回归测试：旧实现把副本数夹到 1，导致平移后仍用过期 uniform
-    /// 在屏幕边缘画出演示形状。
-    #[test]
-    // 回归测试：视口离开标绘后必须返回空副本列表，不能继续画。
-    // 相机中心被 clamp 到 ±180°，因此这里先 clamp 再判断副本。
-    fn no_world_copy_is_drawn_when_the_view_leaves_the_plot() {
-        // 回归背景：旧实现把副本数夹到 1，平移离开后仍用过期 uniform
-        // 在屏幕边缘画出演示形状。
-        // 回归：视口离开标绘后必须返回空副本列表，不能继续绘制。
-        // 相机先移到地球另一侧，再移回标绘经度，分别断言空/单副本。
-        let anchor = lonlat_to_plane(DEMO_CENTER_LON, DEMO_CENTER_LAT);
-        let bounds = PlotGeometry::demo(SceneMode::Plane, Ellipsoid::WGS84).x_bounds();
-        let mut camera = PlaneCamera::default();
-        camera.height = 12_394_150.0;
-        camera.center_lon = -70.6677;
-        camera.center_lat = 20.0;
-        camera.clamp_center();
-        assert!(
-            world_copies_in_view(anchor, bounds, &camera, 16.0 / 9.0).is_empty(),
-            "the plot is on the far side of the world"
-        );
-
-        // 标绘自身经度仍应恰好产生一个副本。
-        camera.center_lon = 120.0;
-        let offsets = world_copies_in_view(anchor, bounds, &camera, 16.0 / 9.0);
-        assert_eq!(offsets.len(), 1);
-        assert_eq!(offsets[0], 0.0);
-    }
-
-    /// 验证平面几何严格共面且锚定在演示中心附近。
-    ///
-    /// 场景：平面模式三角化演示数据。
-    ///
-    /// 断言：
-    /// * 填充顶点数是 3 的倍数；
-    /// * 所有填充/点顶点的 `z == 0`；
-    /// * 点顶点的 x/y 都在四分之一地球半径以内。
-    ///
-    /// 平面瓦片与标绘共面，深度分离完全依赖裁剪空间偏置。
-    #[test]
-    fn plane_geometry_is_coplanar() {
-        let geometry = PlotGeometry::demo(SceneMode::Plane, Ellipsoid::WGS84);
-        // 平面几何必须严格 z=0，且点都在演示中心附近。
-        assert!(!geometry.fill.is_empty());
-        assert!(!geometry.lines.is_empty());
-        assert_eq!(geometry.fill.len() % 3, 0);
-        assert!(geometry.fill.iter().all(|vertex| vertex.position[2] == 0.0));
-        assert!(geometry.points.iter().all(|point| point.center[2] == 0.0));
-        // 平面几何锚定在演示中心，因此不会离原点太远。
-        let limit = EARTH_RADIUS * 0.25;
-        assert!(
-            geometry
-                .points
-                .iter()
-                .all(|point| point.center[0].abs() < limit as f32
-                    && point.center[1].abs() < limit as f32)
-        );
-    }
-
     /// 验证球面几何贴合椭球且不会塌缩到地心。
     ///
     /// 场景：球面模式三角化演示数据，计算每个顶点到地心的距离。
@@ -8928,7 +8401,7 @@ mod tests {
     fn globe_geometry_hugs_the_ellipsoid() {
         let ellipsoid = Ellipsoid::WGS84;
         // 半径上下界覆盖填充、线段与点三个批次的抬升量。
-        let geometry = PlotGeometry::demo(SceneMode::Globe, ellipsoid);
+        let geometry = PlotGeometry::demo(ellipsoid);
         let radius = |position: [f32; 3]| {
             ((position[0] * position[0] + position[1] * position[1] + position[2] * position[2])
                 as f64)
@@ -8970,7 +8443,7 @@ mod tests {
     /// 因椭球近似而误报。
     #[test]
     fn globe_metric_offsets_keep_their_radius() {
-        let projector = Projector::new(SceneMode::Globe, Ellipsoid::WGS84);
+        let projector = Projector::new(Ellipsoid::WGS84);
         // 以圆心为原点，取 6 个方位角，比较测地距离与 200 km。
         let center = [DEMO_CENTER_LON, DEMO_CENTER_LAT];
         let origin = projector.project(center[0], center[1], 0.0, 0.0, 0.0);
@@ -9038,7 +8511,7 @@ mod tests {
     fn fills_are_tessellated_at_several_depths() {
         let sources = DemoShapes::demo();
         // 球面扇区用单个地理环扇形，三角形数低于平面同心环路径。
-        let geometry = PlotGeometry::from_shapes(&sources, SceneMode::Globe, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_shapes(&sources, Ellipsoid::WGS84);
         // 多边形扇 + 圆盘 + 扇区；球面扇区只用一层地理环扇形，因此三角形
         // 数低于平面路径的同心环细分。
         assert!(
@@ -9046,36 +8519,6 @@ mod tests {
             "{} triangles",
             geometry.fill.len() / 3
         );
-    }
-
-    /// 验证 2D 深度偏置始终落在设计边界内。
-    ///
-    /// 场景：默认平面相机；以及 20 km、500 km、9,000 km 三个视高。
-    ///
-    /// 断言：
-    /// * 默认偏置在 `[PLANE_BIAS_MIN, PLANE_BIAS_MAX + 2*STEP]` 内且三层
-    ///   递增；
-    /// * 三个视高下换算出的“假想米数”都小于图标高度的一半。
-    ///
-    /// 偏置必须随视高缩小，否则近距离会顶掉图标叠加层；远距离又必须
-    /// 足够大，才能压过浮点舍入。
-    #[test]
-    // 近距离偏置必须缩小，否则会吞掉图标叠加层。
-    fn plane_depth_bias_respects_its_bounds() {
-        let plane = PlaneCamera::default();
-        // 默认相机 + 三个典型视高，验证偏置边界与随高度收缩。
-        let bias = plane_depth_bias(plane.height, plane.near);
-        assert!(bias[0] >= PLANE_BIAS_MIN && bias[2] <= PLANE_BIAS_MAX + 2.0 * PLANE_BIAS_STEP);
-        assert!(bias[0] < bias[1] && bias[1] < bias[2]);
-        // 最近缩放下偏置必须随“假想地面距离”一起缩小，否则会吞掉图标
-        // 叠加层。约 10,000 km 视高以上，f32 深度步长本身就是数百公里
-        // 地面距离，深度缓冲无法再区分平面与叠加层，因此边界只在常规
-        // 视高范围内有意义。
-        for height in [20_000.0, 500_000.0, 9_000_000.0] {
-            let bias = plane_depth_bias(height, 500.0);
-            let fake_metres = bias[0] as f64 * height * height / 500.0;
-            assert!(fake_metres < 0.9 * demo_altitude(height as f32) as f64);
-        }
     }
 
     /// 返回文档的展平 id 序列，即 CLI 序号选择使用的空间。
@@ -9394,24 +8837,21 @@ mod tests {
     fn geometry_follows_the_document() {
         let mut document = PlotDocument::demo();
         // 平移 1°、选中、删除三步分别观察点批次的数量与位置。
-        let before = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let before = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert_eq!(before.points.len(), DEMO_POINT_COUNT);
 
         let id = document.id_by_ordinal(0).expect("first point");
         assert!(document.translate_shape(id, [1.0, 0.0]));
-        let after = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let after = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         let dx = after.points[0].center[0] - before.points[0].center[0];
-        let expected = (EARTH_RADIUS * 1.0f64.to_radians()) as f32;
-        assert!((dx - expected).abs() < 1.0, "dx {dx} expected {expected}");
-        assert_eq!(after.points[0].center[1], before.points[0].center[1]);
+        assert!(dx.abs() > 0.0 && dx.is_finite(), "dx {dx}");
 
         // 删除会缩小批次，选中会改变颜色。
         document.select(Some(id));
-        let highlighted =
-            PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let highlighted = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert_eq!(highlighted.points.len(), DEMO_POINT_COUNT + 1);
         document.delete_selected();
-        let deleted = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let deleted = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert_eq!(deleted.points.len(), DEMO_POINT_COUNT - 1);
     }
 
@@ -9536,7 +8976,7 @@ mod element_tests {
             document.add_point(layer, lon, lat, 8.0);
         }
         let started = std::time::Instant::now();
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(geometry.points.len(), 10_000);
         assert!(elapsed < 250.0, "10k points tessellated in {elapsed:.1} ms");
@@ -9725,13 +9165,8 @@ mod element_tests {
             );
         }
 
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert_eq!(geometry.points.len(), 200);
-        let [min_x, max_x] = geometry.x_bounds();
-        assert!(
-            max_x - min_x < 2.0 * EARTH_CIRCUMFERENCE * 0.25,
-            "imported geometry spans {min_x} .. {max_x}"
-        );
     }
 
     /// 验证虚线样式把图案与相位上传到每条线段。
@@ -9761,7 +9196,7 @@ mod element_tests {
             gap_m: 6_000.0,
         });
 
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.lines.is_empty());
         for segment in &geometry.lines {
             assert_eq!(segment.params[0], 1.0, "dash style code");
@@ -9804,7 +9239,7 @@ mod element_tests {
             });
         }
 
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert!(!geometry.fill.is_empty());
         for vertex in &geometry.fill {
             assert_eq!(vertex.params[0], 2.0, "cross hatch code");
@@ -9841,7 +9276,7 @@ mod element_tests {
             let id = document.add_point(layer, 116.0 + index as f64 * 0.001, 39.0, 8.0);
             assert!(document.set_element_order(id, index as i32));
         }
-        let geometry = PlotGeometry::from_document(&document, SceneMode::Plane, Ellipsoid::WGS84);
+        let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert_eq!(geometry.points.len(), 128);
         assert_eq!(geometry.groups.len(), 1, "orders must not split batches");
     }
@@ -9854,31 +9289,16 @@ mod element_tests {
             vec![[116.0, 39.0], [116.1, 39.0], [116.1, 39.1], [116.0, 39.1]],
         );
         let mut cache = ElementGeometryCache::default();
-        let first = PlotGeometry::from_document_cached(
-            &document,
-            SceneMode::Plane,
-            Ellipsoid::WGS84,
-            &mut cache,
-        );
+        let first = PlotGeometry::from_document_cached(&document, Ellipsoid::WGS84, &mut cache);
         assert!(!first.fill.is_empty());
         let misses = cache.misses();
-        let second = PlotGeometry::from_document_cached(
-            &document,
-            SceneMode::Plane,
-            Ellipsoid::WGS84,
-            &mut cache,
-        );
+        let second = PlotGeometry::from_document_cached(&document, Ellipsoid::WGS84, &mut cache);
         assert_eq!(second.fill.len(), first.fill.len());
         assert!(cache.hits() > 0, "unchanged area must hit the cache");
         assert_eq!(cache.misses(), misses, "unchanged area must not miss");
 
         document.element_mut(area).expect("area");
-        PlotGeometry::from_document_cached(
-            &document,
-            SceneMode::Plane,
-            Ellipsoid::WGS84,
-            &mut cache,
-        );
+        PlotGeometry::from_document_cached(&document, Ellipsoid::WGS84, &mut cache);
         assert_eq!(
             cache.misses(),
             misses + 1,
@@ -9886,12 +9306,7 @@ mod element_tests {
         );
 
         document.set_layer_opacity(layer, 0.4);
-        PlotGeometry::from_document_cached(
-            &document,
-            SceneMode::Plane,
-            Ellipsoid::WGS84,
-            &mut cache,
-        );
+        PlotGeometry::from_document_cached(&document, Ellipsoid::WGS84, &mut cache);
         assert_eq!(
             cache.misses(),
             misses + 2,

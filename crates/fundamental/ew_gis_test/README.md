@@ -15,7 +15,7 @@ src/
   forms.rs            ElementPage / FieldSpec / FormState + 12 detailed pages
   fixtures.rs         document builders, styles, geometry and shared helpers
   suites/
-    app.rs            Config 默认值 + SceneMode
+    app.rs            Config defaults
     point.rs          PointElement + document lifecycle
     line.rs           LineElement
     area.rs           AreaElement
@@ -32,7 +32,7 @@ src/
     style.rs          FillStyle / DashStyle / CommonStyle
     geometry.rs       PlotGeometry + element bounds
     menu.rs           MenuRegistry / providers / PlotCommandRegistry
-    math.rs           geo, camera, tile address
+    math.rs           geo, tile address
     tiles.rs          XYZ/TMS/ArcGIS/WMS + procedural tiles
     data.rs           GeoJSON import/export
     events.rs         ViewerEvent values
@@ -102,7 +102,7 @@ cargo run -p ew_gis_test -- --category 点 --form 点 --set shape=2 --set count=
 
 A case is registered only when it exercises a real public API path, not a
 private helper. The `apis` field is the review artifact: adding a public API
-should add a case and its paths. The current registry contains 40 cases across 26 categories, covering the element types,
+should add a case and its paths. The current registry contains 38 cases across 25 categories, covering the element types,
 document/selection/layer/history surfaces, styles, geometry, menu core, math,
 tiles, data import/export, events, performance, GPU/viewer and screenshot/PNG.
 Run `cargo run -p ew_gis_test -- --list` for the exact inventory.

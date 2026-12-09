@@ -20,7 +20,7 @@
 //!
 //! ## 坐标与单位
 //!
-//! * 世界坐标：平面模式为米（相对 `anchor_plane`），球面模式为椭球面米；
+//! * 世界坐标：WGS84 椭球面 ECEF 米；
 //! * 屏幕坐标：像素，原点左上角，`y` 向下；
 //! * 角度：`rotation_deg` 为度，内部转弧度；切线角由 `atan2(dy, dx)` 得到；
 //! * 字号、内边距、引线宽一律以像素为单位。
@@ -39,8 +39,7 @@
 //! 重新布局。
 
 use crate::gpu::pipelines::TextInstance;
-use crate::math::geo::{Ellipsoid, lonlat_to_plane};
-use crate::scene::SceneMode;
+use crate::math::geo::Ellipsoid;
 use crate::scene::plot::element::Element;
 use crate::scene::plot::icon_atlas::{IconAtlas, PlotIconInstance};
 use crate::scene::plot::{ElementId, LabelMode, PlotCamera, PlotDocument, PlotElement};
@@ -113,17 +112,11 @@ const LEADER_COLOR: [f32; 4] = [0.55, 0.85, 1.0, 0.85];
 
 /// 为本帧构建标签四边形与盒子。
 ///
-/// `copies` 是平面模式下世界复制体的偏移（米，3D 模式为空），因此某个元素
-/// 若位于相邻的世界复制体中，标签会被放到那个复制体里。
-///
 /// # 参数
 ///
 /// - `document`：当前文档，提供绘制顺序与元素（进而提供标签规格与锚点）；
 /// - `camera`：用于把世界坐标投影到屏幕；
-/// - `copies`：平面模式的经度方向复制偏移，避免跨 180° 经线时标签消失；
-/// - `anchor_plane`：平面模式的局部原点（米），世界坐标需减去它；
-/// - `mode`：平面或球面，决定坐标换算方式；
-/// - `ellipsoid`：球面模式下用于求锚点三维位置；
+/// - `ellipsoid`：用于求锚点三维位置；
 /// - `screen`：视口尺寸（像素）；
 /// - `engine`：文本排版引擎，负责字形四边形与图集 UV。
 ///
@@ -144,47 +137,23 @@ const LEADER_COLOR: [f32; 4] = [0.55, 0.85, 1.0, 0.85];
 pub fn layout(
     document: &PlotDocument,
     camera: &PlotCamera,
-    copies: &[f64],
-    anchor_plane: [f64; 2],
-    mode: SceneMode,
     ellipsoid: Ellipsoid,
     screen: [f32; 2],
     engine: &mut TextEngine,
 ) -> LabelFrame {
     let before = engine.atlas_overflow_count();
-    let frame = layout_once(
-        document,
-        camera,
-        copies,
-        anchor_plane,
-        mode,
-        ellipsoid,
-        screen,
-        engine,
-    );
+    let frame = layout_once(document, camera, ellipsoid, screen, engine);
     // A glyph overflow clears the atlas, invalidating quads from earlier lines
     // in this same frame. Re-layout the whole frame once on a clean atlas.
     if engine.atlas_overflow_count() == before {
         return frame;
     }
-    layout_once(
-        document,
-        camera,
-        copies,
-        anchor_plane,
-        mode,
-        ellipsoid,
-        screen,
-        engine,
-    )
+    layout_once(document, camera, ellipsoid, screen, engine)
 }
 
 fn layout_once(
     document: &PlotDocument,
     camera: &PlotCamera,
-    copies: &[f64],
-    anchor_plane: [f64; 2],
-    mode: SceneMode,
     ellipsoid: Ellipsoid,
     screen: [f32; 2],
     engine: &mut TextEngine,
@@ -257,54 +226,13 @@ fn layout_once(
     // 第二阶段：逐个候选放置。循环体内的 `continue` 都表示“本帧放弃该标签”，
     // 这是正常路径而非错误。
     for (id, spec, anchor_lonlat, _weight, _priority, path, clip_ring) in candidates {
-        // 先把锚点的地理坐标换算到当前模式的世界坐标。
-        let world: [f32; 3] = match mode {
-            SceneMode::Plane => {
-                let point = lonlat_to_plane(anchor_lonlat[0], anchor_lonlat[1]);
-                [
-                    (point[0] - anchor_plane[0]) as f32,
-                    (point[1] - anchor_plane[1]) as f32,
-                    0.0,
-                ]
-            }
-            SceneMode::Globe => {
-                // 球面模式抬高 LIFT_M 米，避免标签被地表几何遮挡。
-                let point = ellipsoid.point(anchor_lonlat[0], anchor_lonlat[1], LIFT_M);
-                [point[0] as f32, point[1] as f32, point[2] as f32]
-            }
-        };
-
-        // 相机背后（w <= 0）或投影出非有限值的锚点直接丢弃。
+        let point = ellipsoid.point(anchor_lonlat[0], anchor_lonlat[1], LIFT_M);
+        let world = [point[0] as f32, point[1] as f32, point[2] as f32];
         let Some(base) = project(camera, world, screen) else {
             continue;
         };
-        let mut base = base;
-        if mode == SceneMode::Plane {
-            // 选择投影后仍落在屏幕上的那个世界复制体。
-            let mut chosen = None;
-            for offset in copies {
-                let Some(shifted) = project(
-                    camera,
-                    [world[0] + *offset as f32, world[1], world[2]],
-                    screen,
-                ) else {
-                    continue;
-                };
-                if on_screen(shifted, screen) {
-                    chosen = Some(shifted);
-                    break;
-                }
-            }
-            match chosen {
-                Some(pixel) => base = pixel,
-                None => {
-                    // 所有复制体都在屏幕外：保留原始投影（可能也离屏），
-                    // 交给后续的放置阶段统一裁掉。
-                    if !on_screen(base, screen) {
-                        continue;
-                    }
-                }
-            }
+        if !on_screen(base, screen) {
+            continue;
         }
 
         // 优先尝试“沿路径排字”：它自成一行，不参与底板避让。
@@ -314,16 +242,7 @@ fn layout_once(
         if spec.path_text
             && let Some(path) = path.as_deref()
         {
-            let instances = path_text_instances(
-                path,
-                &spec,
-                mode,
-                ellipsoid,
-                anchor_plane,
-                camera,
-                screen,
-                engine,
-            );
+            let instances = path_text_instances(path, &spec, ellipsoid, camera, screen, engine);
             if !instances.is_empty() {
                 // 用所有字形四边形的并集作为占位，防止后续标签压上来。
                 let mut min = [f32::INFINITY; 2];
@@ -427,9 +346,7 @@ fn layout_once(
             clip_ring.as_deref().and_then(|ring| {
                 let polygon: Vec<[f32; 2]> = ring
                     .iter()
-                    .filter_map(|point| {
-                        project_lonlat(mode, ellipsoid, anchor_plane, *point, camera, screen)
-                    })
+                    .filter_map(|point| project_lonlat(ellipsoid, *point, camera, screen))
                     .collect();
                 if polygon.len() >= 3 {
                     Some(polygon)
@@ -721,31 +638,20 @@ fn fit_label_text(
 
 /// 把经纬度投影到屏幕像素，内部先按 `mode` 换算成世界坐标。
 ///
-/// `anchor_plane` 只对平面模式有意义（米），球面模式直接取椭球面点（不抬高，
+/// 直接取椭球面点（不抬高，
 /// 因为这里用于形状轮廓，需要贴合地表）。
 fn project_lonlat(
-    mode: SceneMode,
     ellipsoid: Ellipsoid,
-    anchor_plane: [f64; 2],
     lonlat: [f64; 2],
     camera: &PlotCamera,
     screen: [f32; 2],
 ) -> Option<[f32; 2]> {
-    let world = match mode {
-        SceneMode::Plane => {
-            let point = lonlat_to_plane(lonlat[0], lonlat[1]);
-            [
-                (point[0] - anchor_plane[0]) as f32,
-                (point[1] - anchor_plane[1]) as f32,
-                0.0,
-            ]
-        }
-        SceneMode::Globe => {
-            let point = ellipsoid.point(lonlat[0], lonlat[1], 0.0);
-            [point[0] as f32, point[1] as f32, point[2] as f32]
-        }
-    };
-    project(camera, world, screen)
+    let point = ellipsoid.point(lonlat[0], lonlat[1], LIFT_M);
+    project(
+        camera,
+        [point[0] as f32, point[1] as f32, point[2] as f32],
+        screen,
+    )
 }
 
 /// 射线法（奇偶规则）判断点是否在屏幕多边形内。
@@ -802,9 +708,7 @@ fn screen_polygon_contains(polygon: &[[f32; 2]], point: [f32; 2]) -> bool {
 fn path_text_instances(
     path: &[[f64; 2]],
     spec: &crate::scene::plot::LabelSpec,
-    mode: SceneMode,
     ellipsoid: Ellipsoid,
-    anchor_plane: [f64; 2],
     camera: &PlotCamera,
     screen: [f32; 2],
     engine: &mut TextEngine,
@@ -815,7 +719,7 @@ fn path_text_instances(
     // 变短，但保留下来的点仍按原顺序排列，排字结果依旧合理。
     let points: Vec<[f32; 2]> = path
         .iter()
-        .filter_map(|point| project_lonlat(mode, ellipsoid, anchor_plane, *point, camera, screen))
+        .filter_map(|point| project_lonlat(ellipsoid, *point, camera, screen))
         .collect();
     if points.len() < 2 {
         return Vec::new();
@@ -1092,9 +996,6 @@ pub fn collect_icon_instances(
     document: &PlotDocument,
     atlas: &IconAtlas,
     camera: &PlotCamera,
-    copies: &[f64],
-    anchor_plane: [f64; 2],
-    mode: SceneMode,
     ellipsoid: Ellipsoid,
     screen: [f32; 2],
 ) -> Vec<PlotIconInstance> {
@@ -1110,39 +1011,9 @@ pub fn collect_icon_instances(
         else {
             continue;
         };
-        let world: [f32; 3] = match mode {
-            SceneMode::Plane => {
-                let point = lonlat_to_plane(icon.lon, icon.lat);
-                [
-                    (point[0] - anchor_plane[0]) as f32,
-                    (point[1] - anchor_plane[1]) as f32,
-                    0.0,
-                ]
-            }
-            SceneMode::Globe => {
-                let point = ellipsoid.point(icon.lon, icon.lat, LIFT_M);
-                [point[0] as f32, point[1] as f32, point[2] as f32]
-            }
-        };
-        let mut centre = project(camera, world, screen);
-        if mode == SceneMode::Plane {
-            // `copies` is derived from the vector-geometry bounds. An
-            // icon-only layer has no fill/line/point bounds, so the copy list
-            // can be empty while the icon itself is still inside the view
-            // (for example after zooming in away from the plot anchor). Keep
-            // the direct projection unless a visible copy actually wins.
-            if let Some(copied) = copies.iter().find_map(|offset| {
-                let shifted = project(
-                    camera,
-                    [world[0] + *offset as f32, world[1], world[2]],
-                    screen,
-                )?;
-                on_screen(shifted, screen).then_some(shifted)
-            }) {
-                centre = Some(copied);
-            }
-        }
-        let Some(centre) = centre else {
+        let point = ellipsoid.point(icon.lon, icon.lat, LIFT_M);
+        let world = [point[0] as f32, point[1] as f32, point[2] as f32];
+        let Some(centre) = project(camera, world, screen) else {
             continue;
         };
         if !on_screen(centre, screen) {

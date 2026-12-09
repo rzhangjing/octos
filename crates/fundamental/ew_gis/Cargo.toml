@@ -2,7 +2,7 @@
 name = "ew_gis"
 version = "0.1.0"
 edition = "2024"
-description = "EW GIS stage 2: native wgpu 2D map + WGS84 quadtree LOD globe"
+description = "EW GIS: native wgpu WGS84 quadtree LOD globe"
 publish = false
 
 [dependencies]

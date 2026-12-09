@@ -43,7 +43,7 @@ impl IconPass {
         let layout = icon_bind_group_layout(&gpu.device);
         let pipeline_layout = make_pipeline_layout(&gpu.device, "ew_gis icon", &layout);
         let pipeline = create_icon_pipeline(&gpu.device, format, &pipeline_layout);
-        // 单块 uniform：2D/3D 切换时直接覆盖，不需要双缓冲，因为绘制总是发生在
+        // 单块 uniform：每帧直接覆盖，不需要双缓冲，因为绘制总是发生在
         // 写入之后的同一个命令编码器里。
         let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ew_gis icon camera"),

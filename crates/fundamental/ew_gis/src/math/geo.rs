@@ -1,21 +1,8 @@
-//! 测地学、WebMercator 瓦片寻址，以及等距圆柱（equirectangular）平面映射。
+//! 测地学、WebMercator 瓦片寻址与 WGS84 ECEF 桥接。
 //!
-//! 2D 平面是第一阶段使用的简单"等距圆柱"世界：
-//!
-//! ```text
-//! x = R * lon_rad
-//! y = R * lat_rad
-//! z = 0
-//! ```
-//!
-//! 瓦片仍采用标准 WebMercator XYZ 编号（OSM 编号）。因此一块瓦片有矩形的
-//! 经纬度范围，在平面上也是矩形覆盖。但它的纹理是 Mercator 投影的，所以在
-//! 高纬度处会在该平面上被纵向拉伸；3D 地球用 WGS84 椭球替换这套映射，拉伸
-//! 痕迹随之消失。
-//!
-//! 第二阶段新增 [`Ellipsoid`]（默认 WGS84，可选球体）、地球网格/相机使用的
-//! ECEF 桥接，以及四叉树 LOD 遍历与网格构建所需的瓦片局部辅助函数。ECEF 采用
-//! 天文学惯例 `x = 经度 0, y = 东经 90, z = 北极`；地球网格自始至终保持该惯例。
+//! 瓦片采用标准 WebMercator XYZ 编号（OSM 编号）。[`Ellipsoid`] 默认 WGS84，
+//! 可选球体；地球网格/相机使用 ECEF：ECEF 采用天文学惯例
+//! `x = 经度 0, y = 东经 90, z = 北极`，地球网格自始至终保持该惯例。
 //!
 //! ## 单位与不变量
 //!
@@ -323,21 +310,6 @@ impl TileBounds {
     }
 }
 
-/// 经纬度（度）到平面米制坐标（等距圆柱映射），`x` 向东、`y` 向北。
-pub fn lonlat_to_plane(lon_deg: f64, lat_deg: f64) -> [f64; 2] {
-    // 纯线性映射：经度 1° 与纬度 1° 都对应同样的弧长 R·1rad。
-    [
-        EARTH_RADIUS * lon_deg * DEG_TO_RAD,
-        EARTH_RADIUS * lat_deg * DEG_TO_RAD,
-    ]
-}
-
-/// 平面映射的逆运算，供 2D 拾取与拖拽代码使用。
-/// 逆映射，两个方向都是 O(1) 且互为精确逆（除浮点舍入外）。
-pub fn plane_to_lonlat(x: f64, y: f64) -> (f64, f64) {
-    (x / EARTH_RADIUS * RAD_TO_DEG, y / EARTH_RADIUS * RAD_TO_DEG)
-}
-
 /// 在球面上把经纬度点沿局部东/北方向平移若干米。
 ///
 /// 与等距圆柱平面映射不同，这个实现在极点及其附近仍然有效——在那里"东/北
@@ -456,22 +428,10 @@ pub fn lonlat_to_world_uv(lon_deg: f64, lat_deg: f64) -> [f32; 2] {
     ]
 }
 
-/// 一块瓦片在第 0 层等距圆柱世界底图中的 UV 矩形。
-/// 返回 `(u0, v0, u1, v1)`，其中 `v0` 是北边。
-pub fn tile_uv_on_world(id: TileId) -> [f32; 4] {
-    let b = tile_bounds(id);
-    [
-        ((b.lon_min + 180.0) / 360.0) as f32,
-        ((90.0 - b.lat_max) / 180.0) as f32,
-        ((b.lon_max + 180.0) / 360.0) as f32,
-        ((90.0 - b.lat_min) / 180.0) as f32,
-    ]
-}
-
 /// 天底（垂直向下）相机的可见经纬度矩形。
 ///
 /// 不变量：`lon_min <= lon_max`、`lat_min <= lat_max`，且纬度被钳制在
-/// Mercator 覆盖范围内；经度不跨越反子午线（跨越由 2D 的世界副本机制处理）。
+/// Mercator 覆盖范围内。
 #[derive(Clone, Copy, Debug)]
 pub struct GeoRect {
     /// 西边界经度（度）。
@@ -679,18 +639,6 @@ mod tests {
         let uv = lonlat_to_world_uv(0.0, 0.0);
         assert!((uv[0] - 0.5).abs() < 1e-6);
         assert!((uv[1] - 0.5).abs() < 1e-6);
-    }
-
-    /// 任意瓦片的 UV 矩形都必须落在单位方形之内（不得采样到图集外）。
-    #[test]
-    fn world_uv_is_inside_unit_square() {
-        for z in 1..6 {
-            for x in 0..(1 << z) {
-                let uv = tile_uv_on_world(TileId::new(z, x, z / 2));
-                assert!(uv[0] >= 0.0 && uv[2] <= 1.0);
-                assert!(uv[1] >= 0.0 && uv[3] <= 1.0);
-            }
-        }
     }
 
     /// 测地↔ECEF 往返在两种曲面、多组经纬高上都必须回到原值。

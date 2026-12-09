@@ -9,7 +9,6 @@ use ew_gis::menu::{
     MenuNodeKind, MenuPath, MenuPointer, MenuProvider, MenuRegistry, MenuTarget,
     PlotCommandRegistry, ProviderId,
 };
-use ew_gis::scene::SceneMode;
 
 /// Menu cases.
 pub fn cases() -> Vec<Case> {
@@ -107,7 +106,6 @@ fn advanced(_settings: &Settings) -> CaseResult {
         selection: Vec::new(),
         pointer: MenuPointer::default(),
         modifiers: MenuModifiers::default(),
-        mode: SceneMode::Plane,
         capabilities: Default::default(),
         viewport: [800.0, 600.0],
     };
@@ -162,10 +160,8 @@ fn defaults(settings: &Settings) -> CaseResult {
         pointer: MenuPointer {
             screen_px: [160.0, 120.0],
             lonlat: Some([116.0, 39.0]),
-            plane_m: None,
         },
         modifiers: MenuModifiers::default(),
-        mode: SceneMode::Plane,
         capabilities: ["clipboard".to_owned()].into_iter().collect(),
         viewport: [
             settings.f32("viewport_w", 800.0),

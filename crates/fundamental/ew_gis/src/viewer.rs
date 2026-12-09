@@ -3,9 +3,9 @@
 //! [`Viewer`] 持有独立 `winit` 程序与嵌入式 Zed GPUI 窗口都需要的全部东西：
 //!
 //! * 一个 GPU 设备——无头、没有交换链 surface（[`GpuContext::new_headless`]）；
-//! * 瓦片图集、2D 平面、3D 地球、图标叠加层、矢量标绘与可选的 MVT 叠加层；
+//! * 瓦片图集、3D 地球、图标叠加层、矢量标绘与可选的 MVT 叠加层；
 //! * 渲染器、一张离屏颜色目标与深度缓冲；
-//! * 2D/3D 两台相机与当前 [`SceneMode`]。
+//! * WGS84 地球相机。
 //!
 //! 它有两种渲染方式：
 //!
@@ -46,12 +46,11 @@
 //!
 //! # 坐标与单位约定
 //!
-//! 查看器内部同时存在四套坐标，混用是这类代码最常见的 bug 来源：
+//! 查看器内部同时存在三套坐标，混用是这类代码最常见的 bug 来源：
 //!
 //! | 名称 | 单位 | 用途 |
 //! | ---- | ---- | ---- |
 //! | 地理坐标 | 度 `(lon, lat)` | 文档、业务数据、拾取结果 |
-//! | 平面坐标 | 米 `(x, y)` | 2D 世界，接缝两侧有 ±周长拷贝 |
 //! | ECEF | 米 `[x, y, z]` | 3D 地表点、抓地锚点、反解环绕角 |
 //! | 屏幕坐标 | 物理像素 `[x, y]` | 输入事件、控制柄、选框 |
 //!
@@ -69,7 +68,7 @@
 //!
 //! # 性能预算
 //!
-//! 每帧的固定成本包括：瓦片上传、LOD 遍历、地球/平面网格重建（仅在变化时）、
+//! 每帧的固定成本包括：瓦片上传、LOD 遍历、地球网格重建（仅在变化时）、
 //! 标绘批次重建（仅在文档脏时）、标签排版（每帧都做，但图集上传只在脏时）、
 //! 以及若干 uniform 写入。验收关注的是“稳定后每帧重建耗时应接近 0”，因此
 //! 任何让 `geometry_changed` 常真的改动都会被日志立刻暴露。
@@ -82,8 +81,6 @@
 //!   需要自己决定如何提示。
 //! * **离屏回读同步**：`render_rgba` 会等待 GPU 完成，连续调用会串行化；
 //!   持续渲染的宿主应使用 `render_to_view` + 自己的合成路径。
-//! * **接缝取景**：2D 的 360° 缩放上限由视口宽高比决定，极宽窗口下可能无法
-//!   一次看到整圈；这是刻意保留的约束，避免把世界重复画成两圈。
 //! * **3D 边缘锚定**：靠近地平线的滚轮/拖拽不做“精确跟手”，因为反解在边缘
 //!   不稳定；表现为那里缩放以视口为中心而不是以光标为中心。
 //! * **MVT 文档重建**：可见瓦片集变化会重置选择与撤销历史；这是当前设计的
@@ -97,7 +94,6 @@
 //! | 视点高度 / eye | 相机到地表的相对高度，米 |
 //! | 视点距离 / distance | 地球相机到地心的距离，米（= 半径 + 高度） |
 //! | 锚点 / anchor | 缩放或拖拽时必须保持不动的那个地理点 |
-//! | 世界拷贝 / copy | 2D 平面在接缝两侧重复绘制的同一份几何 |
 //! | 抓地 / grab | 3D 下按住时锁定的地表点，用于精确跟随 |
 //! | 缓动 / ease | 由时钟驱动、逐渐逼近目标值的插值 |
 //! | 飞行 / flight | 相机在两份 `ViewState` 之间按缓动曲线过渡 |
@@ -116,20 +112,18 @@ use crate::events::ViewerEvent;
 use crate::gpu::GpuContext;
 use crate::gpu::frame::OffscreenTarget;
 use crate::gpu::pipelines::TextInstance;
-use crate::math::camera::{GlobeCamera, PlaneCamera};
-use crate::math::geo::{EARTH_CIRCUMFERENCE, EARTH_RADIUS, GeoRect, TileId, lonlat_to_plane};
+use crate::math::camera::GlobeCamera;
+use crate::math::geo::{EARTH_RADIUS, GeoRect, TileId};
 use crate::menu::{
     CommandId, MenuContext, MenuModifiers, MenuPointer, MenuProvider, MenuRegistry, MenuTarget,
     PlotCommand, PlotCommandRegistry, ResolvedMenu,
 };
 use crate::render::Renderer;
-use crate::scene::SceneMode;
 use crate::scene::globe::GlobeScene;
 use crate::scene::icons::{ICON_COUNT, IconDemo};
 use crate::scene::labels::{self, LabelBox};
 use crate::scene::mvt_layer::{self, MvtLayer};
 use crate::scene::pick::{self, ScreenProjection};
-use crate::scene::plane::PlaneScene;
 use crate::scene::plot::element::{Element, Emphasis};
 use crate::scene::plot::{DemoShapes, ElementId, PlotCamera, PlotDocument, PlotScene, PlotStats};
 use crate::screenshot::{self, FrameRgba};
@@ -143,7 +137,7 @@ const TITLE_PREFIX: &str = "EW GIS";
 
 /// [`Viewer`] 的构造参数。
 ///
-/// 默认值是嵌入式窗口用的：1280x720 的 2D 平面 + 内置演示图形。独立宿主会从
+/// 默认值是嵌入式窗口用的：1280x720 的 WGS84 地球 + 内置演示图形。独立宿主会从
 /// 自己的 [`crate::app::Config`] 填满每个字段，从而让命令行与环境变量在那里
 /// 继续生效。
 ///
@@ -155,8 +149,6 @@ pub struct ViewerOptions {
     pub width: u32,
     /// 视口高度（像素）；小于 1 时按 1 处理。
     pub height: u32,
-    /// 初始场景模式。
-    pub mode: SceneMode,
     /// 是否加入内置演示图形（`--no-demo` 会清掉）。
     pub demo: bool,
     /// 命令行的影像覆盖项；环境变量的值先由 `ProviderConfig::from_env` 应用，
@@ -196,7 +188,7 @@ pub struct ViewerOptions {
 }
 
 impl Default for ViewerOptions {
-    /// 嵌入式窗口的默认值：1280x720、2D、演示图形开启、无任何导入/MVT/图标。
+    /// 嵌入式窗口的默认值：1280x720、3D 地球、演示图形开启、无任何导入/MVT/图标。
     ///
     /// 这些默认值让“不传任何选项”也能得到一个可渲染的场景；独立宿主会覆盖
     /// 其中大部分字段，因此这里的取值只影响嵌入式宿主。
@@ -204,7 +196,6 @@ impl Default for ViewerOptions {
         Self {
             width: 1280,
             height: 720,
-            mode: SceneMode::Plane,
             demo: true,
             imagery: ImageryOptions::default(),
             tile_source: None,
@@ -235,8 +226,6 @@ impl Default for ViewerOptions {
 ///
 /// | 键 | 行为 | 是否总是消费 |
 /// | -- | ---- | ------------ |
-/// | Tab | 2D↔3D | 是 |
-/// | 1/2 | 直接切平面/地球 | 是 |
 /// | Delete/Backspace | 删除选择 | 是（无选择时也返回 true） |
 /// | Ctrl+Z | 撤销 | 是（无可撤销时也返回 true） |
 /// | Esc | 清选择 | 仅当确有选择可清时 |
@@ -244,12 +233,6 @@ impl Default for ViewerOptions {
 /// “总是消费”意味着宿主不会看到 `false`；只有 Esc 会把决定权交回宿主。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewerKey {
-    /// 在 2D/3D 之间切换。
-    Tab,
-    /// 切到 2D 平面（已在该模式时为空操作）。
-    Plane,
-    /// 切到 3D 地球（已在该模式时为空操作）。
-    Globe,
     /// Delete/Backspace：删除选中的标绘图形。
     Delete,
     /// Ctrl+Z：撤销最近一次标绘编辑。
@@ -262,7 +245,7 @@ pub enum ViewerKey {
 /// 不必依赖 `winit`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerButton {
-    /// 环绕（3D）/平移（2D）；光标下有标绘图形时改为抓住该图形。
+    /// 环绕地球；光标下有标绘图形时改为抓住该图形。
     Left,
     /// 改变视点高度：向下拖动升高视点，向上拖动降低视点。
     Middle,
@@ -280,11 +263,9 @@ pub enum PointerButton {
 /// `set_view` 返回 [`ViewError`]，而 `fly_to` 会直接忽略该目标。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewState {
-    /// 这份状态属于哪个场景模式。
-    pub mode: SceneMode,
-    /// 地理中心：`[经度, 纬度]`，单位为度。
+    /// Globe 的 `[yaw, pitch]`，单位为度。
     pub center: [f64; 2],
-    /// 视点距地表的相对高度，单位米（2D 的相机高度、3D 的地表以上高度）。
+    /// 视点距地表的相对高度，单位米。
     pub altitude_m: f64,
 }
 
@@ -509,7 +490,7 @@ struct VertexDrag {
 /// 无窗口的 EW GIS 场景。
 ///
 /// 字段分四组：GPU 与渲染资源（`gpu`/`renderer`/`target`/`text`）、场景数据
-/// （`tiles`/`plane`/`globe`/`plot`/`icons`/`mvt`）、相机（`plane_camera`/
+/// （`tiles`/`globe`/`plot`/`icons`/`mvt`）、相机（`globe_camera`/
 /// `globe_camera`/`mode`/约束/动画）、交互状态（光标、拖拽、选择、悬停、选框、
 /// 缓动与飞行、事件队列、统计计数）。
 ///
@@ -530,8 +511,6 @@ pub struct Viewer {
     pub gpu: GpuContext,
     /// 瓦片系统：请求、上传队列与图集页管理。
     pub tiles: TileSystem,
-    /// 2D 平面的场景数据与统计。
-    pub plane: PlaneScene,
     /// 3D 地球的场景数据、四叉树与统计。
     pub globe: GlobeScene,
     /// 矢量标绘场景（几何批次、文档与相机 uniform）。
@@ -545,12 +524,8 @@ pub struct Viewer {
     /// 离屏目标：[`Viewer::render_rgba`] 的颜色附件，同时也是两条渲染路径共用
     /// 的深度附件。
     pub target: OffscreenTarget,
-    /// 2D 相机（中心经纬度、高度、俯仰/朝向）。
-    pub plane_camera: PlaneCamera,
     /// 3D 地球相机（yaw/pitch、距离）。
     pub globe_camera: GlobeCamera,
-    /// 当前场景模式，决定用哪台相机与哪套管线。
-    pub mode: SceneMode,
     /// MVT 叠加层合并所基于的静态标绘图形（演示 + 导入）。
     pub base_shapes: DemoShapes,
     /// Whether the 32x32 stress-test icon grid is drawn.
@@ -588,8 +563,6 @@ pub struct Viewer {
     shift: bool,
     /// 框选结束后是否把选框留在屏幕上（脚本化验收要拍到矩形本身）。
     hold_selection_box: bool,
-    /// 本帧绘制的标绘几何世界拷贝数（1..=PLOT_COPY_SLOTS）。
-    plot_copies: usize,
     /// PNG 图标目录；图集与实例批次独立于文字通道。
     icon_library: crate::scene::plot::icon_image::IconLibrary,
     icon_atlas: crate::scene::plot::icon_atlas::IconAtlas,
@@ -690,7 +663,7 @@ fn glide_value(start: f64, target: f64, progress: f32) -> f64 {
 /// 一次进行中的滚轮缩放。
 ///
 /// 锚点在滚轮事件到达时捕获，之后每帧重新应用，所以指针下的地理内容在整个
-/// 缓动过程中都保持不动，而不是只在结束时对齐。`plane_*` 与 `globe_*` 两组
+/// 缓动过程中都保持不动，而不是只在结束时对齐。
 /// 字段按当前模式二选一，另一组为 `None`——这既是模式标记，也避免跨模式残留
 /// 的锚点被误用。
 struct ZoomEase {
@@ -698,18 +671,12 @@ struct ZoomEase {
     cursor: [f32; 2],
     /// 本次缓动的起始时刻；每个新事件都会重置它。
     started: Instant,
-    /// 2D 缓动的起始视点高度。
-    plane_start: Option<f64>,
-    /// 3D 缓动的起始相机距离。
-    globe_start: Option<f64>,
-    /// 2D 下要保持不动的平面坐标锚点。
-    plane_anchor: Option<[f64; 2]>,
-    /// 3D 下要保持不动的地表点（ECEF 米）。
+    /// 起始相机距离。
+    globe_start: f64,
+    /// 要保持不动的地表点（ECEF 米）。
     globe_anchor: Option<[f64; 3]>,
-    /// 2D 缓动的目标视点高度。
-    plane_height: Option<f64>,
-    /// 3D 缓动的目标相机距离。
-    globe_distance: Option<f64>,
+    /// 目标相机距离。
+    globe_distance: f64,
 }
 
 /// [`Viewer`] 的公开 API 按职责分五组，本 `impl` 里按同样顺序排列：
@@ -738,17 +705,9 @@ impl Viewer {
     ///
     /// 不变量：`center[1]` 已被相机钳制在合法范围内，`altitude_m > 0`。
     pub fn view_state(&self) -> ViewState {
-        match self.mode {
-            SceneMode::Plane => ViewState {
-                mode: SceneMode::Plane,
-                center: [self.plane_camera.center_lon, self.plane_camera.center_lat],
-                altitude_m: self.plane_camera.height,
-            },
-            SceneMode::Globe => ViewState {
-                mode: SceneMode::Globe,
-                center: [self.globe_camera.yaw_deg, self.globe_camera.pitch_deg],
-                altitude_m: self.globe_camera.altitude(),
-            },
+        ViewState {
+            center: [self.globe_camera.yaw_deg, self.globe_camera.pitch_deg],
+            altitude_m: self.globe_camera.altitude(),
         }
     }
 
@@ -762,24 +721,11 @@ impl Viewer {
     /// 高度再被地球相机的距离范围二次钳制；因此传入超出范围的值不会产生非法
     /// 相机，只会被夹到合法边界。
     fn apply_view_state(&mut self, view: ViewState) {
-        // 模式不同要先切过去：`set_mode` 会把相机状态在两套相机之间搬运，
-        // 之后下面的写入才有意义。
-        if self.mode != view.mode {
-            self.set_mode(view.mode);
-        }
         let altitude = view.altitude_m.clamp(
             self.constraints.min_altitude_m,
             self.constraints.max_altitude_m,
         );
         let lat = view.center[1].clamp(self.constraints.min_lat, self.constraints.max_lat);
-        // 平面相机：直接写入，再由它自己的 clamp 处理经度环绕与按宽高比可变的
-        // 最低高度。
-        self.plane_camera.center_lon = view.center[0];
-        self.plane_camera.center_lat = lat;
-        self.plane_camera.height = altitude;
-        self.plane_camera.clamp_center();
-        self.plane_camera.clamp_height(self.gpu.aspect());
-        // 地球相机：用同一份经纬度驱动 yaw/pitch，高度换算成“地心距离”。
         self.globe_camera.yaw_deg = view.center[0];
         self.globe_camera.pitch_deg = lat.clamp(
             self.constraints.min_pitch_deg,
@@ -848,11 +794,9 @@ impl Viewer {
     ///   放大系数。
     ///
     /// 实现分模式：
-    /// * 2D 用半宽/半高与 `tan(fov/2)` 求“刚好装下矩形”的高度，再按宽高比取
-    ///   两者较大值，保证两个方向都不裁切；
-    /// * 3D 把矩形四角与中心的方向夹角取最大值作为包围圆半径，求让该圆落在
-    ///   较窄半视场角内所需的高度；夹角超过半视场时退回最大距离（矩形跨过
-    ///   地平线时无法完整取景）。
+    /// 把矩形四角与中心的方向夹角取最大值作为包围圆半径，求让该圆落在
+    /// 较窄半视场角内所需的高度；夹角超过半视场时退回最大距离（矩形跨过
+    /// 地平线时无法完整取景）。
     pub fn fit_bounds(&mut self, bounds: GeoRect, padding_px: f32) -> Result<(), ViewError> {
         let values = [
             bounds.lon_min,
@@ -873,49 +817,28 @@ impl Viewer {
         let aspect = (self.gpu.width as f64 / self.gpu.height.max(1) as f64).max(0.01);
         let padding = 1.0 + (padding_px.max(0.0) as f64 * 2.0 / self.gpu.height.max(1) as f64);
 
-        let view = match self.mode {
-            SceneMode::Plane => {
-                let half_x = EARTH_RADIUS * ((bounds.lon_max - bounds.lon_min) * 0.5).to_radians();
-                let half_y = EARTH_RADIUS * ((bounds.lat_max - bounds.lat_min) * 0.5).to_radians();
-                let tan_half = (self.plane_camera.fov_y_deg * 0.5).to_radians().tan();
-                let height_y = half_y / tan_half;
-                let height_x = half_x / (aspect * tan_half);
-                ViewState {
-                    mode: SceneMode::Plane,
-                    center,
-                    altitude_m: (height_y.max(height_x) * padding).clamp(
-                        crate::math::camera::PLANE_MIN_HEIGHT,
-                        crate::math::camera::PLANE_MAX_HEIGHT,
-                    ),
-                }
+        let center_unit = crate::math::geo::lonlat_to_unit(center[0], center[1]);
+        let mut theta: f64 = 0.0;
+        for lon in [bounds.lon_min, bounds.lon_max] {
+            for lat in [bounds.lat_min, bounds.lat_max] {
+                let unit = crate::math::geo::lonlat_to_unit(lon, lat);
+                let dot = (center_unit[0] * unit[0]
+                    + center_unit[1] * unit[1]
+                    + center_unit[2] * unit[2])
+                    .clamp(-1.0, 1.0);
+                theta = theta.max(dot.acos());
             }
-            SceneMode::Globe => {
-                let center_unit = crate::math::geo::lonlat_to_unit(center[0], center[1]);
-                let mut theta: f64 = 0.0;
-                for lon in [bounds.lon_min, bounds.lon_max] {
-                    for lat in [bounds.lat_min, bounds.lat_max] {
-                        let unit = crate::math::geo::lonlat_to_unit(lon, lat);
-                        let dot = (center_unit[0] * unit[0]
-                            + center_unit[1] * unit[1]
-                            + center_unit[2] * unit[2])
-                            .clamp(-1.0, 1.0);
-                        theta = theta.max(dot.acos());
-                    }
-                }
-                let half_fov = self.globe_camera.fov_y_deg.to_radians() * 0.5;
-                let half_fov = half_fov.min((half_fov.tan() * aspect).atan());
-                // 让包围圆落在较窄的那个半视场角内。
-                let altitude = if half_fov > theta + 1e-4 {
-                    EARTH_RADIUS * (1.0 / (half_fov - theta).sin() - 1.0)
-                } else {
-                    crate::math::camera::GLOBE_MAX_DISTANCE - EARTH_RADIUS
-                };
-                ViewState {
-                    mode: SceneMode::Globe,
-                    center,
-                    altitude_m: (altitude * padding).max(crate::math::camera::GLOBE_MIN_ALTITUDE),
-                }
-            }
+        }
+        let half_fov = self.globe_camera.fov_y_deg.to_radians() * 0.5;
+        let half_fov = half_fov.min((half_fov.tan() * aspect).atan());
+        let altitude = if half_fov > theta + 1e-4 {
+            EARTH_RADIUS * (1.0 / (half_fov - theta).sin() - 1.0)
+        } else {
+            crate::math::camera::GLOBE_MAX_DISTANCE - EARTH_RADIUS
+        };
+        let view = ViewState {
+            center,
+            altitude_m: (altitude * padding).max(crate::math::camera::GLOBE_MIN_ALTITUDE),
         };
         self.set_view(view)
     }
@@ -1052,25 +975,11 @@ impl Viewer {
         let dx = inertia.velocity_px[0] * decay * dt;
         let dy = inertia.velocity_px[1] * decay * dt;
         match inertia.button {
-            PointerButton::Left => match self.mode {
-                SceneMode::Plane => {
-                    self.plane_camera.pan_pixels(dx, dy, self.gpu.height as f64);
-                    // 平移可能把中心推出经度范围，必须每帧钳制，否则惯性会
-                    // 把地图滚到非法坐标。
-                    self.plane_camera.clamp_center();
-                }
-                SceneMode::Globe => {
-                    self.globe_camera
-                        .orbit_pixels(dx, dy, self.gpu.height as f64);
-                }
-            },
-            PointerButton::Middle => match self.mode {
-                SceneMode::Plane => {
-                    self.plane_camera.drag_height(dy);
-                    self.plane_camera.clamp_height(self.gpu.aspect());
-                }
-                SceneMode::Globe => self.globe_camera.drag_height(dy),
-            },
+            PointerButton::Left => {
+                self.globe_camera
+                    .orbit_pixels(dx, dy, self.gpu.height as f64);
+            }
+            PointerButton::Middle => self.globe_camera.drag_height(dy),
             PointerButton::Right => {}
         }
         self.inertia = Some(inertia);
@@ -1109,7 +1018,6 @@ impl Viewer {
         let altitude =
             flight.start.altitude_m + (flight.target.altitude_m - flight.start.altitude_m) * ease;
         self.apply_view_state(ViewState {
-            mode: flight.target.mode,
             center,
             altitude_m: altitude,
         });
@@ -1402,10 +1310,10 @@ impl Viewer {
         }
         let has_layers = !document.elements().is_empty();
         let plot = if has_imports || !options.demo || mvt_source.is_some() || has_layers {
-            PlotScene::with_document(&gpu, document, options.mode, globe.ellipsoid())
+            PlotScene::with_document(&gpu, document, globe.ellipsoid())
         } else {
-            // 默认运行：沿用内置演示文档，行为与历史版本完全一致。
-            PlotScene::new(&gpu, options.mode, globe.ellipsoid())
+            // 默认运行：沿用内置演示文档。
+            PlotScene::new(&gpu, globe.ellipsoid())
         };
         let mvt = mvt_source.map(|source| {
             let layer = MvtLayer::new_with_style(source, options.mvt_max_tiles, options.mvt_style);
@@ -1457,7 +1365,6 @@ impl Viewer {
         let mut viewer = Self {
             gpu,
             tiles,
-            plane: PlaneScene::default(),
             globe,
             plot,
             icons,
@@ -1478,15 +1385,12 @@ impl Viewer {
             box_anchor: None,
             shift: false,
             hold_selection_box: false,
-            plane_camera: PlaneCamera::default(),
             globe_camera: GlobeCamera::default(),
-            mode: options.mode,
             base_shapes,
             icon_demo: options.demo,
             cursor: None,
             drag_button: None,
             globe_grab: None,
-            plot_copies: 1,
             icon_library,
             icon_atlas,
             zoom_ease: None,
@@ -1501,7 +1405,6 @@ impl Viewer {
             // 任何相机改动都会在第一次 `update` 里产生一条 CameraChanged，
             // 而不是被去重逻辑吞掉。真实值在函数末尾用 `view_state()` 覆盖。
             last_event_view: ViewState {
-                mode: options.mode,
                 center: [120.0, 30.0],
                 altitude_m: 9_000_000.0,
             },
@@ -1515,124 +1418,63 @@ impl Viewer {
         };
 
         if let Some([lon, lat]) = options.center {
-            // 脚本化初始中心：让验收运行无需鼠标就能对准跨日期变更线的接缝或
-            // 极区。跨模式只搬运“方向”：地球相机保留自己的距离，因此
-            // `--center` 永远不会改变视点高度。
-            viewer.plane_camera.center_lon = lon;
-            viewer.plane_camera.center_lat = lat;
-            viewer.plane_camera.clamp_center();
-            viewer.globe_camera.yaw_deg = viewer.plane_camera.center_lon;
-            viewer.globe_camera.pitch_deg = viewer.plane_camera.center_lat.clamp(-85.0, 85.0);
+            viewer.globe_camera.yaw_deg = lon;
+            viewer.globe_camera.pitch_deg = lat.clamp(-85.0, 85.0);
             log::info!(
                 "scripted centre -> {:.4}E {:.4}N",
-                viewer.plane_camera.center_lon,
-                viewer.plane_camera.center_lat
+                viewer.globe_camera.yaw_deg,
+                viewer.globe_camera.pitch_deg
             );
         }
 
         if options.zoom != 0 {
-            // 验收用的脚本化滚轮缩放：在第一帧之前应用，让截图与拾取共享同一份
-            // 相机状态（否则首帧可能先渲染“未缩放”的画面）。
             let steps = options.zoom as f32;
             let screen = [viewer.gpu.width as f64, viewer.gpu.height as f64];
             let cursor = options
                 .zoom_at
                 .unwrap_or([screen[0] * 0.5, screen[1] * 0.5]);
-            // 缩小时仍要遵守 360° 经度限制，因此先记下光标下的世界坐标，缩放
-            // 之后再读一次做对比日志。
-            let before = match viewer.mode {
-                SceneMode::Plane => Some(viewer.plane_camera.world_point_at(cursor, screen)),
-                SceneMode::Globe => None,
-            };
-            match viewer.mode {
-                SceneMode::Plane => {
-                    // 缩小的脚本运行同样遵守 360° 经度限制，因此截图展示的是
-                    // 用户真会看到的画面。
-                    viewer
-                        .plane_camera
-                        .zoom_wheel_at(steps, cursor, screen, viewer.gpu.aspect());
-                }
-                SceneMode::Globe => {
-                    // 先拾取光标下的地表点，以它为锚点缩放，再报告同一个点在
-                    // 缩放后落到的像素：两个像素必须一致，日志即断言。
-                    let ellipsoid = viewer.globe.ellipsoid();
-                    let aspect = viewer.gpu.aspect();
-                    let anchor = viewer
-                        .globe_camera
-                        .surface_point_at(cursor, screen, aspect, ellipsoid);
-                    let before_pixel = anchor.and_then(|point| {
-                        viewer
-                            .globe_camera
-                            .project_point(point, aspect, screen, ellipsoid)
-                    });
-                    viewer
-                        .globe_camera
-                        .zoom_wheel_at(steps, cursor, screen, aspect, ellipsoid);
-                    if let (Some(anchor), Some(before_pixel)) = (anchor, before_pixel) {
-                        let after_pixel = viewer
-                            .globe_camera
-                            .project_point(anchor, aspect, screen, ellipsoid);
-                        let (anchor_lon, anchor_lat, _anchor_height) =
-                            ellipsoid.to_geodetic(anchor);
-                        log::info!(
-                            "scripted 3D zoom {:+} at ({:.0},{:.0}): anchor {:.4}E {:.4}N, pixel ({:.1},{:.1}) \
-                             before and ({:.1},{:.1}) after, distance {:.0} m",
-                            options.zoom,
-                            cursor[0],
-                            cursor[1],
-                            anchor_lon,
-                            anchor_lat,
-                            before_pixel[0],
-                            before_pixel[1],
-                            after_pixel.map(|pixel| pixel[0]).unwrap_or(f64::NAN),
-                            after_pixel.map(|pixel| pixel[1]).unwrap_or(f64::NAN),
-                            viewer.globe_camera.distance
-                        );
-                    }
-                }
-            }
-            if let Some(before) = before {
-                let after = viewer.plane_camera.world_point_at(cursor, screen);
-                // 锚点是绝对平面坐标，当接缝落在两次读数之间时，两者只相差
-                // 一个周长；必须按模周长比较，否则日志看起来像“锚点跑了”。
-                let wrap = |x: f64| {
-                    let wrapped = x.rem_euclid(EARTH_CIRCUMFERENCE);
-                    if wrapped > EARTH_CIRCUMFERENCE * 0.5 {
-                        wrapped - EARTH_CIRCUMFERENCE
-                    } else {
-                        wrapped
-                    }
-                };
+            let ellipsoid = viewer.globe.ellipsoid();
+            let aspect = viewer.gpu.aspect();
+            let anchor = viewer
+                .globe_camera
+                .surface_point_at(cursor, screen, aspect, ellipsoid);
+            let before_pixel = anchor.and_then(|point| {
+                viewer
+                    .globe_camera
+                    .project_point(point, aspect, screen, ellipsoid)
+            });
+            viewer
+                .globe_camera
+                .zoom_wheel_at(steps, cursor, screen, aspect, ellipsoid);
+            if let (Some(anchor), Some(before_pixel)) = (anchor, before_pixel) {
+                let after_pixel = viewer
+                    .globe_camera
+                    .project_point(anchor, aspect, screen, ellipsoid);
+                let (anchor_lon, anchor_lat, _anchor_height) = ellipsoid.to_geodetic(anchor);
                 log::info!(
-                    "scripted zoom {:+} at ({:.0},{:.0}) -> 2D height {:.0} m; the world point under the \
-                     cursor is ({:.0}, {:.0}) m before and ({:.0}, {:.0}) m after",
+                    "scripted 3D zoom {:+} at ({:.0},{:.0}): anchor {:.4}E {:.4}N, pixel ({:.1},{:.1}) before and ({:.1},{:.1}) after, distance {:.0} m",
                     options.zoom,
                     cursor[0],
                     cursor[1],
-                    viewer.plane_camera.height,
-                    wrap(before[0]),
-                    before[1],
-                    wrap(after[0]),
-                    after[1]
+                    anchor_lon,
+                    anchor_lat,
+                    before_pixel[0],
+                    before_pixel[1],
+                    after_pixel.map(|pixel| pixel[0]).unwrap_or(f64::NAN),
+                    after_pixel.map(|pixel| pixel[1]).unwrap_or(f64::NAN),
+                    viewer.globe_camera.distance
                 );
             }
-            log::info!(
-                "scripted zoom {:+} -> 2D height {:.0} m, 3D distance {:.0} m",
-                options.zoom,
-                viewer.plane_camera.height,
-                viewer.globe_camera.distance
-            );
         }
 
         log::info!(
-            "viewer ready: mode {}, {}x{}, icon instances {}, draw calls {} (base + plot fill/line/point + icons); \
+            "viewer ready: {}x{}, icon instances {}, draw calls {} (globe + plot + icons); \
              globe LOD {} ({} vertex / {} index buffer slots); vector plot {} fill triangles, {} line segments, {} point markers; \
              plot document: {} shapes",
-            viewer.mode.label(),
             viewer.gpu.width,
             viewer.gpu.height,
             ICON_COUNT,
-            Renderer::draw_calls(viewer.mode, viewer.plot_copies(), viewer.plot.draw_calls()),
+            Renderer::draw_calls(viewer.plot.draw_calls()),
             viewer.globe.config.label(),
             GlobeScene::max_vertices(),
             GlobeScene::max_indices(),
@@ -1666,84 +1508,22 @@ impl Viewer {
         self.target = OffscreenTarget::new(&self.gpu.device, width, height, self.gpu.format);
     }
 
-    /// 切换到 `mode`。已在该模式时为空操作；相机状态会被搬运过去，让 Tab 像
-    /// “换个视角”而不是“重置”。
-    ///
-    /// 副作用（顺序有意义）：
-    ///
-    /// 1. 提交进行中的图形拖拽——它属于旧模式的交互，必须成为一个完整的撤销
-    ///    步骤，而不是被丢弃；
-    /// 2. 丢弃滚轮缓动——缓动锚点属于旧相机；
-    /// 3. 在两台相机之间搬运中心/高度；
-    /// 4. 清空 3D 抓地锚点（地表点在平面模式下没有意义）。
-    pub fn set_mode(&mut self, mode: SceneMode) {
-        if self.mode == mode {
-            return;
-        }
-        // 模式切换会中断图形拖拽的缩放/平移手感；把已经发生的位移提交掉，
-        // 这样它仍然恰好是一个撤销步骤。
-        if let Some(id) = self.plot.end_drag() {
-            log::info!(
-                "plot: drag of shape {} committed by the mode switch",
-                id.raw()
-            );
-        }
-        // 缓动缩放属于即将被替换的旧相机。
-        self.zoom_ease = None;
-        match mode {
-            SceneMode::Globe => {
-                self.globe_camera = GlobeCamera::from_plane(&self.plane_camera);
-            }
-            SceneMode::Plane => {
-                self.globe_camera.apply_to_plane(&mut self.plane_camera);
-            }
-        }
-        self.mode = mode;
-        self.globe_grab = None;
-        let eye = match self.mode {
-            SceneMode::Plane => self.plane_camera.height,
-            SceneMode::Globe => self.globe_camera.altitude(),
-        };
-        log::info!(
-            "switched to {} (center {:.3}, {:.3}, eye {:.0} m)",
-            self.mode.label(),
-            self.plane_camera.center_lon,
-            self.plane_camera.center_lat,
-            eye
-        );
-    }
-
-    /// 在 2D/3D 之间切换（按 [`SceneMode::next`] 的顺序）。
-    pub fn toggle_mode(&mut self) {
-        self.set_mode(self.mode.next());
-    }
-
-    /// 当前场景模式。
-    pub fn mode(&self) -> SceneMode {
-        self.mode
-    }
-
     /// 当前模式下的世界→像素映射，使用的正是下一帧将要渲染的那份相机状态。
     ///
     /// 返回 `Option` 是为了向前兼容“没有屏幕”的场景；当前实现总是 `Some`，
     /// 因此调用方可以 `expect`，但脚本路径仍按 `Option` 处理以免未来退化。
     ///
-    /// 2D 使用标绘锚点平面 + 平面相机，3D 使用地球相机 + 椭球；两者都考虑了
+    /// 使用地球相机 + 椭球，考虑了
     /// 视口宽高比，所以拾取与绘制使用同一套投影。
     pub fn projection(&self) -> Option<ScreenProjection> {
         let ellipsoid = self.globe.ellipsoid();
         let screen = [self.gpu.width as f32, self.gpu.height as f32];
-        Some(match self.mode {
-            SceneMode::Plane => ScreenProjection::plane(
-                self.plot.anchor_plane,
-                &self.plane_camera,
-                self.gpu.aspect(),
-                screen,
-            ),
-            SceneMode::Globe => {
-                ScreenProjection::globe(&self.globe_camera, ellipsoid, self.gpu.aspect(), screen)
-            }
-        })
+        Some(ScreenProjection::globe(
+            &self.globe_camera,
+            ellipsoid,
+            self.gpu.aspect(),
+            screen,
+        ))
     }
 
     /// 选中集在屏幕上的包围盒，用于摆放缩放/旋转控制柄。
@@ -2055,19 +1835,16 @@ impl Viewer {
     ///
     /// 图标不在这里排版：它们由独立的 PNG 图集和 `PlotIconPass` 绘制。
     ///
-    /// 参数：`camera` 是当前模式的标绘相机，`copies` 是 2D 世界拷贝偏移，
+    /// 参数：`camera` 是当前标绘相机，
     /// `screen` 是视口像素尺寸。`label_boxes` 在函数返回时与本次排版一致，
     /// 因此下一次 `mouse_down` 能按屏幕位置抓到标签。
     ///
     /// 排版每帧都做，但文本形状按字符串缓存、图集只在脏时上传，所以稳定画面下
     /// 的每帧成本主要是遍历可见元素。
-    fn refresh_labels(&mut self, camera: &PlotCamera, copies: &[f64], screen: [f32; 2]) {
+    fn refresh_labels(&mut self, camera: &PlotCamera, screen: [f32; 2]) {
         let mut frame = labels::layout(
             self.plot.document(),
             camera,
-            copies,
-            self.plot.anchor_plane,
-            self.mode,
             self.globe.ellipsoid(),
             screen,
             &mut self.text,
@@ -2094,14 +1871,11 @@ impl Viewer {
         self.renderer.text.upload(&self.gpu, &frame.instances);
     }
 
-    fn refresh_plot_icons(&mut self, camera: &PlotCamera, copies: &[f64], screen: [f32; 2]) {
+    fn refresh_plot_icons(&mut self, camera: &PlotCamera, screen: [f32; 2]) {
         let instances = labels::collect_icon_instances(
             self.plot.document(),
             &self.icon_atlas,
             camera,
-            copies,
-            self.plot.anchor_plane,
-            self.mode,
             self.globe.ellipsoid(),
             screen,
         );
@@ -2206,20 +1980,13 @@ impl Viewer {
     fn current_plot_camera(&self) -> PlotCamera {
         let screen = [self.gpu.width as f32, self.gpu.height as f32];
         let aspect = self.gpu.aspect();
-        match self.mode {
-            SceneMode::Plane => self.plot.camera_plane(&self.plane_camera, aspect, screen),
-            SceneMode::Globe => {
-                let view = self.globe_camera.view(aspect, self.globe.ellipsoid());
-                self.plot.camera_globe(&view, screen)
-            }
-        }
+        let view = self.globe_camera.view(aspect, self.globe.ellipsoid());
+        self.plot.camera_globe(&view, screen)
     }
 
-    /// 把经纬度投影成像素，用于拾取；2D 会依次尝试每个世界拷贝。
+    /// 把经纬度投影成像素，用于拾取。
     ///
-    /// 2D 地图在接缝附近同时存在 −1/0/+1 三个拷贝，图形可能画在相邻拷贝里，
-    /// 因此命中测试必须把三个偏移都试一遍（`find_map` 取第一个落在屏幕内的）。
-    /// 3D 只有一份，偏移恒为零。
+    /// 地表点投影到像素，落在屏幕外时返回 `None`。
     ///
     /// 边界条件：`w <= 1e-6` 表示点在相机后方，返回 `None`；投影结果非有限或
     /// 落在屏幕外同样返回 `None`——宁可判“不可见”，也不要产生坐标溢出后的
@@ -2229,43 +1996,23 @@ impl Viewer {
     /// 而屏幕投影是单拷贝的；这里显式展开矩阵乘法正是为了能逐拷贝判定可见性。
     fn project_lonlat(&self, lonlat: [f64; 2], camera: &PlotCamera) -> Option<[f32; 2]> {
         let screen = camera.screen;
-        let world = match self.mode {
-            SceneMode::Plane => {
-                let point = crate::math::geo::lonlat_to_plane(lonlat[0], lonlat[1]);
-                [
-                    (point[0] - self.plot.anchor_plane[0]) as f32,
-                    (point[1] - self.plot.anchor_plane[1]) as f32,
-                    0.0,
-                ]
-            }
-            SceneMode::Globe => {
-                let point = self.globe.ellipsoid().point(lonlat[0], lonlat[1], 320.0);
-                [point[0] as f32, point[1] as f32, point[2] as f32]
-            }
-        };
-        let circumference = crate::math::geo::EARTH_CIRCUMFERENCE as f32;
-        let offsets = match self.mode {
-            SceneMode::Plane => [-circumference, 0.0, circumference],
-            SceneMode::Globe => [0.0, 0.0, 0.0],
-        };
-        offsets.into_iter().find_map(|offset| {
-            let clip =
-                camera.view_proj * glam::Vec4::new(world[0] + offset, world[1], world[2], 1.0);
-            if clip.w <= 1.0e-6 {
-                return None;
-            }
-            let pixel = [
-                (clip.x / clip.w * 0.5 + 0.5) * screen[0],
-                (0.5 - clip.y / clip.w * 0.5) * screen[1],
-            ];
-            (pixel[0].is_finite()
-                && pixel[1].is_finite()
-                && pixel[0] >= 0.0
-                && pixel[0] <= screen[0]
-                && pixel[1] >= 0.0
-                && pixel[1] <= screen[1])
-                .then_some(pixel)
-        })
+        let point = self.globe.ellipsoid().point(lonlat[0], lonlat[1], 320.0);
+        let world = [point[0] as f32, point[1] as f32, point[2] as f32];
+        let clip = camera.view_proj * glam::Vec4::new(world[0], world[1], world[2], 1.0);
+        if clip.w <= 1.0e-6 {
+            return None;
+        }
+        let pixel = [
+            (clip.x / clip.w * 0.5 + 0.5) * screen[0],
+            (0.5 - clip.y / clip.w * 0.5) * screen[1],
+        ];
+        (pixel[0].is_finite()
+            && pixel[1].is_finite()
+            && pixel[0] >= 0.0
+            && pixel[0] <= screen[0]
+            && pixel[1] >= 0.0
+            && pixel[1] <= screen[1])
+            .then_some(pixel)
     }
 
     /// `point` 下最上层的元素（先看标签框，再看图形）。
@@ -2412,11 +2159,9 @@ impl Viewer {
         let lonlat = projection
             .as_ref()
             .and_then(|projection| projection.pixel_to_lonlat(point));
-        let plane_m = lonlat.map(|[lon, lat]| lonlat_to_plane(lon, lat));
         let pointer = MenuPointer {
             screen_px: point,
             lonlat,
-            plane_m,
         };
 
         let ctx = MenuContext {
@@ -2425,7 +2170,6 @@ impl Viewer {
             selection,
             pointer,
             modifiers,
-            mode: self.mode,
             capabilities: self.menu_capabilities.clone(),
             viewport: [self.gpu.width as f32, self.gpu.height as f32],
         };
@@ -2723,55 +2467,25 @@ impl Viewer {
             // 必须丢弃，否则两套相机修改会互相“抢方向盘”。
             self.zoom_ease = None;
             match button {
-                PointerButton::Left => match self.mode {
-                    SceneMode::Plane => {
-                        self.plane_camera.pan_pixels(dx, dy, self.gpu.height as f64);
-                        log::debug!(
-                            "pan dx={dx:.1} -> centre {:.4}E {:.4}N height {:.0} m",
-                            self.plane_camera.center_lon,
-                            self.plane_camera.center_lat,
-                            self.plane_camera.height
-                        );
+                PointerButton::Left => {
+                    let screen = [self.gpu.width as f64, self.gpu.height as f64];
+                    let cursor64 = [x as f64, y as f64];
+                    let recentered = self.globe_grab.is_some_and(|anchor| {
+                        self.globe_camera.try_recenter_on(
+                            anchor,
+                            cursor64,
+                            screen,
+                            self.gpu.aspect(),
+                            self.globe.ellipsoid(),
+                        )
+                    });
+                    if !recentered {
+                        self.globe_grab = None;
+                        self.globe_camera
+                            .orbit_pixels(dx, dy, self.gpu.height as f64);
                     }
-                    SceneMode::Globe => {
-                        // 用光标“拖动地表点”。固定的“度/像素”速率不可能准确，
-                        // 因为投影比例会随视点高度与离圆盘中心的距离变化；解算
-                        // 锚点才能让地形真正跟着鼠标。锚点离开可见圆盘（转到
-                        // 地平线后、超过俯仰限制）时退回按投影速率旋转。
-                        //
-                        // 每次求解失败都会清空 `globe_grab`，所以后续移动不会再
-                        // 尝试“追一个已经不可见的点”，而是稳定地按角速度环绕。
-                        let screen = [self.gpu.width as f64, self.gpu.height as f64];
-                        let cursor64 = [x as f64, y as f64];
-                        let recentered = self.globe_grab.is_some_and(|anchor| {
-                            self.globe_camera.try_recenter_on(
-                                anchor,
-                                cursor64,
-                                screen,
-                                self.gpu.aspect(),
-                                self.globe.ellipsoid(),
-                            )
-                        });
-                        if !recentered {
-                            self.globe_grab = None;
-                            self.globe_camera
-                                .orbit_pixels(dx, dy, self.gpu.height as f64);
-                        }
-                        log::debug!(
-                            "orbit dx={dx:.1} dy={dy:.1} grabbed={} -> yaw {:.2} pitch {:.2}",
-                            self.globe_grab.is_some(),
-                            self.globe_camera.yaw_deg,
-                            self.globe_camera.pitch_deg
-                        );
-                    }
-                },
-                PointerButton::Middle => match self.mode {
-                    SceneMode::Plane => {
-                        self.plane_camera.drag_height(dy);
-                        self.plane_camera.clamp_height(self.gpu.aspect());
-                    }
-                    SceneMode::Globe => self.globe_camera.drag_height(dy),
-                },
+                }
+                PointerButton::Middle => self.globe_camera.drag_height(dy),
                 PointerButton::Right => {}
             }
         }
@@ -2861,16 +2575,12 @@ impl Viewer {
             // 普通左键：先拾取/选择，再交给标绘层决定是否开始拖图形。
             self.select_at([x, y]);
             self.press_plot([x, y]);
-            if self.mode == SceneMode::Globe {
-                // 抓住按下处的地表，让拖拽能带着它跟随光标，而不是按猜测的
-                // 角速度旋转。靠近边缘时放弃抓取（反解会不稳定）。
-                let ellipsoid = self.globe.ellipsoid();
-                let screen = [self.gpu.width as f64, self.gpu.height as f64];
-                self.globe_grab = self
-                    .globe_camera
-                    .surface_point_at([x as f64, y as f64], screen, self.gpu.aspect(), ellipsoid)
-                    .filter(|point| !self.globe_camera.anchor_is_near_limb(*point, ellipsoid));
-            }
+            let ellipsoid = self.globe.ellipsoid();
+            let screen = [self.gpu.width as f64, self.gpu.height as f64];
+            self.globe_grab = self
+                .globe_camera
+                .surface_point_at([x as f64, y as f64], screen, self.gpu.aspect(), ellipsoid)
+                .filter(|point| !self.globe_camera.anchor_is_near_limb(*point, ellipsoid));
         }
         // 兜底：没有命中任何控制柄时，这次按下就是一次相机拖拽。
         self.drag_button = Some(button);
@@ -2910,7 +2620,7 @@ impl Viewer {
     /// 3. 框选：生成矩形，面积大于 2x2 像素才算框选，否则按点击处理；
     /// 4. 标签拖拽：只记日志；
     /// 5. 图形拖拽：提交（`release_plot`）；
-    /// 6. 相机手势：记录 2D/3D 的最终视点高度。
+    /// 6. 相机手势：记录最终视点高度。
     ///
     /// 之后若启用惯性且没有抓住图形，会按最后的指针速度启动衰减滑动；最后统一
     /// 推送一次 [`ViewerEvent::Clicked`]。
@@ -3005,20 +2715,10 @@ impl Viewer {
             self.globe_grab = None;
         } else if button == PointerButton::Middle {
             // 记录一条日志，便于脚本化中键拖拽在控制台核对最终视点高度。
-            match self.mode {
-                SceneMode::Plane => {
-                    log::info!(
-                        "middle drag: 2D eye height {:.0} m",
-                        self.plane_camera.height
-                    )
-                }
-                SceneMode::Globe => {
-                    log::info!(
-                        "middle drag: 3D eye altitude {:.0} m",
-                        self.globe_camera.altitude()
-                    )
-                }
-            }
+            log::info!(
+                "middle drag: 3D eye altitude {:.0} m",
+                self.globe_camera.altitude()
+            );
         }
         if self.animation.inertia
             && matches!(button, PointerButton::Left | PointerButton::Middle)
@@ -3051,10 +2751,10 @@ impl Viewer {
     ///
     /// 参数：
     /// * `lines`：滚轮格数，先经 [`wheel_notches`] 做突发钳制；
-    /// * `cursor`：锚点像素；2D 保住该点下的地理坐标，3D 尽力而为（锚点不可解
+    /// * `cursor`：锚点像素；尽力保住该点下的地表坐标（锚点不可解
     ///   或在边缘时退化为纯缩放）。
     ///
-    /// 若已有一个缓动在进行，新的目标基于**上一个目标**（`ease.plane_height` /
+    /// 若已有一个缓动在进行，新的目标基于**上一个目标**（`ease.globe_distance`）
     /// `ease.globe_distance`）而不是当前视点，这样快速连续滚动不会因为缓动滞后
     /// 而“吃掉”格数。
     ///
@@ -3069,75 +2769,40 @@ impl Viewer {
         let screen = [self.gpu.width as f64, self.gpu.height as f64];
         let cursor64 = [cursor[0] as f64, cursor[1] as f64];
         let aspect = self.gpu.aspect();
-        match self.mode {
-            SceneMode::Plane => {
-                // 2D：记录锚点的平面坐标与目标高度。`probe` 是一台“试算相机”，
-                // 只在副本上滚一格以得到目标高度，不污染真实相机。
-                let anchor = self.plane_camera.world_point_at(cursor64, screen);
-                let base = self
-                    .zoom_ease
-                    .as_ref()
-                    .and_then(|ease| ease.plane_height)
-                    .unwrap_or(self.plane_camera.height);
-                let mut probe = self.plane_camera.clone();
-                probe.height = base;
-                probe.zoom_wheel(lines);
-                probe.clamp_height(aspect);
-                let here = self.plane_camera.height;
-                self.zoom_ease = Some(ZoomEase {
-                    cursor,
-                    started: Instant::now(),
-                    plane_start: Some(here),
-                    globe_start: None,
-                    plane_anchor: Some(anchor),
-                    globe_anchor: None,
-                    plane_height: Some(probe.height),
-                    globe_distance: None,
-                });
-            }
-            SceneMode::Globe => {
-                // 3D：锚点只在“离地平线足够远”时成立；边缘处反解不稳定，宁可
-                // 放弃锚定只做缩放。
-                let anchor = self
+        let anchor = self
+            .globe_camera
+            .surface_point_at(cursor64, screen, aspect, self.globe.ellipsoid())
+            .filter(|point| {
+                !self
                     .globe_camera
-                    .surface_point_at(cursor64, screen, aspect, self.globe.ellipsoid())
-                    .filter(|point| {
-                        !self
-                            .globe_camera
-                            .anchor_is_near_limb(*point, self.globe.ellipsoid())
-                    });
-                let base = self
-                    .zoom_ease
-                    .as_ref()
-                    .and_then(|ease| ease.globe_distance)
-                    .unwrap_or(self.globe_camera.distance);
-                let mut probe = self.globe_camera.clone();
-                probe.distance = base;
-                probe.zoom_wheel(lines);
-                let here = self.globe_camera.distance;
-                log::debug!(
-                    "wheel {lines:+.1} at ({cursor64:.0?}), screen {screen:.0?}, anchor {}",
-                    anchor.map_or_else(
-                        || "none".to_string(),
-                        |point| format!(
-                            "{:.4}E {:.4}N",
-                            self.globe.ellipsoid().to_geodetic(point).0,
-                            self.globe.ellipsoid().to_geodetic(point).1
-                        )
-                    )
-                );
-                self.zoom_ease = Some(ZoomEase {
-                    cursor,
-                    started: Instant::now(),
-                    plane_start: None,
-                    globe_start: Some(here),
-                    plane_anchor: None,
-                    globe_anchor: anchor,
-                    plane_height: None,
-                    globe_distance: Some(probe.distance),
-                });
-            }
-        }
+                    .anchor_is_near_limb(*point, self.globe.ellipsoid())
+            });
+        let base = self
+            .zoom_ease
+            .as_ref()
+            .map(|ease| ease.globe_distance)
+            .unwrap_or(self.globe_camera.distance);
+        let mut probe = self.globe_camera.clone();
+        probe.distance = base;
+        probe.zoom_wheel(lines);
+        log::debug!(
+            "wheel {lines:+.1} at ({cursor64:.0?}), screen {screen:.0?}, anchor {}",
+            anchor.map_or_else(
+                || "none".to_string(),
+                |point| format!(
+                    "{:.4}E {:.4}N",
+                    self.globe.ellipsoid().to_geodetic(point).0,
+                    self.globe.ellipsoid().to_geodetic(point).1
+                )
+            )
+        );
+        self.zoom_ease = Some(ZoomEase {
+            cursor,
+            started: Instant::now(),
+            globe_start: self.globe_camera.distance,
+            globe_anchor: anchor,
+            globe_distance: probe.distance,
+        });
     }
 
     /// 把滚轮缓动推进到 `now`，时钟走完后清除它。
@@ -3164,65 +2829,31 @@ impl Viewer {
         let screen = [self.gpu.width as f64, self.gpu.height as f64];
         let cursor = [ease.cursor[0] as f64, ease.cursor[1] as f64];
         let aspect = self.gpu.aspect();
-        match self.mode {
-            SceneMode::Plane => {
-                if let (Some(start), Some(target)) = (ease.plane_start, ease.plane_height) {
-                    self.plane_camera.height = glide_value(start, target, progress);
-                    self.plane_camera.clamp_height(aspect);
-                    if let Some(anchor) = ease.plane_anchor {
-                        self.plane_camera.recenter_on(anchor, cursor, screen);
-                        if settled {
-                            let here = self.plane_camera.world_point_at(cursor, screen);
-                            log::debug!(
-                                "2D glide settled at height {:.0} m, anchor ({:.0}, {:.0}) m -> ({:.0}, {:.0}) m",
-                                self.plane_camera.height,
-                                anchor[0],
-                                anchor[1],
-                                here[0],
-                                here[1]
-                            );
-                        }
-                    }
-                }
-            }
-            SceneMode::Globe => {
-                if let (Some(start), Some(target)) = (ease.globe_start, ease.globe_distance) {
-                    let before = (
-                        self.globe_camera.distance,
-                        self.globe_camera.yaw_deg,
-                        self.globe_camera.pitch_deg,
-                    );
-                    // 插值“视点高度”而不是“轨道距离”：距离里含地球半径，
-                    // 按距离做等比插值会让每帧都分到约 R 倍的比例份额，近地面
-                    // 时步长明显失真。
-                    let altitude = glide_value(
-                        (start - EARTH_RADIUS).max(1.0),
-                        (target - EARTH_RADIUS).max(1.0),
-                        progress,
-                    );
-                    self.globe_camera.distance = EARTH_RADIUS + altitude;
-                    if let Some(anchor) = ease.globe_anchor {
-                        self.globe_camera.recenter_on(
-                            anchor,
-                            cursor,
-                            screen,
-                            aspect,
-                            self.globe.ellipsoid(),
-                        );
-                    }
-                    log::debug!(
-                        "zoom glide {:.0} -> {:.0} at {:.0} ms: distance {:.0} -> {:.0}, yaw {:+.3} pitch {:+.3}",
-                        before.0,
-                        self.globe_camera.distance,
-                        elapsed * 1000.0,
-                        start,
-                        target,
-                        self.globe_camera.yaw_deg - before.1,
-                        self.globe_camera.pitch_deg - before.2
-                    );
-                }
-            }
+        let before = (
+            self.globe_camera.distance,
+            self.globe_camera.yaw_deg,
+            self.globe_camera.pitch_deg,
+        );
+        let altitude = glide_value(
+            (ease.globe_start - EARTH_RADIUS).max(1.0),
+            (ease.globe_distance - EARTH_RADIUS).max(1.0),
+            progress,
+        );
+        self.globe_camera.distance = EARTH_RADIUS + altitude;
+        if let Some(anchor) = ease.globe_anchor {
+            self.globe_camera
+                .recenter_on(anchor, cursor, screen, aspect, self.globe.ellipsoid());
         }
+        log::debug!(
+            "zoom glide {:.0} -> {:.0} at {:.0} ms: distance {:.0} -> {:.0}, yaw {:+.3} pitch {:+.3}",
+            before.0,
+            self.globe_camera.distance,
+            elapsed * 1000.0,
+            ease.globe_start,
+            ease.globe_distance,
+            self.globe_camera.yaw_deg - before.1,
+            self.globe_camera.pitch_deg - before.2
+        );
         if !settled {
             self.zoom_ease = Some(ease);
         }
@@ -3251,18 +2882,6 @@ impl Viewer {
     /// 返回 `false`——这正是把退出决策留给宿主的机制。
     pub fn key_down(&mut self, key: ViewerKey) -> bool {
         match key {
-            ViewerKey::Tab => {
-                self.toggle_mode();
-                true
-            }
-            ViewerKey::Plane => {
-                self.set_mode(SceneMode::Plane);
-                true
-            }
-            ViewerKey::Globe => {
-                self.set_mode(SceneMode::Globe);
-                true
-            }
             ViewerKey::Delete => {
                 self.delete_selected_plot();
                 true
@@ -3321,134 +2940,39 @@ impl Viewer {
         let gpu = &self.gpu;
         self.tiles.upload_ready(gpu);
         let screen = [gpu.width as f32, gpu.height as f32];
-        match self.mode {
-            SceneMode::Plane => {
-                // 缩小下限取决于视口宽高比，而宽高比会随 resize 变化；因此每帧
-                // 在布局前重新钳制，而不是只在输入路径上做。
-                self.plane_camera.clamp_height(gpu.aspect());
-                self.plane.update(
-                    &self.plane_camera,
-                    &mut self.tiles,
-                    gpu.aspect(),
-                    gpu.height as f64,
-                );
-                self.renderer.upload_tiles(gpu, &self.plane);
-                if self.icon_demo {
-                    self.icons.update(gpu, &self.plane_camera, time);
-                    self.renderer.set_icon_count(ICON_COUNT);
-                } else {
-                    self.renderer.set_icon_count(0);
-                }
-                let view_proj = self.plane_camera.view_proj(gpu.aspect());
-                self.renderer
-                    .set_plane_camera(gpu, view_proj, self.plane_camera.eye());
-                // MVT：平面场景发布它的可见瓦片 id；叠加层变化时整体替换文档，
-                // 下面的 `plot.update` 会在同一帧重建三个批次，因此不会出现
-                // “文档换了但几何还是旧的”一帧。
-                if let Some(mvt) = self.mvt.as_mut()
-                    && mvt.update(self.plane.visible_ids())
-                {
-                    sync_mvt_plot(mvt, &self.base_shapes, &mut self.plot);
-                }
-                // 标绘几何是“锚定”的而不是相机相对的，所以除非模式变化，重建
-                // 是空操作；每帧只重写共享的标绘 uniform。
-                self.plot
-                    .update(gpu, SceneMode::Plane, self.globe.ellipsoid());
-                // 图像填充：把文档里第一个图案绑定到渲染器。只支持一个活动
-                // 图案是有意的限制——图集页有限，多图案会让“替换位图”语义
-                // 变复杂；需要多个图案时应扩展文档模型而不是这里。
-                if let Some((id, image)) = self.plot.document().first_image_pattern() {
-                    self.renderer.set_plot_image(gpu, id, image);
-                }
-                // 2D 世界拷贝：接缝两侧的图形需要在多个偏移处各画一份。偏移
-                // 数量决定 `plot_copies`，而 0 意味着“本帧完全看不到标绘”，
-                // 此时绘制阶段必须跳过——把它钳到 1 会留下陈旧 uniform 并在
-                // 屏幕边缘画出演示图形。
-                let offsets = self
-                    .plot
-                    .plane_copy_offsets(&self.plane_camera, gpu.aspect());
-                log::debug!(
-                    "plot offsets {:?} for centre {:.4}E {:.4}N at height {:.0} m (bounds {:?})",
-                    offsets,
-                    self.plane_camera.center_lon,
-                    self.plane_camera.center_lat,
-                    self.plane_camera.height,
-                    self.plot.plane_x_bounds()
-                );
-                let cameras: Vec<_> = offsets
-                    .iter()
-                    .map(|offset| {
-                        self.plot
-                            .camera_plane_at(&self.plane_camera, gpu.aspect(), screen, *offset)
-                    })
-                    .collect();
-                self.plot_copies = cameras.len();
-                self.renderer.set_plot_cameras(gpu, &cameras);
-                // 标签只排一次，用第一个拷贝的相机即可：标签本身不重复绘制，
-                // 重复会让同一标签在接缝处出现两次。
-                let label_camera = cameras.first();
-                match label_camera {
-                    Some(camera) => {
-                        self.refresh_labels(camera, &offsets, screen);
-                        self.refresh_plot_icons(camera, &offsets, screen);
-                    }
-                    None => {
-                        let camera = self.plot.camera_plane_at(
-                            &self.plane_camera,
-                            gpu.aspect(),
-                            screen,
-                            0.0,
-                        );
-                        self.refresh_labels(&camera, &offsets, screen);
-                        self.refresh_plot_icons(&camera, &offsets, screen);
-                    }
-                }
-            }
-            SceneMode::Globe => {
-                // 视图矩阵与 LOD 遍历都使用场景的椭球；uniform 里的 `f64`
-                // 乘积只在这里一次性舍入到 `f32`（见 `GlobeView`），绝不把
-                // “视点减目标”放进 `f32` 计算，否则高空会有明显抖动。
-                let view = self.globe_camera.view(gpu.aspect(), self.globe.ellipsoid());
-                self.globe.update(
-                    gpu,
-                    &self.globe_camera,
-                    &mut self.tiles,
-                    gpu.aspect(),
-                    gpu.height as f64,
-                );
-                // 地球锚定图标：用切线基 + 三轴局部旋转，使图标贴合球面法线。
-                if self.icon_demo {
-                    self.icons.update_globe(
-                        gpu,
-                        &self.globe_camera,
-                        self.globe.ellipsoid(),
-                        gpu.height as f64,
-                        time,
-                    );
-                    self.renderer.set_icon_count(ICON_COUNT);
-                } else {
-                    self.renderer.set_icon_count(0);
-                }
-                self.renderer
-                    .set_globe_camera(gpu, view.view_proj_f32(), view.eye_relative);
-                // 3D 下 MVT 是可选的：四叉树叶节点就是可见集合，其数量在请求
-                // 之前由 `--mvt-max-tiles` 限住，因此不会一次抓取过多瓦片。
-                if let Some(mvt) = self.mvt.as_mut() {
-                    let desired: Vec<TileId> =
-                        self.globe.tiles.iter().map(|tile| tile.id).collect();
-                    if mvt.update(&desired) {
-                        sync_mvt_plot(mvt, &self.base_shapes, &mut self.plot);
-                    }
-                }
-                self.plot
-                    .update(gpu, SceneMode::Globe, self.globe.ellipsoid());
-                let plot_camera = self.plot.camera_globe(&view, screen);
-                self.renderer.set_plot_camera(gpu, &plot_camera);
-                self.plot_copies = 1;
-                self.refresh_labels(&plot_camera, &[], screen);
-                self.refresh_plot_icons(&plot_camera, &[], screen);
+        let view = self.globe_camera.view(gpu.aspect(), self.globe.ellipsoid());
+        self.globe.update(
+            gpu,
+            &self.globe_camera,
+            &mut self.tiles,
+            gpu.aspect(),
+            gpu.height as f64,
+        );
+        if self.icon_demo {
+            self.icons.update_globe(
+                gpu,
+                &self.globe_camera,
+                self.globe.ellipsoid(),
+                gpu.height as f64,
+                time,
+            );
+            self.renderer.set_icon_count(ICON_COUNT);
+        } else {
+            self.renderer.set_icon_count(0);
+        }
+        self.renderer
+            .set_globe_camera(gpu, view.view_proj_f32(), view.eye_relative);
+        if let Some(mvt) = self.mvt.as_mut() {
+            let desired: Vec<TileId> = self.globe.tiles.iter().map(|tile| tile.id).collect();
+            if mvt.update(&desired) {
+                sync_mvt_plot(mvt, &self.base_shapes, &mut self.plot);
             }
         }
+        self.plot.update(gpu, self.globe.ellipsoid());
+        let plot_camera = self.plot.camera_globe(&view, screen);
+        self.renderer.set_plot_camera(gpu, &plot_camera);
+        self.refresh_labels(&plot_camera, screen);
+        self.refresh_plot_icons(&plot_camera, screen);
 
         // 事件去重：瓦片计数、MVT 版本/稳定状态、相机状态分别与“上次发出的值”
         // 比较。只有真正变化才入队，宿主因此不会因为静止帧而收到空事件。
@@ -3484,7 +3008,7 @@ impl Viewer {
     /// 因此接收 `&self`——可以在持有 viewer 的不可变借用时调用。
     ///
     /// 布局（深度/颜色附件）由 `Renderer` 内部按 `self.mode` 决定，所以调用方
-    /// 不需要关心 2D/3D 的差异。
+    /// 不需要关心其它场景模式。
     pub fn render_to_view(&self, color_view: &wgpu::TextureView) {
         // 每次渲染都新建 encoder：与复用相比多一次分配，但避免了跨帧状态泄漏，
         // 也让 submit 的边界与“一帧”严格对齐。
@@ -3498,11 +3022,9 @@ impl Viewer {
             &mut encoder,
             color_view,
             &self.target.depth.view,
-            self.mode,
             &self.plot,
             &self.icons,
             &self.globe,
-            self.plot_copies,
         );
         self.gpu.queue.submit(Some(encoder.finish()));
     }
@@ -3533,8 +3055,6 @@ impl Viewer {
             &self.plot,
             &self.icons,
             &self.globe,
-            self.mode,
-            self.plot_copies,
         )
         .map_err(|error| format!("render offscreen frame: {error}"))
     }
@@ -3545,14 +3065,6 @@ impl Viewer {
     /// “到底有没有在跑”。
     pub fn frames(&self) -> u64 {
         self.frames
-    }
-
-    /// 上一帧绘制的标绘几何世界拷贝数（0..=3）。
-    ///
-    /// 0 表示视野与任何拷贝都不重叠，标绘 pass 必须完全跳过绘制——为了显示
-    /// 目的把它钳到 1，曾经导致陈旧 uniform 在屏幕边缘画出演示图形。
-    pub fn plot_copies(&self) -> usize {
-        self.plot_copies
     }
 
     /// 分层标绘针对一个世界拷贝发出的绘制调用数。
@@ -3661,51 +3173,33 @@ impl Viewer {
     ///
     /// 参数 `fps` 与 `frame_ms` 由宿主计算后传入（查看器不自己统计帧率），
     /// 返回值包含模式、图标数、标绘规模、选择/撤销状态、瓦片与图层、以及 MVT
-    /// 片段。两种模式的字段不同：2D 报目标层级，3D 报可见/精确/兜底瓦片与顶点数。
+    /// 片段：可见/精确/兜底瓦片与顶点数。
     ///
     /// 该字符串也是验收日志的一部分，格式变化需要同步更新脚本。
     pub fn hud(&self, fps: f32, frame_ms: f32) -> String {
         // 统一在入口处取快照，避免格式化表达式里反复借用场景（也保证同一行
         // 里的数字来自同一帧）。
-        let tiles = self.tiles.resident_tiles();
         let layers = self.tiles.used_layers();
         let plot = self.plot_stats();
         let selection = self.plot_hud();
         let mvt = self.mvt_hud();
-        match self.mode {
-            SceneMode::Plane => format!(
-                "{TITLE_PREFIX} | 2D Plane | {} icons | plot {} tri/{} seg/{} pts | {} | {:.1} FPS | {:.2} ms | z{} | {} tiles | {}/64 layers{mvt}",
-                ICON_COUNT,
-                plot.fill_triangles,
-                plot.segments,
-                plot.points,
-                selection,
-                fps,
-                frame_ms,
-                self.plane.stats.target_z,
-                tiles,
-                layers
-            ),
-            SceneMode::Globe => {
-                let globe = self.globe.stats;
-                format!(
-                    "{TITLE_PREFIX} | 3D Globe LOD | plot {} tri/{} seg/{} pts | {} | {:.1} FPS | {:.2} ms | {} tiles ({} exact/{} fallback) z{} | {} verts | {}/64 layers | rebuild {:.2} ms{mvt}",
-                    plot.fill_triangles,
-                    plot.segments,
-                    plot.points,
-                    selection,
-                    fps,
-                    frame_ms,
-                    globe.visible_tiles,
-                    globe.exact_tiles,
-                    globe.fallback_tiles,
-                    globe.max_depth,
-                    globe.vertices,
-                    layers,
-                    globe.rebuild_ms
-                )
-            }
-        }
+        let globe = self.globe.stats;
+        format!(
+            "{TITLE_PREFIX} | 3D Globe LOD | plot {} tri/{} seg/{} pts | {} | {:.1} FPS | {:.2} ms | {} tiles ({} exact/{} fallback) z{} | {} verts | {}/64 layers | rebuild {:.2} ms{mvt}",
+            plot.fill_triangles,
+            plot.segments,
+            plot.points,
+            selection,
+            fps,
+            frame_ms,
+            globe.visible_tiles,
+            globe.exact_tiles,
+            globe.fallback_tiles,
+            globe.max_depth,
+            globe.vertices,
+            layers,
+            globe.rebuild_ms
+        )
     }
 
     // ── 标绘编辑内部实现 ──────────────────────────────────────────────────
@@ -4074,7 +3568,6 @@ mod tests {
     #[test]
     fn view_state_validation_rejects_bad_centers_and_altitudes() {
         let valid = ViewState {
-            mode: SceneMode::Plane,
             center: [116.4, 39.9],
             altitude_m: 2_000_000.0,
         };
@@ -4252,12 +3745,10 @@ mod tests {
         let _ = viewer.drain_events();
 
         let target = ViewState {
-            mode: SceneMode::Globe,
             center: [116.4, 39.9],
             altitude_m: 2_000_000.0,
         };
         viewer.set_view(target).expect("valid view");
-        assert_eq!(viewer.view_state().mode, SceneMode::Globe);
         assert!(
             viewer
                 .drain_events()
@@ -4295,7 +3786,6 @@ mod tests {
         let Ok(mut viewer) = Viewer::new(ViewerOptions {
             width: 800,
             height: 600,
-            mode: SceneMode::Plane,
             demo: false,
             ..ViewerOptions::default()
         }) else {
@@ -4332,7 +3822,6 @@ mod tests {
         let Ok(mut viewer) = Viewer::new(ViewerOptions {
             width: 400,
             height: 300,
-            mode: SceneMode::Plane,
             demo: false,
             ..ViewerOptions::default()
         }) else {
@@ -4390,7 +3879,6 @@ mod tests {
         let Ok(mut viewer) = Viewer::new(ViewerOptions {
             width: 800,
             height: 600,
-            mode: SceneMode::Plane,
             demo: false,
             ..ViewerOptions::default()
         }) else {
@@ -4426,7 +3914,6 @@ mod tests {
         let Ok(mut viewer) = Viewer::new(ViewerOptions {
             width: 640,
             height: 480,
-            mode: SceneMode::Plane,
             demo: false,
             ..ViewerOptions::default()
         }) else {
@@ -4467,7 +3954,6 @@ mod tests {
         let Ok(mut viewer) = Viewer::new(ViewerOptions {
             width: 640,
             height: 480,
-            mode: SceneMode::Plane,
             demo: false,
             ..ViewerOptions::default()
         }) else {
@@ -4506,7 +3992,6 @@ mod tests {
         let Ok(mut viewer) = Viewer::new(ViewerOptions {
             width: 640,
             height: 480,
-            mode: SceneMode::Globe,
             demo: false,
             ..ViewerOptions::default()
         }) else {
@@ -4519,7 +4004,6 @@ mod tests {
 
         viewer
             .set_view(ViewState {
-                mode: SceneMode::Globe,
                 center: [0.0, -90.0],
                 altitude_m: 8_000_000.0,
             })
@@ -4962,7 +4446,6 @@ mod tests {
         );
 
         let before_misses = viewer.plot_stats().cache_misses;
-        viewer.set_mode(SceneMode::Globe);
         viewer.render_rgba().expect("globe frame");
         assert!(
             viewer.plot_stats().cache_misses > before_misses,
@@ -5019,32 +4502,5 @@ mod tests {
         viewer.document_mut().touch();
         viewer.render_rgba().expect("default icon frame");
         assert_eq!(viewer.plot_icon_instance_count(), 3);
-    }
-    #[test]
-    #[ignore = "requires a GPU; verifies icons survive close zoom"]
-    fn default_icon_remains_visible_when_zoomed_in_away_from_anchor() {
-        let mut viewer = Viewer::new(ViewerOptions {
-            width: 400,
-            height: 300,
-            demo: false,
-            ..ViewerOptions::default()
-        })
-        .expect("viewer");
-        let layer = viewer.document().layers().default_layer();
-        viewer.document_mut().add_icon(
-            layer,
-            116.0,
-            39.0,
-            64.0,
-            ew_gis_icons::DEFAULT_ICON_ASSET_ID,
-        );
-        viewer.document_mut().touch();
-        viewer.set_view(ViewState {
-            mode: SceneMode::Plane,
-            center: [116.0, 39.0],
-            altitude_m: 550.0,
-        });
-        viewer.render_rgba().expect("zoomed icon frame");
-        assert_eq!(viewer.plot_icon_instance_count(), 1);
     }
 }

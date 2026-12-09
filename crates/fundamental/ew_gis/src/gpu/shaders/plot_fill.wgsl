@@ -38,7 +38,7 @@ struct VsOut {
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var clip = camera.view_proj * vec4<f32>(in.position, 1.0);
-    // In the 2D plane the fill is exactly coplanar with the tile quads, and at
+    // The fill sits on the WGS84 surface, and at
     // a 9,000 km eye altitude one f32 depth step is ~10 km of ground distance,
     // so a world-space lift cannot separate them. A clip-space bias (the same
     // term the hardware polygon offset uses) can, and it is projection
@@ -56,7 +56,7 @@ fn vs_main(in: VsIn) -> VsOut {
 
 // `1` where the framebuffer pixel is inside a pattern stroke, `0` inside a gap.
 // Patterns are screen-space so a hatch keeps its spacing at every zoom and looks
-// the same on the 2D plane and on the globe.
+// the same across the globe.
 fn pattern_coverage(coordinate: vec2<f32>, params: vec4<f32>) -> f32 {
     let style = params.x;
     if (style < 0.5) {
