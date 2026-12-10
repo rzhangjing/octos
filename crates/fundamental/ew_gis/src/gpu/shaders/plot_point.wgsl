@@ -34,15 +34,26 @@ struct VsOut {
     @location(1) color: vec4<f32>,
     // Flat: the shape is constant for the whole quad.
     @location(2) @interpolate(flat) shape: f32,
-    @location(3) world: vec3<f32>,
 };
+
+fn horizon_visible(world: vec3<f32>, radius_px: f32) -> bool {
+    let p = normalize(world);
+    let e = normalize(camera.eye.xyz);
+    let distance = max(length(world - camera.eye.xyz), 1.0);
+    let radius_m = max(radius_px, 0.0) * distance / max(camera.horizon.y, 1.0);
+    let margin = radius_m / distance;
+    return dot(p, e) >= camera.horizon.x - margin;
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32, instance: PointInstance) -> VsOut {
     var out: VsOut;
     out.color = instance.color;
     out.shape = instance.params.x;
-    out.world = instance.center.xyz;
+    if (!horizon_visible(instance.center.xyz, instance.center.w * 0.5)) {
+        out.clip_position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        return out;
+    }
 
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0),
@@ -71,17 +82,8 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, instance: PointInstance) ->
     return out;
 }
 
-fn horizon_visible(world: vec3<f32>) -> bool {
-    let p = normalize(world);
-    let e = normalize(camera.eye.xyz);
-    return dot(p, e) >= camera.horizon.x;
-}
-
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    if (!horizon_visible(in.world)) {
-        discard;
-    }
     // Signed radius per shape; all three fit the same [-1, 1] quad.
     var radius = length(in.local);
     if (in.shape > 0.5 && in.shape < 1.5) {

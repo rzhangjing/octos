@@ -701,6 +701,8 @@ pub struct PlotCamera {
     pub horizon: Option<HorizonOccluder>,
     /// `min_radius / |eye|`，供标绘着色器做地平线剔除。
     pub horizon_cos: f32,
+    /// 垂直视场角（度），用于把屏幕像素半径换算成地表米数。
+    pub fov_y_deg: f32,
 }
 
 impl PlotCamera {
@@ -709,13 +711,56 @@ impl PlotCamera {
     /// 与拾取路径使用同一套“法线朝向 + 地平线”规则，避免渲染和拾取
     /// 对背面边界的判断不一致。
     pub fn surface_visible(&self, ellipsoid: Ellipsoid, lon: f64, lat: f64) -> bool {
+        self.surface_visible_radius(ellipsoid, lon, lat, 0.0)
+    }
+
+    /// 带地表半径的地平线测试。
+    ///
+    /// 标签、图标、点标记不是数学点；靠近地平线时，给它们一个保守的
+    /// 包围半径，避免四边形的一部分越过地球轮廓。
+    pub fn surface_visible_radius(
+        &self,
+        ellipsoid: Ellipsoid,
+        lon: f64,
+        lat: f64,
+        radius_m: f64,
+    ) -> bool {
         let Some(occluder) = self.horizon else {
             return true;
         };
         let point = DVec3::from_array(ellipsoid.surface(lon, lat));
         let eye = DVec3::new(self.eye[0] as f64, self.eye[1] as f64, self.eye[2] as f64);
         let normal = DVec3::from_array(ellipsoid.normal(lon, lat));
-        normal.dot(eye - point) > 0.0 && occluder.sphere_visible(point, 0.0)
+        normal.dot(eye - point) > 0.0 && occluder.sphere_visible(point, radius_m.max(0.0))
+    }
+
+    /// 用屏幕像素半径做地平线测试。
+    ///
+    /// 在锚点距离处把像素半径换算成地表米数；结果只用于保守剔除，
+    /// 不是精确的屏幕空间裁剪。
+    pub fn surface_visible_px(
+        &self,
+        ellipsoid: Ellipsoid,
+        lon: f64,
+        lat: f64,
+        radius_px: f32,
+    ) -> bool {
+        let point = DVec3::from_array(ellipsoid.surface(lon, lat));
+        let eye = DVec3::new(self.eye[0] as f64, self.eye[1] as f64, self.eye[2] as f64);
+        let distance = (point - eye).length().max(1.0);
+        let focal = self.focal_px();
+        let radius_m = (radius_px.max(0.0) as f64) * distance / focal.max(1.0);
+        self.surface_visible_radius(ellipsoid, lon, lat, radius_m)
+    }
+
+    /// 垂直视场对应的像素焦距。
+    pub fn focal_px(&self) -> f64 {
+        let fov = if self.fov_y_deg > 0.0 {
+            self.fov_y_deg as f64
+        } else {
+            42.0
+        };
+        (self.screen[1] as f64 * 0.5) / (fov.to_radians() * 0.5).tan()
     }
 }
 
@@ -6466,6 +6511,7 @@ impl PlotScene {
         view: &GlobeView,
         screen: [f32; 2],
         ellipsoid: Ellipsoid,
+        fov_y_deg: f64,
     ) -> PlotCamera {
         // 球面顶点已是绝对 ECEF，直接复用地球矩阵。
         let eye = DVec3::from_array(view.eye);
@@ -6478,6 +6524,7 @@ impl PlotScene {
             depth_bias: GLOBE_BIAS,
             horizon: Some(horizon),
             horizon_cos,
+            fov_y_deg: fov_y_deg as f32,
         }
     }
 }
@@ -9358,6 +9405,7 @@ mod element_tests {
             depth_bias: [0.0; 3],
             horizon: Some(horizon),
             horizon_cos: (ellipsoid.min_radius() / eye_vec.length()) as f32,
+            fov_y_deg: 42.0,
         };
         assert!(camera.surface_visible(ellipsoid, 0.0, 0.0));
         assert!(!camera.surface_visible(ellipsoid, 180.0, 0.0));

@@ -39,10 +39,10 @@ use crate::math::lod::MAX_VISIBLE_TILES;
 // 网格与缓冲的总账（TILE_SEGMENTS = 16，MAX_VISIBLE_TILES = 126）：
 //
 //   每瓦片顶点 = 网格 (16+1)² = 289 + 裙边 4 × 17 = 68   → 357
-//   每瓦片索引 = 网格 16×16×6 = 1536 + 双面裙边 4×16×12 = 768 → 2304
+//   每瓦片索引 = 网格 16×16×6 = 1536 + 单面裙边 4×16×6 = 384 → 1920
 //   每极冠顶点 = (96+1) × (6+1) = 679，索引 = 96×6×6 = 3456
 //   合并顶点上限 = 126 × 357 + 2 × 679   = 46 340
-//   合并索引上限 = 126 × 2304 + 2 × 3456 = 297 216（约 1.13 MiB 的 u32）
+//   合并索引上限 = 126 × 1920 + 2 × 3456 = 248 832（约 950 KiB 的 u32）
 //
 // 这些数字由 `tests::tile_mesh_counts_match_the_budget` 固定住；任何改变
 // 段数、增删裙边或调整极冠精度的改动都必须同步更新容量常量，否则写入
@@ -83,10 +83,10 @@ pub const VERTICES_PER_TILE: usize = GRID_VERTICES + SKIRT_VERTICES;
 ///
 /// 表面绕序固定为 `(a, c, b)` 与 `(b, c, d)`：`a` 是格子西北角、`b` 东北、
 /// `c` 西南、`d` 东南，因此从球外看三角形是逆时针（正面）。裙边另外写入
-/// 正反两套绕序，管线统一使用 `FrontFace::Ccw` + Back culling。
+/// 裙边按边决定绕序，管线统一使用 `FrontFace::Ccw` + Back culling。
 const GRID_INDICES: usize = (TILE_SEGMENTS * TILE_SEGMENTS * 6) as usize;
-/// 裙边索引数：每条边 `SEGMENTS` 个四边形、每个六个索引，正反两套绕序。
-const SKIRT_INDICES: usize = (4 * TILE_SEGMENTS * 12) as usize;
+/// 裙边索引数：每条边 `SEGMENTS` 个四边形、每个六个索引。
+const SKIRT_INDICES: usize = (4 * TILE_SEGMENTS * 6) as usize;
 /// 每瓦片的固定索引预算。
 pub const INDICES_PER_TILE: usize = GRID_INDICES + SKIRT_INDICES;
 
@@ -371,8 +371,10 @@ fn push_tile(
     let east: Vec<u32> = (0..=segments)
         .map(|row| base + row * stride + segments)
         .collect();
-    for edge in [north, south, west, east] {
-        push_skirt_strip(vertices, indices, &edge, depth);
+    // 南北/东西边的行进方向不同；南、西边需要反向绕序，才能让裙边
+    // 的正面朝外。这里按边决定，不为稳妥而复制两套索引。
+    for (edge, flip) in [(north, false), (south, true), (west, true), (east, false)] {
+        push_skirt_strip(vertices, indices, &edge, depth, flip);
     }
 }
 
@@ -393,6 +395,7 @@ fn push_skirt_strip(
     indices: &mut Vec<u32>,
     edge: &[u32],
     depth: f64,
+    flip: bool,
 ) {
     let first = vertices.len() as u32;
     vertices.reserve(edge.len());
@@ -411,15 +414,17 @@ fn push_skirt_strip(
     }
     // 相邻两个表面顶点与它们对应的裙边顶点围成一个四边形。
     // a/b 是表面边（沿边界前进方向），c/d 是它们向内推后的副本。
-    // 四条边的方向不同，单套绕序只能让其中两条边朝外；这里写正反两套，
-    // 无论从接缝哪一侧看都有可见面，同时仍可对表面启用背面剔除。
+    // `flip` 由边的方向决定：南/西边的原始绕序朝内，需要反向。
     for pair in 0..edge.len().saturating_sub(1) {
         let a = edge[pair];
         let b = edge[pair + 1];
         let c = first + pair as u32;
         let d = c + 1;
-        indices.extend_from_slice(&[a, b, c, b, d, c]);
-        indices.extend_from_slice(&[a, c, b, b, c, d]);
+        if flip {
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        } else {
+            indices.extend_from_slice(&[a, b, c, b, d, c]);
+        }
     }
 }
 
@@ -525,7 +530,7 @@ fn push_polar_cap(
 mod tests {
     // 这些用例锁定网格的“契约值”，而不是像素输出：
     //
-    // * 每瓦片 357/2304、每极冠 679/3456 —— 一旦改段数就会失败，提醒同步
+    // * 每瓦片 357/1920、每极冠 679/3456 —— 一旦改段数就会失败，提醒同步
     //   更新容量常量；
     // * 精确瓦片的 UV 是单位正方形、西北角落在地理西北角；
     // * 祖先回退是仿射子矩形；
@@ -546,7 +551,7 @@ mod tests {
         }
     }
 
-    /// 单瓦片产出的顶点/索引数必须与预算常量一致（357 / 2304）。
+    /// 单瓦片产出的顶点/索引数必须与预算常量一致（357 / 1920）。
     #[test]
     fn tile_mesh_counts_match_the_budget() {
         let mut mesh = GlobeMesh::default();
@@ -564,7 +569,7 @@ mod tests {
         assert_eq!(mesh.vertices.len(), VERTICES_PER_TILE);
         assert_eq!(mesh.indices.len(), INDICES_PER_TILE);
         assert_eq!(mesh.vertices.len(), 357);
-        assert_eq!(mesh.indices.len(), 2304);
+        assert_eq!(mesh.indices.len(), 1920);
         // 一个瓦片的预算乘以最大瓦片数必须放得进合并缓冲。
         assert!(VERTICES_PER_TILE * MAX_VISIBLE_TILES <= MAX_VERTICES);
     }
@@ -779,23 +784,50 @@ mod tests {
         }
     }
 
-    /// 裙边写入了正反两套绕序，因此单面剔除不会在 LOD 接缝处开洞。
+    /// 四条裙边的正面都必须朝瓦片外侧；南/西边需要反向绕序。
     #[test]
-    fn skirt_quads_are_two_sided() {
+    fn skirt_quads_face_outward() {
+        let ellipsoid = Ellipsoid::WGS84;
+        let tile = sample_tile(4, 8, 8, 1, UvSource::World);
+        let bounds = tile_bounds(tile.id);
         let mut mesh = GlobeMesh::default();
-        mesh.build(
-            &[sample_tile(4, 8, 8, 1, UvSource::World)],
-            [false, false],
-            Ellipsoid::WGS84,
-            [0.0; 3],
+        mesh.build(&[tile], [false, false], ellipsoid, [0.0; 3]);
+
+        let center = ellipsoid.surface(
+            (bounds.lon_min + bounds.lon_max) * 0.5,
+            (bounds.lat_min + bounds.lat_max) * 0.5,
         );
+        let mid_lon = (bounds.lon_min + bounds.lon_max) * 0.5;
+        let mid_lat = (bounds.lat_min + bounds.lat_max) * 0.5;
+        let outward = [
+            ellipsoid.surface(mid_lon, bounds.lat_max),
+            ellipsoid.surface(mid_lon, bounds.lat_min),
+            ellipsoid.surface(bounds.lon_min, mid_lat),
+            ellipsoid.surface(bounds.lon_max, mid_lat),
+        ]
+        .map(|point| {
+            let d = [
+                point[0] - center[0],
+                point[1] - center[1],
+                point[2] - center[2],
+            ];
+            let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            [d[0] / length, d[1] / length, d[2] / length]
+        });
+
         let skirt = &mesh.indices[GRID_INDICES..];
         assert_eq!(skirt.len(), SKIRT_INDICES);
-        for (quad, indices) in skirt.chunks_exact(12).enumerate() {
-            let a = triangle_normal(&mesh, &indices[0..3]);
-            let b = triangle_normal(&mesh, &indices[6..9]);
-            let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-            assert!(dot < 0.0, "skirt quad {quad} is not double-sided");
+        for (quad, indices) in skirt.chunks_exact(6).enumerate() {
+            let edge = quad / TILE_SEGMENTS as usize;
+            let normal = triangle_normal(&mesh, indices);
+            let dot = normal[0] * outward[edge][0]
+                + normal[1] * outward[edge][1]
+                + normal[2] * outward[edge][2];
+            assert!(
+                dot > 0.0,
+                "skirt quad {quad} on edge {edge} faces inward: {normal:?} vs {:?}",
+                outward[edge]
+            );
         }
     }
 }

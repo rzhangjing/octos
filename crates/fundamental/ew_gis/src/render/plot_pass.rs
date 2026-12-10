@@ -240,6 +240,7 @@ impl PlotPass {
             camera.screen,
             camera.depth_bias,
             camera.horizon_cos,
+            camera.focal_px() as f32,
         );
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));

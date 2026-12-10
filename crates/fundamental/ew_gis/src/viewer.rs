@@ -1981,8 +1981,12 @@ impl Viewer {
         let screen = [self.gpu.width as f32, self.gpu.height as f32];
         let aspect = self.gpu.aspect();
         let view = self.globe_camera.view(aspect, self.globe.ellipsoid());
-        self.plot
-            .camera_globe(&view, screen, self.globe.ellipsoid())
+        self.plot.camera_globe(
+            &view,
+            screen,
+            self.globe.ellipsoid(),
+            self.globe_camera.fov_y_deg,
+        )
     }
 
     /// 把经纬度投影成像素，用于拾取。
@@ -2970,9 +2974,12 @@ impl Viewer {
             }
         }
         self.plot.update(gpu, self.globe.ellipsoid());
-        let plot_camera = self
-            .plot
-            .camera_globe(&view, screen, self.globe.ellipsoid());
+        let plot_camera = self.plot.camera_globe(
+            &view,
+            screen,
+            self.globe.ellipsoid(),
+            self.globe_camera.fov_y_deg,
+        );
         self.renderer.set_plot_camera(gpu, &plot_camera);
         self.refresh_labels(&plot_camera, screen);
         self.refresh_plot_icons(&plot_camera, screen);

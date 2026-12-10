@@ -6,7 +6,8 @@
 
 use crate::gpu::GpuContext;
 use crate::gpu::pipelines::{
-    CameraUniform, create_globe_pipeline, make_pipeline_layout, tile_bind_group_layout,
+    CameraUniform, GlobeCullMode, create_globe_pipeline, make_pipeline_layout,
+    tile_bind_group_layout,
 };
 use crate::scene::globe::GlobeScene;
 
@@ -20,8 +21,10 @@ use crate::scene::globe::GlobeScene;
 /// `scene.index_count` 与 `scene.index_buffer` 的容量一致，否则
 /// `draw_indexed` 会读越界（由场景构建保证）。
 pub struct GlobePass {
-    /// 地球管线：深度写入、无背面剔除、alpha 混合。
+    /// 地球管线：深度写入、alpha 混合；背面剔除由 [`GlobeCullMode`] 选择。
     pipeline: wgpu::RenderPipeline,
+    /// 当前管线的背面剔除模式；默认 `Back`。
+    cull_mode: GlobeCullMode,
     /// 绑定组 0：相机 uniform + 瓦片纹理数组 + 采样器。
     bind_group: wgpu::BindGroup,
     /// 相机 uniform 缓冲，复用瓦片通道的 80 字节布局。
@@ -43,9 +46,23 @@ impl GlobePass {
         array_view: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
     ) -> Self {
+        Self::with_cull_mode(gpu, format, array_view, sampler, GlobeCullMode::Back)
+    }
+
+    /// 用指定的剔除模式创建地球通道。
+    ///
+    /// 当前默认 [`GlobeCullMode::Back`]。`None` 只用于未来的地下相机或
+    /// 地球 translucency；管线在构造时预建，切换模式不会产生逐帧重建。
+    pub fn with_cull_mode(
+        gpu: &GpuContext,
+        format: wgpu::TextureFormat,
+        array_view: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        cull_mode: GlobeCullMode,
+    ) -> Self {
         let layout = tile_bind_group_layout(&gpu.device);
         let pipeline_layout = make_pipeline_layout(&gpu.device, "ew_gis globe", &layout);
-        let pipeline = create_globe_pipeline(&gpu.device, format, &pipeline_layout);
+        let pipeline = create_globe_pipeline(&gpu.device, format, &pipeline_layout, cull_mode);
         let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ew_gis globe camera"),
             size: std::mem::size_of::<CameraUniform>() as u64,
@@ -72,9 +89,15 @@ impl GlobePass {
         });
         Self {
             pipeline,
+            cull_mode,
             bind_group,
             uniform,
         }
+    }
+
+    /// 当前使用的背面剔除模式。
+    pub fn cull_mode(&self) -> GlobeCullMode {
+        self.cull_mode
     }
 
     /// 写入本帧的地球相机。

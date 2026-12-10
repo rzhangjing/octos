@@ -42,7 +42,7 @@ use crate::gpu::pipelines::TextInstance;
 use crate::math::geo::Ellipsoid;
 use crate::scene::plot::element::Element;
 use crate::scene::plot::icon_atlas::{IconAtlas, PlotIconInstance};
-use crate::scene::plot::{ElementId, LabelMode, PlotCamera, PlotDocument, PlotElement};
+use crate::scene::plot::{ElementId, LabelMode, LabelSpec, PlotCamera, PlotDocument, PlotElement};
 use crate::text::TextEngine;
 use ew_gis_icons::DEFAULT_ICON_ASSET_ID;
 
@@ -134,6 +134,28 @@ const LEADER_COLOR: [f32; 4] = [0.55, 0.85, 1.0, 0.85];
 /// 设可见标签数为 `n`，则收集与排序为 `O(n log n)`，避让为 `O(n^2)`（每个
 /// 候选最多比较 7 次、每次线性扫描 `occupied`）。`n` 是屏幕上能放下的标签
 /// 数，实际很小，因此不值得引入空间索引。
+/// 估算标签在屏幕上的包围半径（像素）。
+///
+/// 只用于地平线剔除，不做精确排版；宁可略微保守，也不让标签从地球边缘
+/// 露出。详细面板、路径文字都按最大文本宽度和行数近似。
+fn label_radius_px(label: &LabelSpec) -> f32 {
+    let font = label.font_px.unwrap_or(13.0).max(1.0);
+    let longest = label
+        .text
+        .lines()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(1) as f32;
+    let width = label
+        .max_width_px
+        .unwrap_or(longest * font * 0.6)
+        .max(font * 4.0)
+        + 12.0;
+    let rows = label.text.lines().count().max(1) as f32;
+    let height = rows * font * 1.4 + 12.0;
+    (width * width + height * height).sqrt() * 0.5
+}
+
 pub fn layout(
     document: &PlotDocument,
     camera: &PlotCamera,
@@ -179,7 +201,8 @@ fn layout_once(
             }
             let anchor = element.label_anchor()?;
             // 先做地理背面剔除：远侧标签即使投影落在屏幕内也不能显示。
-            if !camera.surface_visible(ellipsoid, anchor[0], anchor[1]) {
+            // 用近似包围半径，避免靠近地平线时标签矩形的一部分越过地球轮廓。
+            if !camera.surface_visible_px(ellipsoid, anchor[0], anchor[1], label_radius_px(label)) {
                 return None;
             }
             // 线类元素要取几何点列，供“沿路径排字”与“跟随路径方向”使用。
@@ -1015,7 +1038,8 @@ pub fn collect_icon_instances(
         else {
             continue;
         };
-        if !camera.surface_visible(ellipsoid, icon.lon, icon.lat) {
+        let radius_px = icon.size_px.max(1.0) * 0.75;
+        if !camera.surface_visible_px(ellipsoid, icon.lon, icon.lat, radius_px) {
             continue;
         }
         let point = ellipsoid.point(icon.lon, icon.lat, LIFT_M);

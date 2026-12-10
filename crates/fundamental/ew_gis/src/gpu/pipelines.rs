@@ -80,7 +80,8 @@ pub struct PlotUniform {
     pub screen: [f32; 4],
     /// 填充 / 线段 / 点各自的裁剪空间深度偏移（`w` 的比例）。
     pub depth_bias: [f32; 4],
-    /// `x = min_radius / |eye|`，用于标绘着色器的地平线剔除。
+    /// `x = min_radius / |eye|`，`y = 垂直焦距（像素）`；用于标绘着色器
+    /// 的地平线剔除与像素半径换算。
     pub horizon: [f32; 4],
 }
 
@@ -96,6 +97,7 @@ impl PlotUniform {
         screen: [f32; 2],
         depth_bias: [f32; 3],
         horizon_cos: f32,
+        focal_px: f32,
     ) -> Self {
         Self {
             view_proj: view_proj.to_cols_array_2d(),
@@ -107,7 +109,7 @@ impl PlotUniform {
                 1.0 / screen[1].max(1.0),
             ],
             depth_bias: [depth_bias[0], depth_bias[1], depth_bias[2], 0.0],
-            horizon: [horizon_cos, 0.0, 0.0, 0.0],
+            horizon: [horizon_cos, focal_px, 0.0, 0.0],
         }
     }
 }
@@ -623,6 +625,30 @@ pub fn create_icon_pipeline(
     })
 }
 
+/// 地球表面的背面剔除模式。
+///
+/// 当前产品只有不透明、相机在地表以上的模式，默认 [`Self::Back`]；
+/// `None` 预留给未来的地下相机和 translucency。两者都是预建状态，
+/// 运行时只选择管线，不产生逐帧分支或几何重建。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlobeCullMode {
+    /// 剔除背面：不透明地表、相机在地表以上。
+    #[default]
+    Back,
+    /// 不剔除：相机在地下或地球透明时需要看到内部/背面。
+    None,
+}
+
+impl GlobeCullMode {
+    /// 映射到 wgpu 的 `cull_mode`。
+    pub fn face(self) -> Option<wgpu::Face> {
+        match self {
+            Self::Back => Some(wgpu::Face::Back),
+            Self::None => None,
+        }
+    }
+}
+
 /// 创建地球网格管线。
 ///
 /// 深度写入 + `Less`，且**不剔除背面**：地球是闭合曲面，深度测试本身就会去掉远侧
@@ -635,6 +661,7 @@ pub fn create_globe_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
+    cull_mode: GlobeCullMode,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         // 地球着色器按瓦片局部 UV 采样图集，并把 ECEF 顶点直接变换到裁剪空间。
@@ -653,10 +680,10 @@ pub fn create_globe_pipeline(
         },
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
-            // 表面与极冠统一为球外 CCW；裙边写正反两套索引，因此可以安全地
-            // 剔除背面，同时保住 LOD 接缝两侧的可见性。
+            // 表面与极冠统一为球外 CCW；裙边按边写成朝外的单面索引。
+            // `None` 只预留给地下/透明模式。
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: Some(wgpu::Face::Back),
+            cull_mode: cull_mode.face(),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -891,4 +918,16 @@ pub fn create_plot_point_pipeline(
         false,
         blend,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globe_cull_mode_maps_to_wgpu_state() {
+        assert_eq!(GlobeCullMode::Back.face(), Some(wgpu::Face::Back));
+        assert_eq!(GlobeCullMode::None.face(), None);
+        assert_eq!(GlobeCullMode::default(), GlobeCullMode::Back);
+    }
 }
