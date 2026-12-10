@@ -11,6 +11,7 @@ removed.
 | Area | Details |
 | --- | --- |
 | Globe | WGS84 ellipsoid, WebMercator imagery tiles, quadtree LOD, frustum and horizon culling, skirts, polar cap; one merged indexed draw |
+| Culling | Globe mesh backface culling with double-sided skirts; plot fill/line/point shaders and label/icon layout discard the far hemisphere |
 | Camera | Orbit (left drag grabs the ground under the pointer), eye-altitude drag (middle drag), wheel zoom anchored at the surface point, fly-to and fit-bounds |
 | Tiles | `xyz` / `tms` / `wms` / `arcgis` / `single` providers, local tile directory, procedural fallback; 512² RGBA8 `texture_2d_array`, 64 layers, async fetch/decode |
 | Vector plotting | Points, polylines, polygon fills, rectangles, ellipses, arrows, arcs, curves, sectors and search areas; batched fill/line/point passes with an element geometry cache |

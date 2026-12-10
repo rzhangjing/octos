@@ -13,6 +13,8 @@ struct Camera {
     screen: vec4<f32>,
     // Clip-space depth bias (fraction of w) for fill / line / point.
     depth_bias: vec4<f32>,
+    // x = min_radius / |eye|; fragments beyond the horizon are discarded.
+    horizon: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -32,6 +34,7 @@ struct VsOut {
     @location(1) color: vec4<f32>,
     // Flat: the shape is constant for the whole quad.
     @location(2) @interpolate(flat) shape: f32,
+    @location(3) world: vec3<f32>,
 };
 
 @vertex
@@ -39,6 +42,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, instance: PointInstance) ->
     var out: VsOut;
     out.color = instance.color;
     out.shape = instance.params.x;
+    out.world = instance.center.xyz;
 
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0),
@@ -67,8 +71,17 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, instance: PointInstance) ->
     return out;
 }
 
+fn horizon_visible(world: vec3<f32>) -> bool {
+    let p = normalize(world);
+    let e = normalize(camera.eye.xyz);
+    return dot(p, e) >= camera.horizon.x;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if (!horizon_visible(in.world)) {
+        discard;
+    }
     // Signed radius per shape; all three fit the same [-1, 1] quad.
     var radius = length(in.local);
     if (in.shape > 0.5 && in.shape < 1.5) {

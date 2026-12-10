@@ -17,11 +17,11 @@ use std::mem::size_of;
 // 第三方：`bytemuck` 让顶点结构体可以安全零拷贝转换为字节切片，
 // `glam` 提供矩阵、向量与平移变换。
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{DVec3, Mat4, Vec3};
 
 // crate 内部：GPU 资源创建、相机参数、地理投影工具与场景模式。
 use crate::gpu::GpuContext;
-use crate::math::camera::GlobeView;
+use crate::math::camera::{GlobeView, HorizonOccluder};
 use crate::math::geo::{Ellipsoid, distance_m, sphere_offset};
 
 // ---------------------------------------------------------------------------
@@ -697,6 +697,26 @@ pub struct PlotCamera {
     pub screen: [f32; 2],
     /// 裁剪空间深度偏置，依次对应填充、线、点。
     pub depth_bias: [f32; 3],
+    /// 地理背面/地平线测试器；只对 Globe 设置。
+    pub horizon: Option<HorizonOccluder>,
+    /// `min_radius / |eye|`，供标绘着色器做地平线剔除。
+    pub horizon_cos: f32,
+}
+
+impl PlotCamera {
+    /// 地表点是否位于当前视点的可见半球。
+    ///
+    /// 与拾取路径使用同一套“法线朝向 + 地平线”规则，避免渲染和拾取
+    /// 对背面边界的判断不一致。
+    pub fn surface_visible(&self, ellipsoid: Ellipsoid, lon: f64, lat: f64) -> bool {
+        let Some(occluder) = self.horizon else {
+            return true;
+        };
+        let point = DVec3::from_array(ellipsoid.surface(lon, lat));
+        let eye = DVec3::new(self.eye[0] as f64, self.eye[1] as f64, self.eye[2] as f64);
+        let normal = DVec3::from_array(ellipsoid.normal(lon, lat));
+        normal.dot(eye - point) > 0.0 && occluder.sphere_visible(point, 0.0)
+    }
 }
 
 /// 一个以地理坐标编辑的点标记。
@@ -6441,13 +6461,23 @@ impl PlotScene {
     /// 构造 3D 地球的相机 uniform。
     ///
     /// 顶点已经是绝对 ECEF，因此直接使用地球的裁剪矩阵，不加平移。
-    pub fn camera_globe(&self, view: &GlobeView, screen: [f32; 2]) -> PlotCamera {
+    pub fn camera_globe(
+        &self,
+        view: &GlobeView,
+        screen: [f32; 2],
+        ellipsoid: Ellipsoid,
+    ) -> PlotCamera {
         // 球面顶点已是绝对 ECEF，直接复用地球矩阵。
+        let eye = DVec3::from_array(view.eye);
+        let horizon = HorizonOccluder::new(eye, ellipsoid);
+        let horizon_cos = (ellipsoid.min_radius() / eye.length().max(1.0)) as f32;
         PlotCamera {
             view_proj: view.view_proj_f32(),
             eye: view.eye_relative,
             screen,
             depth_bias: GLOBE_BIAS,
+            horizon: Some(horizon),
+            horizon_cos,
         }
     }
 }
@@ -9312,5 +9342,25 @@ mod element_tests {
             misses + 2,
             "layer opacity change must invalidate cached colors"
         );
+    }
+
+    /// 相机地平线必须拒绝对跖点，并接受视线中心点。
+    #[test]
+    fn camera_horizon_hides_the_antipode() {
+        let ellipsoid = Ellipsoid::WGS84;
+        let eye = ellipsoid.point(0.0, 0.0, 6_000_000.0);
+        let eye_vec = DVec3::from_array(eye);
+        let horizon = crate::math::camera::HorizonOccluder::new(eye_vec, ellipsoid);
+        let camera = PlotCamera {
+            view_proj: Mat4::IDENTITY,
+            eye: [eye[0] as f32, eye[1] as f32, eye[2] as f32],
+            screen: [800.0, 600.0],
+            depth_bias: [0.0; 3],
+            horizon: Some(horizon),
+            horizon_cos: (ellipsoid.min_radius() / eye_vec.length()) as f32,
+        };
+        assert!(camera.surface_visible(ellipsoid, 0.0, 0.0));
+        assert!(!camera.surface_visible(ellipsoid, 180.0, 0.0));
+        assert!(!camera.surface_visible(ellipsoid, 0.0, -80.0));
     }
 }

@@ -14,6 +14,8 @@ struct Camera {
     screen: vec4<f32>,
     // Clip-space depth bias (fraction of w) for fill / line / point.
     depth_bias: vec4<f32>,
+    // x = min_radius / |eye|; fragments beyond the horizon are discarded.
+    horizon: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -38,6 +40,7 @@ struct VsOut {
     @location(2) along_px: f32,
     // Flat: x = style, y = painted length px, z = period px, w = phase px.
     @location(3) @interpolate(flat) dash: vec4<f32>,
+    @location(4) world: vec3<f32>,
 };
 
 @vertex
@@ -95,6 +98,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, instance: LineInstance) -> 
     let painted = max(instance.params.y * px_per_m, 1.0);
     let period = painted + max(instance.params.z * px_per_m, 1.0);
     out.along_px = select(0.0, length_px, at_end);
+    out.world = select(instance.a.xyz, instance.b.xyz, at_end);
     out.dash = vec4<f32>(
         instance.params.x,
         painted,
@@ -104,8 +108,17 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32, instance: LineInstance) -> 
     return out;
 }
 
+fn horizon_visible(world: vec3<f32>) -> bool {
+    let p = normalize(world);
+    let e = normalize(camera.eye.xyz);
+    return dot(p, e) >= camera.horizon.x;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if (!horizon_visible(in.world)) {
+        discard;
+    }
     // Analytic 1 px edge fade: the ribbon is exactly 2 * half_width pixels wide,
     // so the derivative of `edge` is one pixel worth of ribbon.
     let aa = max(fwidth(in.edge), 1.0e-4);

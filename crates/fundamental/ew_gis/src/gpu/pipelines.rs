@@ -62,7 +62,7 @@ impl CameraUniform {
     }
 }
 
-/// 三条矢量管线共用的 uniform：相机 + 视口 + 深度偏移（共 144 字节）。
+/// 三条矢量管线共用的 uniform：相机 + 视口 + 深度偏移 + 地平线（共 128 字节）。
 ///
 /// 故意与 [`CameraUniform`] 分开：瓦片、地球与图标的着色器仍然保持它们精确的
 /// 80 字节布局，因此"屏幕相对的点尺寸/线宽"这类新增量不会反过来破坏那三条管线。
@@ -80,6 +80,8 @@ pub struct PlotUniform {
     pub screen: [f32; 4],
     /// 填充 / 线段 / 点各自的裁剪空间深度偏移（`w` 的比例）。
     pub depth_bias: [f32; 4],
+    /// `x = min_radius / |eye|`，用于标绘着色器的地平线剔除。
+    pub horizon: [f32; 4],
 }
 
 impl PlotUniform {
@@ -93,6 +95,7 @@ impl PlotUniform {
         eye: [f32; 3],
         screen: [f32; 2],
         depth_bias: [f32; 3],
+        horizon_cos: f32,
     ) -> Self {
         Self {
             view_proj: view_proj.to_cols_array_2d(),
@@ -104,6 +107,7 @@ impl PlotUniform {
                 1.0 / screen[1].max(1.0),
             ],
             depth_bias: [depth_bias[0], depth_bias[1], depth_bias[2], 0.0],
+            horizon: [horizon_cos, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -363,7 +367,7 @@ fn pipeline_layout(
 /// 重建绑定组（见 `PlotPass::set_image`）。
 pub fn plot_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        // 0 号绑定是 `PlotUniform`（比 `CameraUniform` 多出视口与深度偏移），
+        // 0 号绑定是 `PlotUniform`（比 `CameraUniform` 多出视口、深度偏移与地平线），
         // 因此矢量管线不能复用瓦片布局，必须单独一份。
         label: Some("ew_gis plot bind group layout"),
         entries: &[
@@ -649,9 +653,10 @@ pub fn create_globe_pipeline(
         },
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
-            // 裙边在构造上就是单面的；关闭剔除可以保住轮廓，也避免任何反向
-            // 绕向的三角形消失。地球是闭合曲面，远侧半球仍会被深度测试去掉。
-            cull_mode: None,
+            // 表面与极冠统一为球外 CCW；裙边写正反两套索引，因此可以安全地
+            // 剔除背面，同时保住 LOD 接缝两侧的可见性。
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {

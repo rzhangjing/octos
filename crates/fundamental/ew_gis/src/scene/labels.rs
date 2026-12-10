@@ -178,6 +178,10 @@ fn layout_once(
                 return None;
             }
             let anchor = element.label_anchor()?;
+            // 先做地理背面剔除：远侧标签即使投影落在屏幕内也不能显示。
+            if !camera.surface_visible(ellipsoid, anchor[0], anchor[1]) {
+                return None;
+            }
             // 线类元素要取几何点列，供“沿路径排字”与“跟随路径方向”使用。
             let path = match element {
                 PlotElement::Line(line) => Some(line.points.clone()),
@@ -1011,6 +1015,9 @@ pub fn collect_icon_instances(
         else {
             continue;
         };
+        if !camera.surface_visible(ellipsoid, icon.lon, icon.lat) {
+            continue;
+        }
         let point = ellipsoid.point(icon.lon, icon.lat, LIFT_M);
         let world = [point[0] as f32, point[1] as f32, point[2] as f32];
         let Some(centre) = project(camera, world, screen) else {

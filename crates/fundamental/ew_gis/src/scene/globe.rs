@@ -335,7 +335,7 @@ mod tests {
         // 缓冲布局是“每个可见瓦片的网格 + 裙边”，再加两个极冠。固定
         // 每瓦片的计数，这样网格改动不会悄悄撑爆固定容量的缓冲。
         assert_eq!(VERTICES_PER_TILE, 357);
-        assert_eq!(INDICES_PER_TILE, 1920);
+        assert_eq!(INDICES_PER_TILE, 2304);
         assert_eq!(
             MAX_VERTICES,
             MAX_VISIBLE_TILES * VERTICES_PER_TILE + 2 * VERTICES_PER_CAP

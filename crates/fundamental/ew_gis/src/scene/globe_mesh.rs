@@ -39,10 +39,10 @@ use crate::math::lod::MAX_VISIBLE_TILES;
 // 网格与缓冲的总账（TILE_SEGMENTS = 16，MAX_VISIBLE_TILES = 126）：
 //
 //   每瓦片顶点 = 网格 (16+1)² = 289 + 裙边 4 × 17 = 68   → 357
-//   每瓦片索引 = 网格 16×16×6 = 1536 + 裙边 4×16×6 = 384 → 1920
+//   每瓦片索引 = 网格 16×16×6 = 1536 + 双面裙边 4×16×12 = 768 → 2304
 //   每极冠顶点 = (96+1) × (6+1) = 679，索引 = 96×6×6 = 3456
 //   合并顶点上限 = 126 × 357 + 2 × 679   = 46 340
-//   合并索引上限 = 126 × 1920 + 2 × 3456 = 248 832（约 950 KiB 的 u32）
+//   合并索引上限 = 126 × 2304 + 2 × 3456 = 297 216（约 1.13 MiB 的 u32）
 //
 // 这些数字由 `tests::tile_mesh_counts_match_the_budget` 固定住；任何改变
 // 段数、增删裙边或调整极冠精度的改动都必须同步更新容量常量，否则写入
@@ -81,12 +81,12 @@ const SKIRT_VERTICES: usize = (4 * (TILE_SEGMENTS + 1)) as usize;
 pub const VERTICES_PER_TILE: usize = GRID_VERTICES + SKIRT_VERTICES;
 /// 网格索引数：每格两个三角形、六个索引。
 ///
-/// 绕序固定为 `(a, c, b)` 与 `(b, c, d)`：`a` 是格子西北角、`b` 东北、
-/// `c` 西南、`d` 东南，因此从球外看三角形是逆时针（正面）。所有网格与
-/// 裙边都用同一个绕序，管线只需一次 `FrontFace::Ccw` 设置。
+/// 表面绕序固定为 `(a, c, b)` 与 `(b, c, d)`：`a` 是格子西北角、`b` 东北、
+/// `c` 西南、`d` 东南，因此从球外看三角形是逆时针（正面）。裙边另外写入
+/// 正反两套绕序，管线统一使用 `FrontFace::Ccw` + Back culling。
 const GRID_INDICES: usize = (TILE_SEGMENTS * TILE_SEGMENTS * 6) as usize;
-/// 裙边索引数：每条边 `SEGMENTS` 个四边形、每个六个索引。
-const SKIRT_INDICES: usize = (4 * TILE_SEGMENTS * 6) as usize;
+/// 裙边索引数：每条边 `SEGMENTS` 个四边形、每个六个索引，正反两套绕序。
+const SKIRT_INDICES: usize = (4 * TILE_SEGMENTS * 12) as usize;
 /// 每瓦片的固定索引预算。
 pub const INDICES_PER_TILE: usize = GRID_INDICES + SKIRT_INDICES;
 
@@ -386,8 +386,8 @@ fn push_tile(
 ///
 /// 新顶点完全复制源顶点的 `normal`/`uv`/`layer`，只把位置沿法线反向移动
 /// `depth`；因此裙边在着色上属于同一瓦片（不会出现纹理接缝），法线也
-/// 与表面一致（光照不会突变）。索引按 `(a, b, c) + (b, d, c)` 绕序连接
-/// 表面边与新边，与网格本身的绕序保持一致。
+/// 与表面一致（光照不会突变）。索引同时写入 `(a, b, c) + (b, d, c)` 和
+/// 反向绕序，保证从裂缝两侧都能看到裙边。
 fn push_skirt_strip(
     vertices: &mut Vec<GlobeVertex>,
     indices: &mut Vec<u32>,
@@ -410,15 +410,16 @@ fn push_skirt_strip(
         });
     }
     // 相邻两个表面顶点与它们对应的裙边顶点围成一个四边形。
-    // 绕序 `(a, b, c) + (b, d, c)`：a/b 是表面边（沿边界前进方向），
-    // c/d 是它们向内推后的副本。这样三角形的正面朝外（与网格一致），
-    // 背面剔除不会把裙边剔掉。
+    // a/b 是表面边（沿边界前进方向），c/d 是它们向内推后的副本。
+    // 四条边的方向不同，单套绕序只能让其中两条边朝外；这里写正反两套，
+    // 无论从接缝哪一侧看都有可见面，同时仍可对表面启用背面剔除。
     for pair in 0..edge.len().saturating_sub(1) {
         let a = edge[pair];
         let b = edge[pair + 1];
         let c = first + pair as u32;
         let d = c + 1;
         indices.extend_from_slice(&[a, b, c, b, d, c]);
+        indices.extend_from_slice(&[a, c, b, b, c, d]);
     }
 }
 
@@ -509,7 +510,13 @@ fn push_polar_cap(
             let b = a + 1;
             let c = a + stride;
             let d = c + 1;
-            indices.extend_from_slice(&[a, c, b, b, c, d]);
+            if north {
+                // 北冠行号从截断线向北极增长，因此反转绕序才是球外 CCW。
+                indices.extend_from_slice(&[a, b, c, b, d, c]);
+            } else {
+                // 南冠行号向赤道反方向增长，保持与瓦片表面相同的绕序。
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
         }
     }
 }
@@ -518,7 +525,7 @@ fn push_polar_cap(
 mod tests {
     // 这些用例锁定网格的“契约值”，而不是像素输出：
     //
-    // * 每瓦片 357/1920、每极冠 679/3456 —— 一旦改段数就会失败，提醒同步
+    // * 每瓦片 357/2304、每极冠 679/3456 —— 一旦改段数就会失败，提醒同步
     //   更新容量常量；
     // * 精确瓦片的 UV 是单位正方形、西北角落在地理西北角；
     // * 祖先回退是仿射子矩形；
@@ -539,7 +546,7 @@ mod tests {
         }
     }
 
-    /// 单瓦片产出的顶点/索引数必须与预算常量一致（357 / 1920）。
+    /// 单瓦片产出的顶点/索引数必须与预算常量一致（357 / 2304）。
     #[test]
     fn tile_mesh_counts_match_the_budget() {
         let mut mesh = GlobeMesh::default();
@@ -557,7 +564,7 @@ mod tests {
         assert_eq!(mesh.vertices.len(), VERTICES_PER_TILE);
         assert_eq!(mesh.indices.len(), INDICES_PER_TILE);
         assert_eq!(mesh.vertices.len(), 357);
-        assert_eq!(mesh.indices.len(), 1920);
+        assert_eq!(mesh.indices.len(), 2304);
         // 一个瓦片的预算乘以最大瓦片数必须放得进合并缓冲。
         assert!(VERTICES_PER_TILE * MAX_VISIBLE_TILES <= MAX_VERTICES);
     }
@@ -698,6 +705,97 @@ mod tests {
             let z = vertex.position[2] as f64;
             assert!(z > 6_300_000.0, "cap vertex at z {z}");
             assert!(z <= ellipsoid.min_radius() + 1.0);
+        }
+    }
+
+    /// 返回三角形的几何法线（未归一化）。
+    fn triangle_normal(mesh: &GlobeMesh, tri: &[u32]) -> [f64; 3] {
+        let p = |i: u32| mesh.vertices[i as usize].position.map(f64::from);
+        let a = p(tri[0]);
+        let b = p(tri[1]);
+        let c = p(tri[2]);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ]
+    }
+
+    /// 三角形的几何法线与三个顶点的存储法线平均值必须同向。
+    fn triangle_is_outward(mesh: &GlobeMesh, tri: &[u32]) -> bool {
+        let geometric = triangle_normal(mesh, tri);
+        let n = |i: u32| mesh.vertices[i as usize].normal.map(f64::from);
+        let mut stored = [0.0; 3];
+        for index in tri {
+            let normal = n(*index);
+            for axis in 0..3 {
+                stored[axis] += normal[axis];
+            }
+        }
+        geometric[0] * stored[0] + geometric[1] * stored[1] + geometric[2] * stored[2] > 0.0
+    }
+
+    fn assert_indices_outward(mesh: &GlobeMesh, indices: &[u32], label: &str) {
+        for (triangle, tri) in indices.chunks_exact(3).enumerate() {
+            assert!(
+                triangle_is_outward(mesh, tri),
+                "{label} triangle {triangle} faces inward: {tri:?}"
+            );
+        }
+    }
+
+    /// 所有瓦片表面三角形都必须从球外看为 CCW。
+    #[test]
+    fn tile_surface_faces_outward() {
+        let mut mesh = GlobeMesh::default();
+        for (z, x, y) in [(2, 0, 1), (2, 3, 1), (6, 12, 20), (12, 3456, 1800)] {
+            mesh.build(
+                &[sample_tile(z, x, y, 1, UvSource::World)],
+                [false, false],
+                Ellipsoid::WGS84,
+                [0.0; 3],
+            );
+            assert_indices_outward(&mesh, &mesh.indices[..GRID_INDICES], "tile surface");
+        }
+    }
+
+    /// 南北极冠都必须朝外；北冠行号方向与南冠相反，不能共用一套绕序。
+    #[test]
+    fn polar_caps_face_outward() {
+        let mut mesh = GlobeMesh::default();
+        mesh.build(&[], [true, true], Ellipsoid::WGS84, [0.0; 3]);
+        let mut start = 0;
+        for (index, north) in [true, false].into_iter().enumerate() {
+            assert!(mesh.caps[index]);
+            let end = start + INDICES_PER_CAP;
+            assert_indices_outward(
+                &mesh,
+                &mesh.indices[start..end],
+                if north { "north cap" } else { "south cap" },
+            );
+            start = end;
+        }
+    }
+
+    /// 裙边写入了正反两套绕序，因此单面剔除不会在 LOD 接缝处开洞。
+    #[test]
+    fn skirt_quads_are_two_sided() {
+        let mut mesh = GlobeMesh::default();
+        mesh.build(
+            &[sample_tile(4, 8, 8, 1, UvSource::World)],
+            [false, false],
+            Ellipsoid::WGS84,
+            [0.0; 3],
+        );
+        let skirt = &mesh.indices[GRID_INDICES..];
+        assert_eq!(skirt.len(), SKIRT_INDICES);
+        for (quad, indices) in skirt.chunks_exact(12).enumerate() {
+            let a = triangle_normal(&mesh, &indices[0..3]);
+            let b = triangle_normal(&mesh, &indices[6..9]);
+            let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            assert!(dot < 0.0, "skirt quad {quad} is not double-sided");
         }
     }
 }

@@ -12,6 +12,8 @@ struct Camera {
     screen: vec4<f32>,
     // Clip-space depth bias (fraction of w) for fill / line / point.
     depth_bias: vec4<f32>,
+    // x = min_radius / |eye|; fragments beyond the horizon are discarded.
+    horizon: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -33,6 +35,7 @@ struct VsOut {
     // Flat: every vertex of one shape carries the same pattern.
     @location(1) @interpolate(flat) params: vec4<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) world: vec3<f32>,
 };
 
 @vertex
@@ -51,6 +54,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.color = in.color;
     out.params = in.params;
     out.uv = in.uv;
+    out.world = in.position;
     return out;
 }
 
@@ -92,8 +96,17 @@ fn pattern_coverage(coordinate: vec2<f32>, params: vec4<f32>) -> f32 {
     return select(0.0, 1.0, (cell.x + cell.y) - 2.0 * floor((cell.x + cell.y) * 0.5) < 0.5);
 }
 
+fn horizon_visible(world: vec3<f32>) -> bool {
+    let p = normalize(world);
+    let e = normalize(camera.eye.xyz);
+    return dot(p, e) >= camera.horizon.x;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if (!horizon_visible(in.world)) {
+        discard;
+    }
     if (in.color.a < 0.004) {
         discard;
     }

@@ -1981,7 +1981,8 @@ impl Viewer {
         let screen = [self.gpu.width as f32, self.gpu.height as f32];
         let aspect = self.gpu.aspect();
         let view = self.globe_camera.view(aspect, self.globe.ellipsoid());
-        self.plot.camera_globe(&view, screen)
+        self.plot
+            .camera_globe(&view, screen, self.globe.ellipsoid())
     }
 
     /// 把经纬度投影成像素，用于拾取。
@@ -2969,7 +2970,9 @@ impl Viewer {
             }
         }
         self.plot.update(gpu, self.globe.ellipsoid());
-        let plot_camera = self.plot.camera_globe(&view, screen);
+        let plot_camera = self
+            .plot
+            .camera_globe(&view, screen, self.globe.ellipsoid());
         self.renderer.set_plot_camera(gpu, &plot_camera);
         self.refresh_labels(&plot_camera, screen);
         self.refresh_plot_icons(&plot_camera, screen);
@@ -3780,6 +3783,101 @@ mod tests {
     /// 该用例盯的是批处理与三角化的性能拐点：它把 10 万条线一次性加进文档，
     /// 更新一帧并回读，断言总耗时 < 15 s。超时通常意味着某处退化成了逐图元
     /// 提交或每帧重建。
+    /// 背面标绘元素必须在渲染前被地平线剔除，不能透过地球或浮在轮廓外。
+    #[test]
+    fn headless_viewer_hides_backside_plot_elements() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 800,
+            height: 600,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        viewer
+            .set_view(ViewState {
+                center: [0.0, 0.0],
+                altitude_m: 8_000_000.0,
+            })
+            .expect("equator view");
+        let layer = viewer.document().layers().default_layer();
+        let point = viewer.document_mut().add_point(layer, 110.0, 0.0, 24.0);
+        viewer
+            .document_mut()
+            .set_element_stroke(point, [1.0, 0.0, 1.0, 1.0]);
+        let line = viewer
+            .document_mut()
+            .add_line(layer, vec![[119.0, 0.0], [121.0, 0.0]]);
+        viewer
+            .document_mut()
+            .set_element_stroke(line, [1.0, 0.0, 1.0, 1.0]);
+        let area = viewer.document_mut().add_area(
+            layer,
+            vec![[119.0, -1.0], [121.0, -1.0], [121.0, 1.0], [119.0, 1.0]],
+        );
+        viewer
+            .document_mut()
+            .set_element_fill(area, [1.0, 0.0, 1.0, 1.0]);
+        let png = png_icon_bytes();
+        let asset = viewer.add_icon_bytes("antipode", &png).expect("icon");
+        viewer
+            .document_mut()
+            .add_icon(layer, 120.0, 0.0, 20.0, asset);
+        viewer.document_mut().add_label(
+            layer,
+            120.0,
+            0.0,
+            crate::scene::plot::LabelSpec::simple("ANTIPODE"),
+        );
+        viewer.update(0.0);
+        let frame = viewer.render_rgba().expect("backside frame");
+        let magenta = frame
+            .bytes
+            .chunks_exact(4)
+            .filter(|pixel| pixel[0] > 200 && pixel[1] < 30 && pixel[2] > 200)
+            .count();
+        assert_eq!(magenta, 0, "backside plot elements leaked into the frame");
+        assert!(
+            viewer.label_boxes.is_empty(),
+            "backside label boxes: {:?}",
+            viewer.label_boxes
+        );
+        assert_eq!(
+            viewer
+                .renderer
+                .plot_icon
+                .as_ref()
+                .map_or(0, |pass| pass.instance_count()),
+            0,
+            "backside icons were uploaded"
+        );
+
+        viewer
+            .set_view(ViewState {
+                center: [120.0, 0.0],
+                altitude_m: 8_000_000.0,
+            })
+            .expect("front view");
+        viewer.update(0.0);
+        let frame = viewer.render_rgba().expect("front frame");
+        assert!(
+            frame
+                .bytes
+                .chunks_exact(4)
+                .any(|pixel| pixel[0] > 200 && pixel[1] < 30 && pixel[2] > 200),
+            "front-side plot elements disappeared"
+        );
+        assert!(!viewer.label_boxes.is_empty(), "front label missing");
+        assert!(
+            viewer
+                .renderer
+                .plot_icon
+                .as_ref()
+                .is_some_and(|pass| pass.instance_count() > 0),
+            "front icon missing"
+        );
+    }
+
     #[test]
     #[ignore = "requires a GPU; run with --ignored, see the doc comment"]
     fn headless_viewer_renders_one_hundred_thousand_lines() {
