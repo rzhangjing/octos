@@ -102,6 +102,8 @@ pub struct GlobeScene {
     pub index_buffer: wgpu::Buffer,
     /// 本帧有效的索引数量。
     pub index_count: u32,
+    /// 本帧表面三角形（瓦片 + 极冠，不含裙边）的索引数量。
+    pub grid_index_count: u32,
     /// 本帧有效的顶点数量。
     pub vertex_count: u32,
     /// 最近一次上传的可见瓦片（图层与 UV 映射已解析）。
@@ -156,6 +158,7 @@ impl GlobeScene {
             vertex_buffer,
             index_buffer,
             index_count: 0,
+            grid_index_count: 0,
             vertex_count: 0,
             tiles: Vec::with_capacity(config.max_tiles),
             stats: GlobeStats::default(),
@@ -244,6 +247,7 @@ impl GlobeScene {
             }
             self.vertex_count = self.mesh.vertices.len() as u32;
             self.index_count = self.mesh.indices.len() as u32;
+            self.grid_index_count = self.mesh.grid_index_count as u32;
             self.stats.rebuilds += 1;
             self.stats.rebuild_ms = start.elapsed().as_secs_f64() * 1000.0;
             self.caps = caps;

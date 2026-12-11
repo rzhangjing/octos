@@ -711,6 +711,67 @@ pub fn create_globe_pipeline(
     })
 }
 
+/// 大气光晕管线：与地球共用顶点布局、绑定组与索引缓冲，只改三件事——
+/// 顶点沿半径外扩 1.2%（着色器内）、剔除正面、加法混合且不写深度。
+///
+/// 正面剔除之后只剩远半球。它在地球圆盘以内会被地球的深度测试挡住，只有
+/// 超出圆盘的那一圈能通过，于是自然形成一条贴着轮廓的柔和光晕；片元里再按
+/// `|dot(N, V)|` 让外缘归零，光晕外面不会出现新的硬边。
+///
+/// 成本：多一次 draw，且绝大多数片元在深度测试阶段就被丢弃（没有纹理采样），
+/// 在 1440p 下通常远低于 0.1 ms。
+pub fn create_globe_glow_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        // 与地球管线共用同一个着色器模块，只是入口不同。
+        label: Some("ew_gis globe glow shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/globe.wgsl").into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("ew_gis globe glow pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_glow"),
+            compilation_options: Default::default(),
+            buffers: &[Some(globe_vertex_layout())],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            // 只保留远半球：近半球在正面剔除里被丢掉，否则它会把地球本体盖住。
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Front),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            // 只测试、不写：光晕不能改变后续矢量/图标层的遮挡关系。
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_glow"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                // 片元输出已经乘过 alpha，加法混合即可：光晕只把背景抬亮，
+                // 不会在轮廓外再压出一条暗边。
+                blend: Some(wgpu::BlendState::ADDITIVE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// 公开的管线布局构造入口，转发到内部 [`pipeline_layout`]。
 ///
 /// 之所以包一层：场景侧（`render::*_pass`）需要自建布局，但不想依赖私有的实现

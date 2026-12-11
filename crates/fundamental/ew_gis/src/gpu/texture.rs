@@ -30,6 +30,13 @@ pub const WORLD_LAYER: u32 = 0;
 /// 可分配给瓦片的层数（总层数减掉世界底图那一层）。
 const TILE_LAYERS: usize = (LAYER_COUNT - 1) as usize;
 
+/// 每层瓦片的完整 mip 链级数：512 → 256 → … → 1，共 10 级。
+///
+/// 512 是 2 的幂，所以 `1 + 1/4 + 1/16 + …` 的链正好是基础层的 4/3，显存
+/// 增加 33%（128 MiB → 约 170.7 MiB）。代价一次性，收益是掠射角（地球边缘、
+/// 平面远裁剪面附近）不再用 L0 采样，`min_filter` 才有意义。
+pub const MIP_LEVELS: u32 = 10;
+
 /// 粗层级永不被驱逐的层级上限（z0..=2）。
 ///
 /// 这些瓦片是每一块更深瓦片回退时的祖先链，而且总共只有 21 块。一旦 LRU 在深度
@@ -90,7 +97,7 @@ impl TileArray {
                 height: TILE_SIZE,
                 depth_or_array_layers: LAYER_COUNT,
             },
-            mip_level_count: 1,
+            mip_level_count: MIP_LEVELS,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -118,36 +125,18 @@ impl TileArray {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            // 没有 mip 链，采样器的 mip 过滤必须选 `Nearest`，否则驱动会报错。
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            // 有完整 mip 链之后，级间插值必须用线性，否则层级边界会出现一条
+            // 可见的"硬接缝"。
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            // 4× 各向异性：地球边缘是极端掠射角，各向同性过滤会把 512² 的瓦片
+            // 压成一条模糊的横带；各向异性只多花采样单元，不增加显存。
+            anisotropy_clamp: 4,
             ..Default::default()
         });
 
-        // 世界底图写进第 0 层；`bytes_per_row` 是 512×4 = 2048，满足 wgpu 对
-        // 256 字节对齐的要求，因此不需要额外的行填充。
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: WORLD_LAYER,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            world_rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(TILE_SIZE * 4),
-                rows_per_image: Some(TILE_SIZE),
-            },
-            wgpu::Extent3d {
-                width: TILE_SIZE,
-                height: TILE_SIZE,
-                depth_or_array_layers: 1,
-            },
-        );
+        // 世界底图写进第 0 层，同时生成整条 mip 链。`upload_mip_chain` 负责
+        // 行对齐（512/256/128/64 的行宽天然是 256 的倍数，更小的级会逐行填充）。
+        upload_mip_chain(&gpu.queue, &texture, WORLD_LAYER, world_rgba);
 
         let mut resident = LruCache::new(NonZeroUsize::new(TILE_LAYERS).unwrap());
         // 让缓存从一开就是"满序"状态；第一次上传之前没有任何瓦片占用层。
@@ -247,30 +236,9 @@ impl TileArray {
             layer
         };
 
-        // 行宽同样是 2048 字节（512 像素 × 4 通道），天然满足 256 字节对齐。
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: layer as u32,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(TILE_SIZE * 4),
-                rows_per_image: Some(TILE_SIZE),
-            },
-            wgpu::Extent3d {
-                width: TILE_SIZE,
-                height: TILE_SIZE,
-                depth_or_array_layers: 1,
-            },
-        );
+        // 一次写入 L0 并生成整条 mip 链：CPU 侧多做约 33% 的降采样，换来掠射角
+        // 不再出现纹理走样（显存 +33%，帧内采样反而更快）。
+        upload_mip_chain(&gpu.queue, &self.texture, layer as u32, rgba);
         self.uploads += 1;
         Some(layer)
     }
@@ -287,4 +255,109 @@ impl TileArray {
     pub fn resident_count(&self) -> usize {
         self.resident.len()
     }
+}
+
+/// 把一层 512×512 的 RGBA8 图像连同它的完整 mip 链写进纹理数组。
+///
+/// 每级都调用一次 `Queue::write_texture`（10 次，而不是 1 次），因为 wgpu 的
+/// 队列写不能跨级填充。总字节数从 1 MiB 变成约 1.33 MiB，属于一次性上传成本。
+///
+/// 降采样用 2×2 盒式平均。纹理是 `Rgba8UnormSrgb`，严格做法应在线性光下平均
+/// （sRGB 解码 → 平均 → 编码）；这里直接平均字节，结果略偏暗，但地图瓦片的
+/// 视觉差异不可见，而省掉了每像素两次幂运算。
+fn upload_mip_chain(queue: &wgpu::Queue, texture: &wgpu::Texture, layer: u32, rgba: &[u8]) {
+    let mut size = TILE_SIZE;
+    let mut level_data = rgba.to_vec();
+    for level in 0..MIP_LEVELS {
+        if level > 0 {
+            level_data = downsample_half(&level_data, size);
+            size /= 2;
+        }
+        write_level(queue, texture, layer, level, size, &level_data);
+    }
+}
+
+/// 2×2 盒式降采样：`src` 是 `src_size` 见方的 RGBA8，返回边长减半的新图。
+fn downsample_half(src: &[u8], src_size: u32) -> Vec<u8> {
+    let dst = src_size / 2;
+    let src_stride = src_size as usize * 4;
+    let mut out = vec![0u8; (dst * dst * 4) as usize];
+    for y in 0..dst as usize {
+        for x in 0..dst as usize {
+            let top = (2 * y) * src_stride + (2 * x) * 4;
+            let bottom = top + src_stride;
+            for channel in 0..4 {
+                let sum = u16::from(src[top + channel])
+                    + u16::from(src[top + 4 + channel])
+                    + u16::from(src[bottom + channel])
+                    + u16::from(src[bottom + 4 + channel]);
+                out[(y * dst as usize + x) * 4 + channel] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// 写一级 mip。行宽不足 256 字节的级（32 及以下）逐行填充到
+/// [`wgpu::COPY_BYTES_PER_ROW_ALIGNMENT`]，否则 `write_texture` 会拒绝。
+fn write_level(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    layer: u32,
+    level: u32,
+    size: u32,
+    data: &[u8],
+) {
+    let row_bytes = size as usize * 4;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+    let extent = wgpu::Extent3d {
+        width: size,
+        height: size,
+        depth_or_array_layers: 1,
+    };
+    let origin = wgpu::Origin3d {
+        x: 0,
+        y: 0,
+        z: layer,
+    };
+
+    if row_bytes % align == 0 {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level,
+                origin,
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_bytes as u32),
+                rows_per_image: Some(size),
+            },
+            extent,
+        );
+        return;
+    }
+
+    let mut padded = vec![0u8; align * size as usize];
+    for row in 0..size as usize {
+        padded[row * align..row * align + row_bytes]
+            .copy_from_slice(&data[row * row_bytes..(row + 1) * row_bytes]);
+    }
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: level,
+            origin,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &padded,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(align as u32),
+            rows_per_image: Some(size),
+        },
+        extent,
+    );
 }

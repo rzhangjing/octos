@@ -6,8 +6,8 @@
 
 use crate::gpu::GpuContext;
 use crate::gpu::pipelines::{
-    CameraUniform, GlobeCullMode, create_globe_pipeline, make_pipeline_layout,
-    tile_bind_group_layout,
+    CameraUniform, GlobeCullMode, create_globe_glow_pipeline, create_globe_pipeline,
+    make_pipeline_layout, tile_bind_group_layout,
 };
 use crate::scene::globe::GlobeScene;
 
@@ -23,6 +23,8 @@ use crate::scene::globe::GlobeScene;
 pub struct GlobePass {
     /// 地球管线：深度写入、alpha 混合；背面剔除由 [`GlobeCullMode`] 选择。
     pipeline: wgpu::RenderPipeline,
+    /// 大气光晕管线：同一网格外扩 1.2%、剔除正面、加法混合、不写深度。
+    glow_pipeline: wgpu::RenderPipeline,
     /// 当前管线的背面剔除模式；默认 `Back`。
     cull_mode: GlobeCullMode,
     /// 绑定组 0：相机 uniform + 瓦片纹理数组 + 采样器。
@@ -63,6 +65,7 @@ impl GlobePass {
         let layout = tile_bind_group_layout(&gpu.device);
         let pipeline_layout = make_pipeline_layout(&gpu.device, "ew_gis globe", &layout);
         let pipeline = create_globe_pipeline(&gpu.device, format, &pipeline_layout, cull_mode);
+        let glow_pipeline = create_globe_glow_pipeline(&gpu.device, format, &pipeline_layout);
         let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ew_gis globe camera"),
             size: std::mem::size_of::<CameraUniform>() as u64,
@@ -89,6 +92,7 @@ impl GlobePass {
         });
         Self {
             pipeline,
+            glow_pipeline,
             cull_mode,
             bind_group,
             uniform,
@@ -125,5 +129,13 @@ impl GlobePass {
         pass.set_index_buffer(scene.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         // 单实例、单范围的索引绘制：所有瓦片已经在场景构建时合并进同一对缓冲。
         pass.draw_indexed(0..scene.index_count, 0, 0..1);
+
+        // 大气光晕：只画表面三角形（`0..grid_index_count`）。裙边是沿法线向内
+        // 下垂的薄墙，外扩 1.2% 之后会在圆盘内部凸出到地球前面，通过深度测试
+        // 后被画成一圈圈亮线——所以光晕必须跳过 `grid_index_count..` 那一段。
+        if scene.grid_index_count > 0 {
+            pass.set_pipeline(&self.glow_pipeline);
+            pass.draw_indexed(0..scene.grid_index_count, 0, 0..1);
+        }
     }
 }

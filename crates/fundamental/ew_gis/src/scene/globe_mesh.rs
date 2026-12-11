@@ -194,7 +194,13 @@ pub struct GlobeMesh {
     /// 合并后的顶点列表。
     pub vertices: Vec<GlobeVertex>,
     /// 合并后的索引列表（三角形列表，`u32`）。
+    ///
+    /// 布局是"先全部表面、后全部裙边"：`0..grid_index_count` 是瓦片与极冠的
+    /// 表面三角形，`grid_index_count..` 是遮裂缝用的裙边。光晕管线只画表面
+    /// 那一段，否则裙边会在圆盘内部被当成额外几何画成网格。
     pub indices: Vec<u32>,
+    /// 表面三角形的索引数量（不含裙边）。
+    pub grid_index_count: usize,
     /// 最近一次构建时实际包含的极冠（`[北极, 南极]`）。
     pub caps: [bool; 2],
 }
@@ -205,6 +211,7 @@ impl Default for GlobeMesh {
         Self {
             vertices: Vec::with_capacity(MAX_VERTICES),
             indices: Vec::with_capacity(MAX_INDICES),
+            grid_index_count: 0,
             caps: [false; 2],
         }
     }
@@ -234,6 +241,10 @@ impl GlobeMesh {
         self.vertices.clear();
         self.indices.clear();
         self.caps = caps;
+        // 裙边索引先收集、最后统一追加：这样 `0..grid_index_count` 恰好是
+        // "表面"，光晕管线只画这一段（裙边是竖直薄墙，外扩后会在圆盘内部
+        // 凸出到地球前面，通过深度测试后被画成一圈圈亮线）。
+        let mut skirt_indices: Vec<u32> = Vec::with_capacity(SKIRT_INDICES * tiles.len());
         // 顺序很关键：先瓦片、后极冠。`RenderTile` 列表按四叉树遍历顺序
         // 给出，极冠追加在末尾意味着它们的索引不会被后续瓦片的 `base`
         // 计算干扰（`base` 取的是当前长度，永远指向新数据起点）。
@@ -241,6 +252,7 @@ impl GlobeMesh {
             push_tile(
                 &mut self.vertices,
                 &mut self.indices,
+                &mut skirt_indices,
                 tile,
                 ellipsoid,
                 origin,
@@ -261,6 +273,8 @@ impl GlobeMesh {
             }
         }
         debug_assert!(self.vertices.len() <= MAX_VERTICES);
+        self.grid_index_count = self.indices.len();
+        self.indices.extend_from_slice(&skirt_indices);
         debug_assert!(self.indices.len() <= MAX_INDICES);
     }
 
@@ -308,6 +322,7 @@ fn relative(position: [f64; 3], origin: [f64; 3]) -> [f32; 3] {
 fn push_tile(
     vertices: &mut Vec<GlobeVertex>,
     indices: &mut Vec<u32>,
+    skirt_indices: &mut Vec<u32>,
     tile: &RenderTile,
     ellipsoid: Ellipsoid,
     origin: [f64; 3],
@@ -374,7 +389,7 @@ fn push_tile(
     // 南北/东西边的行进方向不同；南、西边需要反向绕序，才能让裙边
     // 的正面朝外。这里按边决定，不为稳妥而复制两套索引。
     for (edge, flip) in [(north, false), (south, true), (west, true), (east, false)] {
-        push_skirt_strip(vertices, indices, &edge, depth, flip);
+        push_skirt_strip(vertices, skirt_indices, &edge, depth, flip);
     }
 }
 
