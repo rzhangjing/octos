@@ -112,6 +112,10 @@ use crate::events::ViewerEvent;
 use crate::gpu::GpuContext;
 use crate::gpu::frame::OffscreenTarget;
 use crate::gpu::pipelines::TextInstance;
+use crate::input::{
+    ClickRecord, CursorIcon, InputAction, InputPolicy, InputProfile, MouseBindings, MouseModifiers,
+    PointerEvent, PointerPhase,
+};
 use crate::math::camera::GlobeCamera;
 use crate::math::geo::{EARTH_RADIUS, GeoRect, TileId};
 use crate::menu::{
@@ -249,8 +253,17 @@ pub enum PointerButton {
     Left,
     /// 改变视点高度：向下拖动升高视点，向上拖动降低视点。
     Middle,
-    /// 预留给将来的绑定；目前从不移动相机。
+    /// 拖拽缩放；单击时选择目标并请求右键菜单。
     Right,
+}
+
+/// 当前相机拖拽由哪个动作拥有。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameraDrag {
+    Orbit,
+    Tilt,
+    Height,
+    Zoom,
 }
 
 /// 一份完整的相机状态：模式、地理中心与视点高度。
@@ -532,7 +545,7 @@ pub struct Viewer {
     icon_demo: bool,
     /// 最后一次光标位置，使用查看器自己的像素坐标系。
     cursor: Option<[f32; 2]>,
-    /// 当前按住的按键。左键平移/环绕（除非抓住了图形），中键改变视点高度。
+    /// 当前按住的按键。左键环绕/编辑，中键改变视点高度，右键拖拽缩放/单击菜单。
     drag_button: Option<PointerButton>,
     /// 3D 下左键按下时抓住的地表点（ECEF 米）。为 `Some` 期间，拖拽会反解出让
     /// 该点始终留在光标下的环绕角度，地面因此精确跟随鼠标，而不是按猜测的速率
@@ -561,6 +574,24 @@ pub struct Viewer {
     box_anchor: Option<[f32; 2]>,
     /// Shift 是否按住：按住时左键拖拽是框选而不是平移。
     shift: bool,
+    /// 完整的修饰键状态；`shift` 仍保留给历史 `select_at` 路径。
+    modifiers: MouseModifiers,
+    /// 相机动作绑定表。
+    bindings: MouseBindings,
+    /// 相机/选择/编辑/悬停的启用状态。
+    input_policy: InputPolicy,
+    /// 宿主临时关闭全部输入（菜单、模态对话框）。
+    input_enabled: bool,
+    /// 当前光标形状。
+    cursor_icon: CursorIcon,
+    /// 上一次左键单击，用于双击识别。
+    click_record: Option<ClickRecord>,
+    /// 当前手势的按下位置；没有 active gesture 时为 `None`。
+    press_position: Option<[f32; 2]>,
+    /// 当前手势是否已经超过拖拽阈值。
+    gesture_moved: bool,
+    /// 当前相机拖拽的动作；对象编辑手势为 `None`。
+    camera_drag: Option<CameraDrag>,
     /// 框选结束后是否把选框留在屏幕上（脚本化验收要拍到矩形本身）。
     hold_selection_box: bool,
     /// PNG 图标目录；图集与实例批次独立于文字通道。
@@ -957,7 +988,7 @@ impl Viewer {
     /// 计算本帧位移并应用到当前模式的相机上。`dt` 被钳到 50 ms——窗口被拖动或
     /// 系统挂起后，一帧可能间隔很久，不钳制会让画面瞬移。
     ///
-    /// 中键惯性只改高度；右键没有绑定，所以什么也不做但仍会继续衰减。
+    /// 中键惯性只改高度；右键缩放不进入对象拖拽惯性。
     fn advance_inertia(&mut self, now: Instant) {
         // `take` 取出状态：若本帧不需要再继续，直接不写回就等于停止惯性。
         let Some(mut inertia) = self.inertia.take() else {
@@ -1384,6 +1415,15 @@ impl Viewer {
             selection_box: None,
             box_anchor: None,
             shift: false,
+            modifiers: MouseModifiers::default(),
+            bindings: MouseBindings::default(),
+            input_policy: InputPolicy::default(),
+            input_enabled: true,
+            cursor_icon: CursorIcon::Default,
+            click_record: None,
+            press_position: None,
+            gesture_moved: false,
+            camera_drag: None,
             hold_selection_box: false,
             globe_camera: GlobeCamera::default(),
             base_shapes,
@@ -1963,6 +2003,116 @@ impl Viewer {
     /// 它不会立即重绘，只影响下一次按下。
     pub fn set_shift(&mut self, shift: bool) {
         self.shift = shift;
+        self.modifiers.shift = shift;
+    }
+
+    /// 更新完整的修饰键状态。宿主在 `ModifiersChanged` 时调用。
+    ///
+    /// 修饰键在按下时冻结：一次手势进行中改变 Ctrl/Shift 不会切换动作。
+    pub fn set_modifiers(&mut self, modifiers: MouseModifiers) {
+        self.modifiers = modifiers;
+        self.shift = modifiers.shift;
+    }
+
+    /// 当前修饰键快照。
+    pub fn modifiers(&self) -> MouseModifiers {
+        self.modifiers
+    }
+
+    /// 替换相机动作绑定表。
+    pub fn set_bindings(&mut self, bindings: MouseBindings) {
+        self.bindings = bindings;
+    }
+
+    /// 当前相机动作绑定表。
+    pub fn bindings(&self) -> &MouseBindings {
+        &self.bindings
+    }
+
+    /// 切换输入配置档；当前只有 EW 默认档。
+    pub fn set_input_profile(&mut self, profile: InputProfile) {
+        self.bindings = profile.bindings;
+    }
+
+    /// 替换相机/选择/编辑/悬停的启用策略。
+    pub fn set_input_policy(&mut self, policy: InputPolicy) {
+        self.input_policy = policy;
+    }
+
+    /// 当前输入策略。
+    pub fn input_policy(&self) -> InputPolicy {
+        self.input_policy
+    }
+
+    /// 平台无关的指针入口，供新宿主使用。
+    pub fn handle_pointer(&mut self, event: PointerEvent) {
+        self.set_modifiers(event.modifiers);
+        match event.phase {
+            PointerPhase::Pressed => {
+                if let Some(button) = event.button {
+                    self.mouse_down_button(event.position[0], event.position[1], button);
+                }
+            }
+            PointerPhase::Moved => self.mouse_move(event.position[0], event.position[1]),
+            PointerPhase::Released => {
+                if let Some(button) = event.button {
+                    self.mouse_up_button(button);
+                }
+            }
+        }
+    }
+
+    /// 临时启用/禁用全部鼠标手势，用于宿主模态菜单。
+    pub fn set_input_enabled(&mut self, enabled: bool) {
+        self.input_enabled = enabled;
+        if !enabled {
+            self.cancel_active_gesture();
+        }
+    }
+
+    /// 当前输入是否启用。
+    pub fn input_enabled(&self) -> bool {
+        self.input_enabled
+    }
+
+    /// 当前光标形状。
+    pub fn cursor_icon(&self) -> CursorIcon {
+        self.cursor_icon
+    }
+
+    fn set_cursor(&mut self, cursor: CursorIcon) {
+        if self.cursor_icon != cursor {
+            self.cursor_icon = cursor;
+            self.push_event(ViewerEvent::CursorChanged(cursor));
+        }
+    }
+
+    /// 取消当前手势；编辑事务回滚，相机拖拽停止。
+    pub fn cancel_active_gesture(&mut self) {
+        if let Some(drag) = self.transform_drag.take() {
+            if drag.transaction {
+                self.plot.document_mut().cancel_element_edit();
+            }
+        }
+        if let Some(drag) = self.vertex_drag.take() {
+            if drag.transaction {
+                self.plot.document_mut().cancel_element_edit();
+            }
+        }
+        if self.plot.document().drag_anchor().is_some() {
+            self.plot.cancel_drag();
+        }
+        self.label_drag = None;
+        self.box_anchor = None;
+        self.selection_box = None;
+        self.globe_grab = None;
+        self.camera_drag = None;
+        self.drag_button = None;
+        self.press_position = None;
+        self.gesture_moved = false;
+        self.click_record = None;
+        self.zoom_ease = None;
+        self.set_cursor(CursorIcon::Default);
     }
 
     /// 框选结束后是否保留选框（脚本化截图需要拍到矩形本身）。
@@ -2390,7 +2540,15 @@ impl Viewer {
     /// 末尾会更新指针速度（用于松手后的惯性）；`dt` 太小（< 0.1 ms）时跳过，
     /// 避免除零放大噪声。
     pub fn mouse_move(&mut self, x: f32, y: f32) {
+        if !self.input_enabled {
+            return;
+        }
         let previous_cursor = self.cursor;
+        if let Some(origin) = self.press_position
+            && (x - origin[0]).hypot(y - origin[1]) >= 4.0
+        {
+            self.gesture_moved = true;
+        }
         if let Some((id, previous)) = self.label_drag {
             // 标签拖拽：按增量调用文档层移动标签锚点，并记下新的光标位置。
             // 零位移直接跳过，避免每帧都标记文档为脏。
@@ -2441,7 +2599,7 @@ impl Viewer {
             self.cursor = Some([x, y]);
             return;
         }
-        if self.drag_button.is_none() && !self.shift {
+        if self.drag_button.is_none() && !self.modifiers.shift && self.input_policy.hover {
             // 空闲悬停：只有真的换了元素才刷新强调并推事件，避免每次微动都
             // 全量重设强调（那会遍历整个文档）。
             let camera = self.current_plot_camera();
@@ -2451,6 +2609,13 @@ impl Viewer {
                 self.apply_emphasis();
                 self.push_event(ViewerEvent::HoverChanged(hovered));
             }
+        }
+        if self.drag_button.is_none() && !self.modifiers.shift {
+            self.set_cursor(if self.hovered.is_some() {
+                CursorIcon::Grab
+            } else {
+                CursorIcon::Default
+            });
         }
         let cursor = [x, y];
         let anchor = self.plot.document().drag_anchor();
@@ -2468,30 +2633,66 @@ impl Viewer {
         {
             let dx = (x - previous[0]) as f64;
             let dy = (y - previous[1]) as f64;
+            if let Some(origin) = self.press_position
+                && !self.gesture_moved
+                && (x - origin[0]).hypot(y - origin[1]) >= 4.0
+            {
+                self.gesture_moved = true;
+            }
             // 拖拽接管正在进行的滚轮缓动：用户已经在直接操控相机，挂起的目标
             // 必须丢弃，否则两套相机修改会互相“抢方向盘”。
             self.zoom_ease = None;
-            match button {
-                PointerButton::Left => {
-                    let screen = [self.gpu.width as f64, self.gpu.height as f64];
-                    let cursor64 = [x as f64, y as f64];
-                    let recentered = self.globe_grab.is_some_and(|anchor| {
-                        self.globe_camera.try_recenter_on(
-                            anchor,
-                            cursor64,
+            match (button, self.camera_drag) {
+                (PointerButton::Left, Some(CameraDrag::Orbit)) => {
+                    if self.gesture_moved {
+                        let screen = [self.gpu.width as f64, self.gpu.height as f64];
+                        let cursor64 = [x as f64, y as f64];
+                        let recentered = self.globe_grab.is_some_and(|anchor| {
+                            self.globe_camera.try_recenter_on(
+                                anchor,
+                                cursor64,
+                                screen,
+                                self.gpu.aspect(),
+                                self.globe.ellipsoid(),
+                            )
+                        });
+                        if !recentered {
+                            self.globe_grab = None;
+                            self.globe_camera
+                                .orbit_pixels(dx, dy, self.gpu.height as f64);
+                        }
+                    }
+                }
+                (PointerButton::Left, Some(CameraDrag::Tilt)) => {
+                    if self.gesture_moved {
+                        self.globe_camera
+                            .orbit_pixels(0.0, dy, self.gpu.height as f64);
+                    }
+                }
+                (PointerButton::Middle, Some(CameraDrag::Height)) => {
+                    if self.gesture_moved {
+                        self.globe_camera.drag_height(dy);
+                    }
+                }
+                (PointerButton::Right, Some(CameraDrag::Zoom)) => {
+                    if self.gesture_moved {
+                        // 向下拖 = 缩小；把像素位移换算成滚轮格数。
+                        // 右键缩放锚定在按下点，而不是随光标漂移。
+                        let anchor = self.press_position.unwrap_or([x, y]);
+                        let screen = [self.gpu.width as f64, self.gpu.height as f64];
+                        self.globe_camera.zoom_wheel_at(
+                            -(dy as f32) / 80.0,
+                            [anchor[0] as f64, anchor[1] as f64],
                             screen,
                             self.gpu.aspect(),
                             self.globe.ellipsoid(),
-                        )
-                    });
-                    if !recentered {
-                        self.globe_grab = None;
-                        self.globe_camera
-                            .orbit_pixels(dx, dy, self.gpu.height as f64);
+                        );
                     }
                 }
-                PointerButton::Middle => self.globe_camera.drag_height(dy),
-                PointerButton::Right => {}
+                (PointerButton::Left, None) => {
+                    // 图形/标签/顶点/框选手势继续走各自分支。
+                }
+                _ => {}
             }
         }
         let now = Instant::now();
@@ -2534,61 +2735,188 @@ impl Viewer {
     /// 无论命中与否，最后都会设置 `drag_button`：没命中的左键按下会变成相机
     /// 拖拽，这是地图的默认行为。
     ///
-    /// 中键与右键不参与任何拾取：它们要么只改视点高度，要么暂无绑定，因此不会
-    /// 改变选择或文档。
+    /// 中键不参与拾取；右键单击会在松开时选择目标并请求菜单，右键拖拽只缩放相机。
     pub fn mouse_down_button(&mut self, x: f32, y: f32, button: PointerButton) {
+        if !self.input_enabled || self.drag_button.is_some() {
+            return;
+        }
         self.mouse_move(x, y);
+        self.press_position = Some([x, y]);
+        self.gesture_moved = false;
+        self.camera_drag = None;
+        let action = self.bindings.action_for(button, self.modifiers);
+
         if button == PointerButton::Left {
-            // 标签压在它所标注的图形之上：抓住标签就只拖标签，既不拖相机也不拖
-            // 下面的图形。
-            if let Some(id) = self.label_at([x, y]) {
-                self.label_drag = Some((id, [x, y]));
-                self.drag_button = Some(button);
-                log::debug!("label {id:?} grabbed at ({x:.0},{y:.0})");
-                return;
-            }
-            // 控制柄优先于图形本体：否则点击角上的缩放柄会被当成“选中图形并
-            // 开始整体拖拽”，从而无法缩放。
-            if let Some(kind) = self.transform_handle_at([x, y]) {
-                if self.begin_transform_drag([x, y], kind) {
+            // 标签/柄/顶点是明确的直接操作目标，永远优先于相机。
+            if self.input_policy.editing {
+                if let Some(id) = self.label_at([x, y]) {
+                    self.label_drag = Some((id, [x, y]));
                     self.drag_button = Some(button);
+                    self.set_cursor(CursorIcon::Grabbing);
+                    log::debug!("label {id:?} grabbed at ({x:.0},{y:.0})");
+                    return;
+                }
+                if let Some(kind) = self.transform_handle_at([x, y]) {
+                    if self.begin_transform_drag([x, y], kind) {
+                        self.drag_button = Some(button);
+                        self.set_cursor(CursorIcon::Grabbing);
+                        return;
+                    }
+                }
+                if let Some((id, index)) = self.vertex_at([x, y]) {
+                    let transaction = self.plot.document_mut().begin_element_edit([id]) > 0;
+                    self.vertex_drag = Some(VertexDrag {
+                        id,
+                        index,
+                        moved: false,
+                        transaction,
+                    });
+                    self.drag_button = Some(button);
+                    self.set_cursor(CursorIcon::Grabbing);
+                    log::debug!("vertex {index} of {id:?} grabbed at ({x:.0},{y:.0})");
                     return;
                 }
             }
-            if let Some((id, index)) = self.vertex_at([x, y]) {
-                // 顶点拖拽同样是一次独立事务：开始编辑就记下事务是否成功，
-                // 松开时据此决定提交还是取消。
-                let transaction = self.plot.document_mut().begin_element_edit([id]) > 0;
-                self.vertex_drag = Some(VertexDrag {
-                    id,
-                    index,
-                    moved: false,
-                    transaction,
-                });
-                self.drag_button = Some(button);
-                log::debug!("vertex {index} of {id:?} grabbed at ({x:.0},{y:.0})");
+
+            // 修饰键绑定优先于普通图形拖拽：Shift 框选、Ctrl 倾斜。
+            if action == Some(InputAction::Tilt) {
+                if self.input_policy.camera {
+                    self.camera_drag = Some(CameraDrag::Tilt);
+                    self.drag_button = Some(button);
+                    self.set_cursor(CursorIcon::Grabbing);
+                }
                 return;
             }
-            if self.shift {
-                // Shift 拖拽拉出选框而不是平移地图；起始矩形退化为一个点，
-                // 随后的 `mouse_move` 会撑开它。
+            if action == Some(InputAction::BoxSelect) {
                 self.box_anchor = Some([x, y]);
                 self.selection_box = Some([x, y, x, y]);
                 self.drag_button = Some(button);
+                self.set_cursor(CursorIcon::Crosshair);
                 return;
             }
-            // 普通左键：先拾取/选择，再交给标绘层决定是否开始拖图形。
-            self.select_at([x, y]);
-            self.press_plot([x, y]);
-            let ellipsoid = self.globe.ellipsoid();
-            let screen = [self.gpu.width as f64, self.gpu.height as f64];
-            self.globe_grab = self
-                .globe_camera
-                .surface_point_at([x as f64, y as f64], screen, self.gpu.aspect(), ellipsoid)
-                .filter(|point| !self.globe_camera.anchor_is_near_limb(*point, ellipsoid));
+
+            // 普通左键：选择/抓图形；没有图形时进入轨道。
+            if self.input_policy.selection {
+                self.select_at([x, y]);
+            }
+            if self.input_policy.editing {
+                self.press_plot([x, y]);
+            }
+            if self.plot.document().drag_anchor().is_some() {
+                self.drag_button = Some(button);
+                self.set_cursor(CursorIcon::Grabbing);
+            } else if action == Some(InputAction::Orbit) && self.input_policy.camera {
+                self.camera_drag = Some(CameraDrag::Orbit);
+                let ellipsoid = self.globe.ellipsoid();
+                let screen = [self.gpu.width as f64, self.gpu.height as f64];
+                self.globe_grab = self
+                    .globe_camera
+                    .surface_point_at([x as f64, y as f64], screen, self.gpu.aspect(), ellipsoid)
+                    .filter(|point| !self.globe_camera.anchor_is_near_limb(*point, ellipsoid));
+                self.set_cursor(CursorIcon::Grabbing);
+            }
+        } else if action == Some(InputAction::Height) && self.input_policy.camera {
+            self.camera_drag = Some(CameraDrag::Height);
+            self.set_cursor(CursorIcon::NsResize);
+        } else if action == Some(InputAction::Zoom) && self.input_policy.camera {
+            self.camera_drag = Some(CameraDrag::Zoom);
+            self.set_cursor(CursorIcon::NsResize);
         }
-        // 兜底：没有命中任何控制柄时，这次按下就是一次相机拖拽。
-        self.drag_button = Some(button);
+
+        // 兜底：没有命中编辑目标时，这次按下就是一次相机拖拽。
+        if self.camera_drag.is_some() {
+            self.drag_button = Some(button);
+        }
+    }
+
+    /// 是否有编辑/框选手势正在进行。滚轮在此期间不参与相机缩放。
+    fn editing_active(&self) -> bool {
+        self.label_drag.is_some()
+            || self.vertex_drag.is_some()
+            || self.transform_drag.is_some()
+            || self.box_anchor.is_some()
+            || self.plot.document().drag_anchor().is_some()
+    }
+
+    /// 右键命中的目标：标签/变换柄/顶点优先，其次才是图形。
+    fn context_target_at(&mut self, point: [f32; 2]) -> Option<ElementId> {
+        if let Some(id) = self.label_at(point) {
+            return Some(id);
+        }
+        if self.transform_handle_at(point).is_some() {
+            return self.selected;
+        }
+        if let Some((id, _)) = self.vertex_at(point) {
+            return Some(id);
+        }
+        let camera = self.current_plot_camera();
+        self.element_at(point, &camera)
+    }
+
+    /// 统一清理一次指针手势的临时状态。
+    fn finish_pointer(&mut self) {
+        self.drag_button = None;
+        self.camera_drag = None;
+        self.gesture_moved = false;
+        self.press_position = None;
+        self.set_cursor(CursorIcon::Default);
+    }
+
+    /// 记录左键单击，并在 300 ms / 4 px 内识别双击。
+    fn maybe_double_click(&mut self, button: PointerButton, position: [f32; 2]) {
+        if button != PointerButton::Left {
+            return;
+        }
+        let now = Instant::now();
+        let is_double = self.click_record.is_some_and(|record| {
+            record.button == button
+                && now.duration_since(record.at) <= Duration::from_millis(300)
+                && (position[0] - record.position[0]).hypot(position[1] - record.position[1]) <= 4.0
+        });
+        if is_double {
+            self.click_record = None;
+            let lonlat = self
+                .projection()
+                .and_then(|projection| projection.pixel_to_lonlat(position));
+            let id = self.selected;
+            self.push_event(ViewerEvent::DoubleClicked {
+                id,
+                lonlat,
+                position,
+            });
+            self.focus_target(id);
+        } else {
+            self.click_record = Some(ClickRecord {
+                at: now,
+                position,
+                button,
+            });
+        }
+    }
+
+    /// 双击时把目标元素装入视口；没有目标则保持当前视图。
+    fn focus_target(&mut self, id: Option<ElementId>) -> bool {
+        let Some(id) = id else {
+            return false;
+        };
+        let Some(bounds) = self
+            .plot
+            .document()
+            .element(id)
+            .and_then(|element| element.bounds())
+        else {
+            return false;
+        };
+        let width = bounds[2] - bounds[0];
+        let height = bounds[3] - bounds[1];
+        let pad = (width.abs().max(height.abs()) * 0.1).max(0.01);
+        let rect = GeoRect {
+            lon_min: bounds[0] - pad,
+            lon_max: bounds[2] + pad,
+            lat_min: (bounds[1] - pad).clamp(-85.0, 85.0),
+            lat_max: (bounds[3] + pad).clamp(-85.0, 85.0),
+        };
+        self.fit_bounds(rect, 80.0).is_ok()
     }
 
     /// 松开左键：结束图形拖拽，确实移动过时提交为一个撤销步骤。
@@ -2633,10 +2961,18 @@ impl Viewer {
     /// 为什么用 2 像素阈值区分“框选”和“点击”：抖动也会产生微小矩形，按框选
     /// 处理会把选择清空，体验上等于“点一下却丢了选择”。
     pub fn mouse_up_button(&mut self, button: PointerButton) {
+        if !self.input_enabled {
+            return;
+        }
         // 守卫：松开的是别的键时直接忽略。缺了它，一次误放的右键就会把状态
         // 清成“没有手势”，正在进行的左键拖拽会静默丢失。
         if self.drag_button != Some(button) {
             return;
+        }
+        let was_moved = self.gesture_moved;
+        let _press = self.press_position.take();
+        if was_moved || button != PointerButton::Left {
+            self.click_record = None;
         }
         if let Some(drag) = self.transform_drag.take() {
             // 有事务时：移动过就提交（形成一步撤销），没移动就取消（不留下
@@ -2648,7 +2984,7 @@ impl Viewer {
                     self.plot.document_mut().cancel_element_edit();
                 }
             }
-            self.drag_button = None;
+            self.finish_pointer();
             return;
         }
         if let Some(drag) = self.vertex_drag.take() {
@@ -2660,7 +2996,7 @@ impl Viewer {
                     self.plot.document_mut().cancel_element_edit();
                 }
             }
-            self.drag_button = None;
+            self.finish_pointer();
             return;
         }
         if button == PointerButton::Left {
@@ -2681,19 +3017,27 @@ impl Viewer {
                 self.drag_button = None;
                 // 大于 2x2 像素才算真正的框选；否则是抖动，按点击处理（保留
                 // 用户“点了一下”的预期）。
-                if (rect[2] - rect[0]) > 2.0 && (rect[3] - rect[1]) > 2.0 {
+                if was_moved && (rect[2] - rect[0]) > 4.0 && (rect[3] - rect[1]) > 4.0 {
                     self.select_in_box(rect);
                 } else {
                     self.select_at([cursor[0], cursor[1]]);
+                    self.maybe_double_click(button, [cursor[0], cursor[1]]);
                 }
-                self.push_click(button);
+                if !was_moved {
+                    self.push_click(button);
+                }
+                self.finish_pointer();
                 return;
             }
             if let Some((id, _)) = self.label_drag.take() {
                 // 标签拖拽结束：标签位置已由移动事件写入，这里只需收尾。
                 log::debug!("label {id:?} released");
                 self.drag_button = None;
-                self.push_click(button);
+                if !was_moved {
+                    self.push_click(button);
+                    self.maybe_double_click(button, self.cursor.unwrap_or([0.0, 0.0]));
+                }
+                self.finish_pointer();
                 return;
             }
             // 图形拖拽收尾（没有图形在拖时是空操作）。
@@ -2725,6 +3069,24 @@ impl Viewer {
                 self.globe_camera.altitude()
             );
         }
+        if self.bindings.is_context_trigger(button, self.modifiers) && !was_moved {
+            let cursor = self.cursor.unwrap_or([0.0, 0.0]);
+            if self.input_policy.selection {
+                if let Some(target) = self.context_target_at(cursor) {
+                    self.select_elements([target]);
+                } else {
+                    self.clear_selection();
+                }
+            }
+            let lonlat = self
+                .projection()
+                .and_then(|projection| projection.pixel_to_lonlat(cursor));
+            self.push_event(ViewerEvent::ContextMenuRequested {
+                id: self.selected,
+                lonlat,
+                position: cursor,
+            });
+        }
         if self.animation.inertia
             && matches!(button, PointerButton::Left | PointerButton::Middle)
             && self.plot.document().drag_anchor().is_none()
@@ -2744,7 +3106,14 @@ impl Viewer {
             });
         }
         self.drag_button = None;
-        self.push_click(button);
+        if !was_moved {
+            self.push_click(button);
+        }
+        if button == PointerButton::Left && !was_moved {
+            let cursor = self.cursor.unwrap_or([0.0, 0.0]);
+            self.maybe_double_click(button, cursor);
+        }
+        self.finish_pointer();
     }
 
     /// 滚轮滚动，单位为“行”；正数放大。缩放锚定在 `cursor`，并在
@@ -2767,6 +3136,9 @@ impl Viewer {
     /// 绝对值（经突发钳制后）决定这一事件的强度。连续事件会累积到同一个缓动
     /// 目标上，因此“快速滚很多格”等价于“一步跳到更远的目标”。
     pub fn wheel_at(&mut self, lines: f32, cursor: [f32; 2]) {
+        if !self.input_enabled || !self.input_policy.camera || self.editing_active() {
+            return;
+        }
         // 某些 Windows 驱动会为一次“咔哒”上报一整串（三行）。照单全收会让
         // 一次事件跳过 3 倍步长，很难停在想要的层级，因此单次事件最多算一格；
         // 快速滚动会以多个事件到达，仍能通过缓动目标累积。
@@ -2895,7 +3267,22 @@ impl Viewer {
                 self.undo_plot();
                 true
             }
-            ViewerKey::Escape => self.clear_plot_selection(),
+            ViewerKey::Escape => {
+                // 手势进行中先取消手势；只有在没有手势可取消时才清选择，
+                // 保留宿主“Esc 清空后再退出”的既有语义。
+                if self.drag_button.is_some()
+                    || self.label_drag.is_some()
+                    || self.vertex_drag.is_some()
+                    || self.transform_drag.is_some()
+                    || self.box_anchor.is_some()
+                    || self.plot.document().drag_anchor().is_some()
+                {
+                    self.cancel_active_gesture();
+                    true
+                } else {
+                    self.clear_plot_selection()
+                }
+            }
         }
     }
 
@@ -3882,6 +4269,175 @@ mod tests {
                 .as_ref()
                 .is_some_and(|pass| pass.instance_count() > 0),
             "front icon missing"
+        );
+    }
+
+    /// 框选进行中滚轮不得改变相机高度。
+    #[test]
+    fn headless_viewer_ignores_wheel_during_box_select() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 640,
+            height: 360,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        viewer.set_modifiers(crate::input::MouseModifiers {
+            shift: true,
+            ..crate::input::MouseModifiers::default()
+        });
+        viewer.mouse_down_button(200.0, 150.0, PointerButton::Left);
+        viewer.mouse_move(300.0, 220.0);
+        let before = viewer.globe_camera.altitude();
+        viewer.wheel_at(4.0, [300.0, 220.0]);
+        let after = viewer.globe_camera.altitude();
+        assert!(
+            (after - before).abs() < 1.0,
+            "wheel changed altitude during box select: {before:.0} -> {after:.0}"
+        );
+        viewer.mouse_up_button(PointerButton::Left);
+    }
+
+    /// Ctrl+左键拖拽只改 pitch，不改 yaw。
+    #[test]
+    fn headless_viewer_ctrl_left_drag_tilts() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 640,
+            height: 360,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let before = viewer.view_state();
+        viewer.set_modifiers(crate::input::MouseModifiers {
+            ctrl: true,
+            ..crate::input::MouseModifiers::default()
+        });
+        viewer.mouse_down_button(320.0, 180.0, PointerButton::Left);
+        viewer.mouse_move(320.0, 220.0);
+        viewer.mouse_up_button(PointerButton::Left);
+        let after = viewer.view_state();
+        assert!(
+            (after.center[1] - before.center[1]).abs() > 0.1,
+            "ctrl+left drag did not tilt: {before:?} -> {after:?}"
+        );
+        assert!(
+            (after.center[0] - before.center[0]).abs() < 1.0e-6,
+            "tilt changed yaw: {before:?} -> {after:?}"
+        );
+    }
+
+    /// 右键上下拖拽改变高度，不触发右键菜单。
+    #[test]
+    fn headless_viewer_right_drag_zooms() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 640,
+            height: 360,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let before = viewer.globe_camera.altitude();
+        viewer.mouse_down_button(320.0, 180.0, PointerButton::Right);
+        viewer.mouse_move(320.0, 280.0);
+        viewer.mouse_up_button(PointerButton::Right);
+        let after = viewer.globe_camera.altitude();
+        assert!(
+            after > before * 1.01,
+            "right drag down should zoom out: {before:.0} -> {after:.0}"
+        );
+        let events = viewer.drain_events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ViewerEvent::ContextMenuRequested { .. })),
+            "right drag must not open the context menu: {events:?}"
+        );
+    }
+
+    /// 右键单击先选中目标，再发 ContextMenuRequested，不启动相机缩放。
+    #[test]
+    fn headless_viewer_context_click_selects_and_requests_menu() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 640,
+            height: 360,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let layer = viewer.document().layers().default_layer();
+        let center = viewer.view_state().center;
+        let id = viewer
+            .document_mut()
+            .add_point(layer, center[0], center[1], 16.0);
+        viewer.update(0.0);
+        let screen = [
+            viewer.gpu.width as f32 * 0.5,
+            viewer.gpu.height as f32 * 0.5,
+        ];
+        let _ = viewer.drain_events();
+        viewer.mouse_down_button(screen[0], screen[1], PointerButton::Right);
+        viewer.mouse_up_button(PointerButton::Right);
+        let events = viewer.drain_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ViewerEvent::SelectionChanged(ids) if ids.contains(&id)
+            )),
+            "right click did not select the target: {events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ViewerEvent::ContextMenuRequested { id: Some(target), .. } if *target == id
+            )),
+            "right click did not request a context menu: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ViewerEvent::CameraChanged(_))),
+            "a plain right click must not move the camera"
+        );
+    }
+
+    /// 左键双击图形会选中并 Focus，且发出 DoubleClicked。
+    #[test]
+    fn headless_viewer_double_click_focuses_element() {
+        let Ok(mut viewer) = Viewer::new(ViewerOptions {
+            width: 640,
+            height: 360,
+            demo: false,
+            ..ViewerOptions::default()
+        }) else {
+            return;
+        };
+        let layer = viewer.document().layers().default_layer();
+        let center = viewer.view_state().center;
+        let id = viewer
+            .document_mut()
+            .add_point(layer, center[0], center[1], 16.0);
+        viewer.update(0.0);
+        let screen = [
+            viewer.gpu.width as f32 * 0.5,
+            viewer.gpu.height as f32 * 0.5,
+        ];
+        viewer.mouse_down_button(screen[0], screen[1], PointerButton::Left);
+        viewer.mouse_up_button(PointerButton::Left);
+        let _ = viewer.drain_events();
+        viewer.mouse_down_button(screen[0], screen[1], PointerButton::Left);
+        viewer.mouse_up_button(PointerButton::Left);
+        let events = viewer.drain_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                ViewerEvent::DoubleClicked { id: Some(target), .. } if *target == id
+            )),
+            "double click did not focus the element: {events:?}"
         );
     }
 

@@ -4157,6 +4157,18 @@ impl PlotDocument {
         changed
     }
 
+    /// 取消当前拖拽，恢复拖拽开始时的几何并丢弃快照。
+    ///
+    /// 用于 Esc、窗口失焦等“不提交编辑”的路径。返回是否确实恢复了形状。
+    pub fn cancel_drag(&mut self) -> bool {
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
+        self.pending_undo = None;
+        self.write(drag.at, drag.origin);
+        true
+    }
+
     /// 结束拖拽，返回提交编辑的形状 id。
     ///
     /// 只有手势确实移动过（`moved`）才把预拖拽快照压入撤销栈并计数；
@@ -6486,6 +6498,13 @@ impl PlotScene {
     pub fn end_drag(&mut self) -> Option<ShapeId> {
         // 结束拖拽本身不改几何，因此不置脏。
         self.document.end_drag()
+    }
+
+    /// 取消当前拖拽并恢复几何；用于 Esc/失焦。
+    pub fn cancel_drag(&mut self) -> bool {
+        let cancelled = self.document.cancel_drag();
+        self.dirty |= cancelled;
+        cancelled
     }
 
     /// 一次性平移形状并提交为一次编辑（脚本化 `--move-plot` 路径）。

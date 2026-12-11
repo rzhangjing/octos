@@ -43,6 +43,10 @@ $env:ZED_EW_GIS_OPEN='1'
 | --- | --- |
 | Left drag (empty space) | Orbit, carrying the terrain under the pointer |
 | Middle drag | Eye altitude (drag down = climb) |
+| `Ctrl` + left drag | Tilt (pitch only) |
+| Right drag | Zoom (down = out, up = in) |
+| Right click | Select the target and request the context menu |
+| Left double-click | Focus the hit/selected element |
 | Left click on a plot shape | Select and start dragging |
 | Left click on a label | Grab the label |
 | `Shift` + left drag | Box select |
@@ -50,6 +54,13 @@ $env:ZED_EW_GIS_OPEN='1'
 | `Ctrl+Z` | Undo the last edit |
 | `Esc` | Clear selection; press again to quit |
 | Wheel | Zoom anchored at the surface point; one notch ≈ 8.6% of altitude, glided over 0.12 s |
+
+Mouse bindings live in [`input::MouseBindings`](src/input.rs): the default EW
+profile keeps Shift+drag for box select, Ctrl+drag for tilt, middle-drag for
+eye altitude, and right-drag for zoom. Right-click selects the target before
+emitting `ContextMenuRequested`; double-click focuses the hit or selected
+element. The host can replace the binding table without touching the gesture
+implementation.
 
 Picking is CPU screen-space. Layers are tried in the order **point > polyline >
 polygon > sector**; inside a layer the nearest hit wins. A point is picked within

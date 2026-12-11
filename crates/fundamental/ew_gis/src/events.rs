@@ -5,6 +5,7 @@
 //! 独立，渲染循环里也不会出现重入调用（宿主的处理逻辑若再调用 viewer，
 //! 会破坏“单帧单次更新”的不变量）。
 
+use crate::input::CursorIcon;
 use crate::scene::plot::ElementId;
 use crate::viewer::{PointerButton, ViewState};
 
@@ -33,6 +34,20 @@ pub enum ViewerEvent {
         /// 触发这次点击的鼠标键。
         button: PointerButton,
     },
+    /// 双击：命中元素或已选元素时，`Viewer` 已执行 Focus，宿主可同步 UI。
+    DoubleClicked {
+        id: Option<ElementId>,
+        lonlat: Option<[f64; 2]>,
+        position: [f32; 2],
+    },
+    /// 右键单击：目标已按宿主约定先选中，宿主可在此弹出菜单。
+    ContextMenuRequested {
+        id: Option<ElementId>,
+        lonlat: Option<[f64; 2]>,
+        position: [f32; 2],
+    },
+    /// 光标形状变化，宿主映射到自己的 UI 工具包。
+    CursorChanged(CursorIcon),
     /// 相机因输入、`set_view` 或一次飞行结束而移动。
     ///
     /// 同一个状态在 `update` 中被去重，所以宿主不会因为“没有变化的帧”而收到

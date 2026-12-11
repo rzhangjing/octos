@@ -26,6 +26,8 @@ pub mod events;
 pub mod export;
 /// GPU 基础设置：设备/队列/表面、离屏帧目标、管线与纹理工具。
 pub mod gpu;
+/// 输入绑定、修饰键与手势契约。
+pub mod input;
 /// 纯数学层：相机、地理坐标、瓦片编号与 LOD 判定，不依赖 GPU。
 pub mod math;
 /// 可扩展的右键菜单核心：上下文、provider、解析与标绘命令。

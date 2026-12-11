@@ -42,7 +42,7 @@
 //! | ---- | -------- | ----------- |
 //! | 左键按下/移动/松开 | 缓存光标，转发按键 | 拾取/拖拽/框选/平移/环绕 |
 //! | 中键拖拽 | 同上 | 改变视点高度 |
-//! | 右键 | 转发（保留） | 目前不移动相机 |
+//! | 右键 | 转发 | 拖拽缩放；单击选择目标并请求菜单 |
 //! | 滚轮 | 线/像素增量 → 格 | 锚定光标的缓动缩放 |
 //! | Delete/Ctrl+Z/Esc | 物理键位映射 | 删除、撤销、清选择 |
 //!
@@ -90,8 +90,9 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon as WinitCursorIcon, Window, WindowId};
 
+use crate::input::MouseModifiers;
 use crate::render::Renderer;
 use crate::scene::icons::ICON_COUNT;
 use crate::scene::mvt_layer;
@@ -1381,7 +1382,7 @@ impl App {
              globe LOD {} ({} vertex / {} index buffer slots); \
              vector plot {} fill triangles, {} line segments, {} point markers; \
              plot document: {} shapes ({} points / {} lines / {} polygons / {} sectors), ids 0..{}; \
-             controls: drag pan/orbit, click/drag shape, Delete, Ctrl+Z, wheel zoom, Esc",
+             controls: left drag orbit, middle altitude, Ctrl+left tilt, right drag zoom, right click menu, Shift box, double-click focus, Delete, Ctrl+Z, wheel zoom, Esc",
             viewer.gpu.width,
             viewer.gpu.height,
             ICON_COUNT,
@@ -1452,8 +1453,10 @@ impl App {
     fn pointer_moved(&mut self, position: PhysicalPosition<f64>) {
         self.cursor = Some(position);
         if let Some(viewer) = self.viewer.as_mut() {
+            viewer.set_modifiers(Self::mouse_modifiers(self.modifiers));
             viewer.mouse_move(position.x as f32, position.y as f32);
         }
+        self.sync_cursor();
     }
 
     /// 按键的按下/松开。按下时先解析光标位置，所以“先于任何 `CursorMoved`
@@ -1465,6 +1468,7 @@ impl App {
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
+        viewer.set_modifiers(Self::mouse_modifiers(self.modifiers));
         match state {
             ElementState::Pressed => {
                 if let Some(cursor) = self.cursor {
@@ -1473,13 +1477,14 @@ impl App {
             }
             ElementState::Released => viewer.mouse_up_button(button),
         }
+        self.sync_cursor();
     }
 
     /// 把 `winit` 的鼠标键映射到 viewer 的手势按键。未知按键（前进/后退、
     /// 手写笔橡皮端等）返回 `None`，调用方据此跳过整个事件。
     ///
-    /// 右键虽然在 viewer 里保留为“未来绑定”，这里仍然映射过去：这样“按住左键
-    /// 拖拽时误按右键”只会被识别为“不是当前手势的键”而忽略，不会打断拖拽。
+    /// 右键也会映射到 viewer：拖拽用于缩放，单击用于选择目标并请求菜单。
+    /// 按住左键时误按右键只会被识别为“不是当前手势的键”，不会打断拖拽。
     ///
     /// 这个函数是纯函数，因此可以在没有窗口/GPU 的单元测试里直接断言。
     fn pointer_button_of(button: MouseButton) -> Option<PointerButton> {
@@ -1488,6 +1493,36 @@ impl App {
             MouseButton::Middle => Some(PointerButton::Middle),
             MouseButton::Right => Some(PointerButton::Right),
             _ => None,
+        }
+    }
+
+    /// 把 winit 的修饰键状态转换成 viewer 的稳定结构。
+    fn mouse_modifiers(modifiers: ModifiersState) -> MouseModifiers {
+        MouseModifiers {
+            shift: modifiers.shift_key(),
+            ctrl: modifiers.control_key(),
+            alt: modifiers.alt_key(),
+            meta: modifiers.super_key(),
+        }
+    }
+
+    /// 把 viewer 的光标意图同步到 winit 窗口。
+    fn sync_cursor(&self) {
+        let (Some(window), Some(viewer)) = (self.window.as_ref(), self.viewer.as_ref()) else {
+            return;
+        };
+        window.set_cursor(Self::winit_cursor(viewer.cursor_icon()));
+    }
+
+    fn winit_cursor(cursor: crate::input::CursorIcon) -> WinitCursorIcon {
+        match cursor {
+            crate::input::CursorIcon::Default => WinitCursorIcon::Default,
+            crate::input::CursorIcon::Grab => WinitCursorIcon::Grab,
+            crate::input::CursorIcon::Grabbing => WinitCursorIcon::Grabbing,
+            crate::input::CursorIcon::Move => WinitCursorIcon::Move,
+            crate::input::CursorIcon::Crosshair => WinitCursorIcon::Crosshair,
+            crate::input::CursorIcon::NsResize => WinitCursorIcon::NsResize,
+            crate::input::CursorIcon::NotAllowed => WinitCursorIcon::NotAllowed,
         }
     }
 
@@ -2344,7 +2379,7 @@ impl ApplicationHandler for App {
                 // 下一次按下时走框选还是平移。
                 self.modifiers = modifiers.state();
                 if let Some(viewer) = self.viewer.as_mut() {
-                    viewer.set_shift(self.modifiers.shift_key());
+                    viewer.set_modifiers(Self::mouse_modifiers(self.modifiers));
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2358,6 +2393,13 @@ impl ApplicationHandler for App {
                     self.pointer_button(state, button);
                     window.request_redraw();
                 }
+            }
+            WindowEvent::Focused(false) => {
+                if let Some(viewer) = self.viewer.as_mut() {
+                    viewer.set_modifiers(MouseModifiers::default());
+                    viewer.cancel_active_gesture();
+                }
+                self.sync_cursor();
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 // 触控板给的是像素增量，鼠标滚轮给的是“行”；除以 60 把像素
