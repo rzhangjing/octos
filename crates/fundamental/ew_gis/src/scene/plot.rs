@@ -119,6 +119,8 @@ pub mod rectangle;
 pub mod search_area;
 /// 扇区图元（圆或环形扇区）。
 pub mod sector;
+/// 距离环图元（同心环 + 辐射线 + 轴向刻度）。
+pub mod range_rings;
 
 // 统一重导出常用类型，调用方通常只需 `use crate::scene::plot::*`。
 pub use arc::ArcElement;
@@ -138,6 +140,7 @@ pub use layers::{BlendMode, Group, GroupId, Layer, LayerId, Layers};
 pub use line::{LineArrow, LineElement};
 pub use point::{PointElement, PointShape};
 pub use rectangle::RectangleElement;
+pub use range_rings::RangeRingsElement;
 pub use search_area::{SearchAreaElement, SearchAreaKind};
 pub use sector::SectorElement;
 
@@ -405,6 +408,8 @@ pub enum PlotElement {
     SearchArea(SearchAreaElement),
     /// 扇区。
     Sector(SectorElement),
+    /// 距离环。
+    RangeRings(RangeRingsElement),
     /// 图标。
     Icon(IconElement),
     /// 标签。
@@ -429,6 +434,7 @@ impl Element for PlotElement {
             Self::Curve(element) => element.common(),
             Self::SearchArea(element) => element.common(),
             Self::Sector(element) => element.common(),
+            Self::RangeRings(element) => element.common(),
             Self::Icon(element) => element.common(),
             Self::Label(element) => element.common(),
         }
@@ -447,6 +453,7 @@ impl Element for PlotElement {
             Self::Curve(element) => element.common_mut(),
             Self::SearchArea(element) => element.common_mut(),
             Self::Sector(element) => element.common_mut(),
+            Self::RangeRings(element) => element.common_mut(),
             Self::Icon(element) => element.common_mut(),
             Self::Label(element) => element.common_mut(),
         }
@@ -465,6 +472,7 @@ impl Element for PlotElement {
             Self::Curve(element) => element.kind(),
             Self::SearchArea(element) => element.kind(),
             Self::Sector(element) => element.kind(),
+            Self::RangeRings(element) => element.kind(),
             Self::Icon(element) => element.kind(),
             Self::Label(element) => element.kind(),
         }
@@ -491,6 +499,7 @@ impl PlotElement {
             Self::Curve(element) => element.label_anchor(),
             Self::SearchArea(element) => element.label_anchor(),
             Self::Sector(element) => element.label_anchor(),
+            Self::RangeRings(element) => element.label_anchor(),
         }
     }
 
@@ -513,6 +522,7 @@ impl PlotElement {
             Self::Curve(element) => element.bounds(),
             Self::SearchArea(element) => element.bounds(),
             Self::Sector(element) => element.bounds(),
+            Self::RangeRings(element) => element.bounds(),
             Self::Icon(element) => {
                 let [lon, lat] = element.position();
                 Some([lon, lat, lon, lat])
@@ -541,6 +551,7 @@ impl PlotElement {
             Self::Curve(element) => element.translate(dlon, dlat),
             Self::SearchArea(element) => element.translate(dlon, dlat),
             Self::Sector(element) => element.translate(dlon, dlat),
+            Self::RangeRings(element) => element.translate(dlon, dlat),
             Self::Icon(element) => element.translate(dlon, dlat),
             Self::Label(element) => element.translate(dlon, dlat),
         }
@@ -3065,6 +3076,26 @@ impl PlotDocument {
         id
     }
 
+    /// 在指定图层上新增一个距离环，返回新元素 id。
+    ///
+    /// `step_m` 是环间距（米），`count` 是环数（1..=16）；辐射线默认每 30° 一条。
+    pub fn add_range_rings(
+        &mut self,
+        layer: LayerId,
+        lon: f64,
+        lat: f64,
+        step_m: f64,
+        count: usize,
+    ) -> ElementId {
+        let selection_before = self.selection_snapshot();
+        let id = self.allocate_element();
+        self.push_element(PlotElement::RangeRings(RangeRingsElement::new(
+            id, layer, lon, lat, step_m, count,
+        )));
+        self.finish_added(id, selection_before);
+        id
+    }
+
     /// 在指定图层上新增一个图标，返回新元素 id。
     ///
     /// `size_px` 为屏幕尺寸，`icon` 为资源编号。
@@ -3431,6 +3462,11 @@ impl PlotDocument {
                     }
                 }
                 PlotElement::Sector(sector) => area_hit(&sector.ring(), point, &project),
+                // 距离环按最外环做命中判定：点击环内任意位置都算选中。
+                PlotElement::RangeRings(rings) => {
+                    let all = rings.rings();
+                    all.last().is_some_and(|outer| area_hit(outer, point, &project))
+                }
                 PlotElement::Label(_) => false,
             };
             if hit {
@@ -4935,6 +4971,86 @@ impl PlotGeometry {
                         sector.resolved_stroke_px(),
                         sector.dash,
                     );
+                    continue;
+                }
+                // 距离环：一组描边（同心环 + 辐射线 + 轴向刻度）。
+                // 环按奇偶交替明暗；辐射线更暗、用元素自带的虚线样式；
+                // 刻度用实线，长度在几何里按环距缩放。
+                PlotElement::RangeRings(rings) => {
+                    let color = dim(rings.resolved_stroke());
+                    let width = rings.resolved_stroke_px().max(1.0);
+                    let center = [rings.lon, rings.lat];
+                    // 深色描边：浅色底图（海洋、雪地）上纯亮色会糊掉，
+                    // 先垫一层近黑的宽线，再画亮色，任何底图上都有对比。
+                    let halo = |alpha: f32| [0.01, 0.02, 0.04, (alpha * 0.85).min(1.0)];
+                    for (index, ring) in rings.rings().iter().enumerate() {
+                        let mut ring_color = color;
+                        if index % 2 == 1 {
+                            ring_color[3] *= 0.62;
+                        }
+                        // `push_segments_styled` 的路径是相对中心的东/北偏移（米），
+                        // 不是经纬度；先用 `local_path` 投影到本地米制坐标。
+                        let path = local_path(projector, ring, center);
+                        self.push_segments_styled(
+                            projector,
+                            center,
+                            &path,
+                            width + 2.2,
+                            halo(ring_color[3]),
+                            DashStyle::Solid,
+                        );
+                        self.push_segments_styled(
+                            projector,
+                            center,
+                            &path,
+                            width,
+                            ring_color,
+                            DashStyle::Solid,
+                        );
+                    }
+                    let mut spoke_color = color;
+                    spoke_color[0] *= 0.9;
+                    spoke_color[1] *= 0.9;
+                    spoke_color[2] *= 0.9;
+                    spoke_color[3] *= 0.5;
+                    for spoke in rings.spokes() {
+                        let path = local_path(projector, &spoke, center);
+                        self.push_segments_styled(
+                            projector,
+                            center,
+                            &path,
+                            (width * 0.8).max(1.0) + 1.8,
+                            halo(spoke_color[3]),
+                            rings.dash,
+                        );
+                        self.push_segments_styled(
+                            projector,
+                            center,
+                            &path,
+                            (width * 0.8).max(1.0),
+                            spoke_color,
+                            rings.dash,
+                        );
+                    }
+                    for tick in rings.ticks() {
+                        let path = local_path(projector, &tick, center);
+                        self.push_segments_styled(
+                            projector,
+                            center,
+                            &path,
+                            width + 1.4,
+                            halo(color[3]),
+                            DashStyle::Solid,
+                        );
+                        self.push_segments_styled(
+                            projector,
+                            center,
+                            &path,
+                            width,
+                            color,
+                            DashStyle::Solid,
+                        );
+                    }
                     continue;
                 }
                 // 图标/标签已在上方 continue，这里只是让 match 完整。

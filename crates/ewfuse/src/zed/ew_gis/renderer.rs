@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
 use ew_gis::gpu::shared::{SharedFrame, SharedTarget};
+use ew_gis::input::PointerEvent;
 use ew_gis::menu::{CommandId, MenuModifiers, MenuPointer, MenuProvider, MenuTarget, ResolvedMenu};
 use ew_gis::scene::plot::LayerId;
 use ew_gis::scene::plot::element::Element;
@@ -241,15 +242,8 @@ impl MenuFeed {
 /// offscreen frame), not the window's logical pixels; the GPUI side maps them.
 #[derive(Clone)]
 pub enum ViewerInput {
-    Cursor {
-        x: f32,
-        y: f32,
-    },
-    MouseDown {
-        x: f32,
-        y: f32,
-    },
-    MouseUp,
+    /// 平台无关的按键/移动/释放事件；包含按键与修饰键。
+    Pointer(PointerEvent),
     /// Positive `lines` scrolls up, zooming in.
     Wheel {
         lines: f32,
@@ -297,9 +291,7 @@ impl ViewerInput {
     fn changes_document(&self) -> bool {
         !matches!(
             self,
-            Self::Cursor { .. }
-                | Self::MouseDown { .. }
-                | Self::MouseUp
+            Self::Pointer(_)
                 | Self::Wheel { .. }
                 | Self::Resize { .. }
                 | Self::SetBusinessVisibilityMask(_)
@@ -861,9 +853,7 @@ fn control_elements(
 
 fn apply(viewer: &mut Viewer, input: ViewerInput, test_layer: &mut Option<LayerId>) {
     match input {
-        ViewerInput::Cursor { x, y } => viewer.mouse_move(x, y),
-        ViewerInput::MouseDown { x, y } => viewer.mouse_down(x, y),
-        ViewerInput::MouseUp => viewer.mouse_up(),
+        ViewerInput::Pointer(event) => viewer.handle_pointer(event),
         ViewerInput::Wheel { lines } => viewer.wheel(lines),
         ViewerInput::Key(key) => {
             viewer.key_down(key);

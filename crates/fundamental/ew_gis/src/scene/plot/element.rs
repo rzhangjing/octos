@@ -111,6 +111,8 @@ pub enum ElementKind {
     SearchArea,
     /// 扇区/整圆。
     Sector,
+    /// 距离环（同心环 + 辐射线 + 轴向刻度）。
+    RangeRings,
     /// 开放折线。
     Line,
     /// 屏幕尺寸的标记点。
@@ -126,7 +128,7 @@ impl ElementKind {
     ///
     /// 供 UI 枚举“可添加的元素类型”以及测试遍历使用；新增变体时必须
     /// 同步更新这个数组，否则会漏掉对应的 UI 条目。
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Area,
         Self::Arrow,
         Self::Rectangle,
@@ -135,6 +137,7 @@ impl ElementKind {
         Self::Curve,
         Self::SearchArea,
         Self::Sector,
+        Self::RangeRings,
         Self::Line,
         Self::Point,
         Self::Icon,
@@ -157,6 +160,7 @@ impl ElementKind {
             | Self::Sector => 0,
             Self::Arc => 1,
             Self::Line => 1,
+            Self::RangeRings => 1,
             Self::Point => 2,
             Self::Icon => 3,
             Self::Label => 4,
@@ -176,6 +180,7 @@ impl ElementKind {
             Self::Curve => "curve",
             Self::SearchArea => "search_area",
             Self::Sector => "sector",
+            Self::RangeRings => "range_rings",
             Self::Line => "line",
             Self::Point => "point",
             Self::Icon => "icon",

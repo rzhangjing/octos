@@ -1651,6 +1651,7 @@ impl App {
         // 最终状态。
         if let Some(rect) = self.config.box_drag {
             if frame == base {
+                self.modifiers.insert(ModifiersState::SHIFT);
                 if let Some(viewer) = self.viewer.as_mut() {
                     viewer.set_shift(true);
                     viewer.hold_selection_box(true);
@@ -1661,6 +1662,7 @@ impl App {
                 self.pointer_moved(PhysicalPosition::new(rect[2] as f64, rect[3] as f64));
             } else if frame == base + 2 {
                 self.pointer_button(ElementState::Released, PointerButton::Left);
+                self.modifiers.remove(ModifiersState::SHIFT);
                 log::info!(
                     "scripted box drag ({:.0},{:.0}) -> ({:.0},{:.0}) marquee kept for the screenshot",
                     rect[0],

@@ -162,6 +162,16 @@ pub fn document_geojson(document: &PlotDocument) -> Result<String, String> {
             PlotElement::Sector(sector) => Some(Geometry::new(Value::Polygon(vec![close_ring(
                 sector.ring(),
             )]))),
+            // 距离环没有面语义：导出最外环的闭合折线，保留几何信息。
+            PlotElement::RangeRings(rings) => {
+                let all = rings.rings();
+                match all.last() {
+                    Some(outer) => Some(Geometry::new(Value::LineString(
+                        outer.iter().map(|[lon, lat]| vec![*lon, *lat]).collect(),
+                    ))),
+                    None => None,
+                }
+            }
             // 图标与独立标签没有面/线几何，导出其锚点。
             PlotElement::Icon(icon) => Some(Geometry::new(Value::Point(vec![icon.lon, icon.lat]))),
             PlotElement::Label(label) => {

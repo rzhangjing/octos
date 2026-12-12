@@ -137,12 +137,15 @@ impl Atlas {
         self.dirty = true;
     }
 
-    /// 白色纹素的 UV 矩形，向内收缩半个纹素，避免线性过滤把相邻的透明纹素
-    /// 混进来（否则底板边缘会出现一圈半透明暗边）。
+    /// 白色纹素的 UV 矩形，严格限制在 (0, 0) 一个纹素内部。
+    ///
+    /// 不能跨两个纹素：线性过滤会把相邻透明纹素混进来，底板、引线和选框
+    /// 都会被稀释成半透明（此前 `0.5..1.5` 的纹素范围正是这个 bug）。
     fn white_uv(&self) -> [f32; 4] {
         let size = ATLAS_SIZE as f32;
-        let half = 0.5 / size;
-        [half, half, 3.0 * half, 3.0 * half]
+        let near = 0.25 / size;
+        let far = 0.75 / size;
+        [near, near, far, far]
     }
 
     /// 预留一个 `width × height` 的槽位；图集放不下时返回 `None`。

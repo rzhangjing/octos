@@ -1942,26 +1942,42 @@ impl Viewer {
         let (x0, y0, x1, y1) = (rect[0], rect[1], rect[2], rect[3]);
         let width = (x1 - x0).max(1.0);
         let height = (y1 - y0).max(1.0);
-        let mut instances = Vec::with_capacity(5);
+        let mut instances = Vec::new();
+
+        // A calm translucent fill; no heavy orange band.
         instances.push(TextInstance {
             center_size: [(x0 + x1) * 0.5, (y0 + y1) * 0.5, width, height],
             rot_pad: [0.0; 4],
             uv_rect: uv,
-            color: [0.55, 0.85, 1.0, 0.12],
+            color: [0.20, 0.55, 1.0, 0.08],
         });
-        for (centre_x, centre_y, edge_w, edge_h) in [
-            ((x0 + x1) * 0.5, y0, width, 1.0),
-            ((x0 + x1) * 0.5, y1, width, 1.0),
-            (x0, (y0 + y1) * 0.5, 1.0, height),
-            (x1, (y0 + y1) * 0.5, 1.0, height),
+
+        // A dark 4 px backing stroke plus a saturated cyan 2 px core reads
+        // clearly on both white terrain and dark ocean without looking like a
+        // warning band.
+        for (colour, thickness) in [
+            ([0.02, 0.08, 0.14, 0.85], 4.0),
+            ([0.05, 0.62, 1.0, 1.0], 2.0),
         ] {
-            instances.push(TextInstance {
-                center_size: [centre_x, centre_y, edge_w, edge_h],
-                rot_pad: [0.0; 4],
-                uv_rect: uv,
-                color: [0.75, 0.92, 1.0, 0.9],
-            });
+            for (centre_x, centre_y, edge_w, edge_h) in [
+                ((x0 + x1) * 0.5, y0, width, thickness),
+                ((x0 + x1) * 0.5, y1, width, thickness),
+                (x0, (y0 + y1) * 0.5, thickness, height),
+                (x1, (y0 + y1) * 0.5, thickness, height),
+            ] {
+                // Two overdraws compensate for the atlas' semi-transparent
+                // white texel.
+                for _ in 0..2 {
+                    instances.push(TextInstance {
+                        center_size: [centre_x, centre_y, edge_w, edge_h],
+                        rot_pad: [0.0; 4],
+                        uv_rect: uv,
+                        color: colour,
+                    });
+                }
+            }
         }
+
         instances
     }
 

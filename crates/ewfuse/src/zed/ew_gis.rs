@@ -45,6 +45,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use ew_gis::input::{MouseModifiers, PointerEvent, PointerPhase};
 use ew_gis::menu::{
     CommandId, CommandTarget, MenuIcon, MenuModifiers, MenuNode, MenuNodeKind, MenuProvider,
     ResolvedMenu,
@@ -52,7 +53,7 @@ use ew_gis::menu::{
 #[cfg(test)]
 use ew_gis::menu::{MenuPointer, MenuTarget};
 use ew_gis::screenshot::FrameRgba;
-use ew_gis::viewer::ViewerKey;
+use ew_gis::viewer::{PointerButton, ViewerKey};
 use ew_gis_control::{
     ControlConfig, ControlNode, ControlNodeKey, ControlNodeKind, ControlTree, NodeVisibility,
 };
@@ -164,6 +165,13 @@ fn default_control_height(view_height: f32, top: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct RightPress {
+    start_x: f32,
+    start_y: f32,
+    moved: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum ControlGesture {
     Move {
         start_x: f32,
@@ -252,6 +260,8 @@ pub struct EwGisView {
     control_scroll: UniformListScrollHandle,
     /// Newly added element that should be scrolled into view next render.
     control_scroll_target: Rc<RefCell<Option<ew_gis::scene::plot::BusinessId>>>,
+    /// Right-button press shared between menu-click and drag-zoom.
+    right_press: Option<RightPress>,
 }
 
 impl EwGisView {
@@ -301,6 +311,7 @@ impl EwGisView {
             control_gesture: None,
             control_scroll: UniformListScrollHandle::new(),
             control_scroll_target: Rc::new(RefCell::new(None)),
+            right_press: None,
         }
     }
 
@@ -1822,48 +1833,45 @@ impl Render for EwGisView {
             })
             .on_mouse_down(MouseButton::Right, {
                 let input = input.clone();
+                let focus_handle = focus_handle.clone();
                 let view = view_weak.clone();
                 let view_bounds = view_bounds;
                 move |event, window, cx| {
                     cx.stop_propagation();
                     window.prevent_default();
+                    focus_handle.focus(window, cx);
                     let position = viewer_position(
                         local_position(event.position, view_bounds.origin),
                         view_bounds.size,
                         frame,
                         scale,
                     );
-                    let view = view.clone();
-                    let token = view
-                        .update(cx, |view, _| {
-                            view.menu_token = view.menu_token.wrapping_add(1);
-                            view.context_menu = None;
-                            view.opened_menu = None;
-                            // Panel-local pointer; MenuLayer converts back to
-                            // window coordinates after choosing the flipped
-                            // origin.
-                            let local_x = event.position.x.as_f32() - view_bounds.origin.x.as_f32();
-                            let local_y = event.position.y.as_f32() - view_bounds.origin.y.as_f32();
-                            view.menu_anchor = gpui::point(px(local_x), px(local_y));
-                            view.pending_menu = Some(PendingMenu {
-                                token: view.menu_token,
-                            });
-                            view.menu_token
-                        })
-                        .unwrap_or(0);
+                    let modifiers = MouseModifiers {
+                        ctrl: event.modifiers.control,
+                        shift: event.modifiers.shift,
+                        alt: event.modifiers.alt,
+                        meta: event.modifiers.platform,
+                    };
+                    let x = event.position.x.as_f32();
+                    let y = event.position.y.as_f32();
+                    view.update(cx, |view, _| {
+                        view.context_menu = None;
+                        view.opened_menu = None;
+                        view.right_press = Some(RightPress {
+                            start_x: x,
+                            start_y: y,
+                            moved: false,
+                        });
+                    })
+                    .ok();
                     forward(
                         &input,
-                        ViewerInput::MenuProbe {
-                            token,
-                            x: position.x.as_f32(),
-                            y: position.y.as_f32(),
-                            modifiers: MenuModifiers {
-                                ctrl: event.modifiers.control,
-                                shift: event.modifiers.shift,
-                                alt: event.modifiers.alt,
-                                meta: event.modifiers.platform,
-                            },
-                        },
+                        ViewerInput::Pointer(PointerEvent::mouse(
+                            PointerPhase::Pressed,
+                            [position.x.as_f32(), position.y.as_f32()],
+                            PointerButton::Right,
+                            modifiers,
+                        )),
                     );
                 }
             })
@@ -1885,47 +1893,24 @@ impl Render for EwGisView {
                         frame,
                         scale,
                     );
-                    // The press position matters as much as the button: the
-                    // viewer picks the shape under the cursor on the press.
+                    let modifiers = MouseModifiers {
+                        ctrl: event.modifiers.control,
+                        shift: event.modifiers.shift,
+                        alt: event.modifiers.alt,
+                        meta: event.modifiers.platform,
+                    };
                     forward(
                         &input,
-                        ViewerInput::Cursor {
-                            x: position.x.as_f32(),
-                            y: position.y.as_f32(),
-                        },
-                    );
-                    forward(
-                        &input,
-                        ViewerInput::MouseDown {
-                            x: position.x.as_f32(),
-                            y: position.y.as_f32(),
-                        },
+                        ViewerInput::Pointer(PointerEvent::mouse(
+                            PointerPhase::Pressed,
+                            [position.x.as_f32(), position.y.as_f32()],
+                            PointerButton::Left,
+                            modifiers,
+                        )),
                     );
                 }
             })
-            // A release outside the window never reaches `on_mouse_up` (its
-            // hitbox is not hovered), which would leave the viewer panning
-            // forever. Leaving the window stands in for a release.
-            .on_mouse_exit({
-                let input = input.clone();
-                move |_event, _window, _cx| {
-                    forward(&input, ViewerInput::MouseUp);
-                }
-            })
-            .on_mouse_up(MouseButton::Left, {
-                let input = input.clone();
-                let view = view_weak.clone();
-                move |_event, _window, cx| {
-                    if view
-                        .update(cx, |view, _| view.context_menu.is_some())
-                        .unwrap_or(false)
-                    {
-                        return;
-                    }
-                    forward(&input, ViewerInput::MouseUp);
-                }
-            })
-            .on_mouse_move({
+            .on_mouse_down(MouseButton::Middle, {
                 let input = input.clone();
                 let view = view_weak.clone();
                 move |event, _window, cx| {
@@ -1941,12 +1926,207 @@ impl Render for EwGisView {
                         frame,
                         scale,
                     );
+                    let modifiers = MouseModifiers {
+                        ctrl: event.modifiers.control,
+                        shift: event.modifiers.shift,
+                        alt: event.modifiers.alt,
+                        meta: event.modifiers.platform,
+                    };
                     forward(
                         &input,
-                        ViewerInput::Cursor {
+                        ViewerInput::Pointer(PointerEvent::mouse(
+                            PointerPhase::Pressed,
+                            [position.x.as_f32(), position.y.as_f32()],
+                            PointerButton::Middle,
+                            modifiers,
+                        )),
+                    );
+                }
+            })
+            // Leaving the window stands in for a release; otherwise a drag that
+            // ends outside the panel would leave the viewer panning forever.
+            .on_mouse_exit({
+                let input = input.clone();
+                let view = view_weak.clone();
+                move |_event, _window, cx| {
+                    view.update(cx, |view, _| {
+                        view.right_press = None;
+                    })
+                    .ok();
+                    for button in [
+                        PointerButton::Left,
+                        PointerButton::Middle,
+                        PointerButton::Right,
+                    ] {
+                        forward(
+                            &input,
+                            ViewerInput::Pointer(PointerEvent::mouse(
+                                PointerPhase::Released,
+                                [0.0, 0.0],
+                                button,
+                                MouseModifiers::default(),
+                            )),
+                        );
+                    }
+                }
+            })
+            .on_mouse_up(MouseButton::Left, {
+                let input = input.clone();
+                let view = view_weak.clone();
+                move |event, _window, cx| {
+                    if view
+                        .update(cx, |view, _| view.context_menu.is_some())
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
+                    let modifiers = MouseModifiers {
+                        ctrl: event.modifiers.control,
+                        shift: event.modifiers.shift,
+                        alt: event.modifiers.alt,
+                        meta: event.modifiers.platform,
+                    };
+                    forward(
+                        &input,
+                        ViewerInput::Pointer(PointerEvent::mouse(
+                            PointerPhase::Released,
+                            [0.0, 0.0],
+                            PointerButton::Left,
+                            modifiers,
+                        )),
+                    );
+                }
+            })
+            .on_mouse_up(MouseButton::Middle, {
+                let input = input.clone();
+                let view = view_weak.clone();
+                move |event, _window, cx| {
+                    if view
+                        .update(cx, |view, _| view.context_menu.is_some())
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
+                    let modifiers = MouseModifiers {
+                        ctrl: event.modifiers.control,
+                        shift: event.modifiers.shift,
+                        alt: event.modifiers.alt,
+                        meta: event.modifiers.platform,
+                    };
+                    forward(
+                        &input,
+                        ViewerInput::Pointer(PointerEvent::mouse(
+                            PointerPhase::Released,
+                            [0.0, 0.0],
+                            PointerButton::Middle,
+                            modifiers,
+                        )),
+                    );
+                }
+            })
+            .on_mouse_up(MouseButton::Right, {
+                let input = input.clone();
+                let view = view_weak.clone();
+                move |event, _window, cx| {
+                    let position = viewer_position(
+                        local_position(event.position, view_bounds.origin),
+                        view_bounds.size,
+                        frame,
+                        scale,
+                    );
+                    let modifiers = MouseModifiers {
+                        ctrl: event.modifiers.control,
+                        shift: event.modifiers.shift,
+                        alt: event.modifiers.alt,
+                        meta: event.modifiers.platform,
+                    };
+                    let press = view
+                        .update(cx, |view, _| view.right_press.take())
+                        .ok()
+                        .flatten();
+                    forward(
+                        &input,
+                        ViewerInput::Pointer(PointerEvent::mouse(
+                            PointerPhase::Released,
+                            [position.x.as_f32(), position.y.as_f32()],
+                            PointerButton::Right,
+                            modifiers,
+                        )),
+                    );
+                    let Some(press) = press else {
+                        return;
+                    };
+                    if press.moved {
+                        return;
+                    }
+                    let token = view
+                        .update(cx, |view, _| {
+                            view.menu_token = view.menu_token.wrapping_add(1);
+                            view.context_menu = None;
+                            view.opened_menu = None;
+                            let local_x = event.position.x.as_f32() - view_bounds.origin.x.as_f32();
+                            let local_y = event.position.y.as_f32() - view_bounds.origin.y.as_f32();
+                            view.menu_anchor = gpui::point(px(local_x), px(local_y));
+                            view.pending_menu = Some(PendingMenu {
+                                token: view.menu_token,
+                            });
+                            view.menu_token
+                        })
+                        .unwrap_or(0);
+                    forward(
+                        &input,
+                        ViewerInput::MenuProbe {
+                            token,
                             x: position.x.as_f32(),
                             y: position.y.as_f32(),
+                            modifiers: MenuModifiers {
+                                ctrl: modifiers.ctrl,
+                                shift: modifiers.shift,
+                                alt: modifiers.alt,
+                                meta: modifiers.meta,
+                            },
                         },
+                    );
+                }
+            })
+            .on_mouse_move({
+                let input = input.clone();
+                let view = view_weak.clone();
+                move |event, _window, cx| {
+                    if view
+                        .update(cx, |view, _| view.context_menu.is_some())
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
+                    let x = event.position.x.as_f32();
+                    let y = event.position.y.as_f32();
+                    view.update(cx, |view, _| {
+                        if let Some(press) = view.right_press.as_mut()
+                            && (x - press.start_x).hypot(y - press.start_y) > 4.0
+                        {
+                            press.moved = true;
+                        }
+                    })
+                    .ok();
+                    let position = viewer_position(
+                        local_position(event.position, view_bounds.origin),
+                        view_bounds.size,
+                        frame,
+                        scale,
+                    );
+                    let modifiers = MouseModifiers {
+                        ctrl: event.modifiers.control,
+                        shift: event.modifiers.shift,
+                        alt: event.modifiers.alt,
+                        meta: event.modifiers.platform,
+                    };
+                    forward(
+                        &input,
+                        ViewerInput::Pointer(PointerEvent::move_mouse(
+                            [position.x.as_f32(), position.y.as_f32()],
+                            modifiers,
+                        )),
                     );
                 }
             })
@@ -1981,12 +2161,18 @@ impl Render for EwGisView {
                         frame,
                         scale,
                     );
+                    let modifiers = MouseModifiers {
+                        ctrl: event.modifiers.control,
+                        shift: event.modifiers.shift,
+                        alt: event.modifiers.alt,
+                        meta: event.modifiers.platform,
+                    };
                     forward(
                         &input,
-                        ViewerInput::Cursor {
-                            x: position.x.as_f32(),
-                            y: position.y.as_f32(),
-                        },
+                        ViewerInput::Pointer(PointerEvent::move_mouse(
+                            [position.x.as_f32(), position.y.as_f32()],
+                            modifiers,
+                        )),
                     );
                     forward(&input, ViewerInput::Wheel { lines });
                 }
