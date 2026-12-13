@@ -1,0 +1,17 @@
+[package]
+name = "data_core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+description = "Flat, type-scoped in-memory storage core for eight i64 index fields"
+
+[dependencies]
+parking_lot.workspace = true
+slotmap.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

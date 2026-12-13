@@ -1,0 +1,16 @@
+[package]
+name = "data_access"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+description = "Typed access layer over data_core: guards, batch reads, filters and type-wide clears"
+
+[dependencies]
+data_core = { path = "../data_core" }
+parking_lot.workspace = true
+
+[lints]
+workspace = true

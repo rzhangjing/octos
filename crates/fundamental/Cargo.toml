@@ -11,6 +11,8 @@ members = [
     "ew_gis_test",
     "ew_gis_control",
     "ew_gis_icons",
+    "data_core",
+    "data_access",
 ]
 
 [workspace.package]
@@ -29,6 +31,8 @@ unexpected_cfgs = { level = "allow" }
 burn = { version = "0.22", default-features = false }
 burn-ndarray = "0.22"
 bytemuck = { version = "1", features = ["derive"] }
+data_access = { path = "data_access" }
+data_core = { path = "data_core" }
 clustering = { path = "clustering" }
 glam = { version = "0.32", features = ["serde"] }
 hdbscan = "0.12.0"
@@ -37,6 +41,8 @@ kmeans = "2.0.2"
 linfa-clustering = "0.8.1"
 log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
 lru = "0.16"
+parking_lot = "0.12"
+slotmap = "1.1"
 ndarray = "0.16"
 pollster = "0.4.0"
 rand = "0.9"
