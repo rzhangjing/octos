@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use track_core::{AfLamConfig, Track, TrackSummary};
 
 use crate::gate::gate_summaries;
-use crate::summary::summarize_track;
+use crate::summary::summarize_track_with_config;
 
 /// 返回保留的航迹下标和摘要，按源分组并在源内去重。
 ///
@@ -25,7 +25,7 @@ pub fn dedup_source_summaries(
     for indices in groups.values() {
         let mut candidates: Vec<(usize, _)> = Vec::with_capacity(indices.len());
         for index in indices {
-            if let Ok(summary) = summarize_track(&tracks[*index], config.keyframes) {
+            if let Ok(summary) = summarize_track_with_config(&tracks[*index], config) {
                 candidates.push((*index, summary));
             }
         }
@@ -40,9 +40,10 @@ pub fn dedup_source_summaries(
             if !seen_ids.insert(tracks[index].id) {
                 continue;
             }
-            let duplicate = accepted
-                .iter()
-                .any(|(_, existing)| gate_summaries(&summary, existing, config).is_some());
+            let duplicate = accepted.iter().any(|(_, existing)| {
+                gate_summaries(&summary, existing, config)
+                    .is_some_and(|gate| gate.position_delta <= config.dedup_distance_m)
+            });
             if !duplicate {
                 accepted.push((index, summary));
             }

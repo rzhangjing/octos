@@ -1,10 +1,13 @@
 //! 500 点航迹到固定摘要/关键帧的转换。
 
 use track_core::math::{heading_difference, norm, sub};
-use track_core::{FusionState, Track, TrackError, TrackPoint, TrackSummary, Vector3};
+use track_core::{AfLamConfig, FusionState, Track, TrackError, TrackPoint, TrackSummary, Vector3};
 
-/// 对一条航迹生成摘要。
-pub fn summarize_track(track: &Track, keyframes: usize) -> Result<TrackSummary, TrackError> {
+/// 对一条航迹生成摘要，使用配置中的摘要参数。
+pub fn summarize_track_with_config(
+    track: &Track,
+    config: &AfLamConfig,
+) -> Result<TrackSummary, TrackError> {
     track.validate()?;
     let mut ordered: Vec<TrackPoint> = track.points.clone();
     ordered.sort_by(|left, right| {
@@ -13,12 +16,23 @@ pub fn summarize_track(track: &Track, keyframes: usize) -> Result<TrackSummary, 
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     let indices: Vec<usize> = (0..ordered.len()).collect();
-    let selected = select_keyframes(&ordered, &indices, keyframes);
+    let selected = select_keyframes(
+        &ordered,
+        &indices,
+        config.keyframes,
+        config.keyframe_heading_threshold,
+        config.max_keyframes,
+        config.velocity_window,
+    );
     let states: Vec<FusionState> = selected
         .iter()
         .map(|index| {
             let point = ordered[*index];
-            FusionState::new(point.time, point.position, velocity_at(&ordered, *index))
+            FusionState::new(
+                point.time,
+                point.position,
+                velocity_at(&ordered, *index, config.velocity_window),
+            )
         })
         .collect();
     let latest = *indices.last().expect("non-empty track");
@@ -28,16 +42,26 @@ pub fn summarize_track(track: &Track, keyframes: usize) -> Result<TrackSummary, 
         source: track.source,
         time: latest_point.time,
         position: latest_point.position,
-        velocity: velocity_at(&ordered, latest),
+        velocity: velocity_at(&ordered, latest, config.velocity_window),
         keyframes: states,
         point_count: track.points.len(),
     })
 }
 
+/// 兼容接口：只指定关键帧数量，其余摘要参数使用默认配置。
+pub fn summarize_track(track: &Track, keyframes: usize) -> Result<TrackSummary, TrackError> {
+    let config = AfLamConfig {
+        keyframes,
+        ..AfLamConfig::default()
+    };
+    summarize_track_with_config(track, &config)
+}
+
 /// 从位置序列估计速度；对局部窗口做最小二乘线性拟合。
-fn velocity_at(points: &[TrackPoint], index: usize) -> Vector3 {
-    let start = index.saturating_sub(2);
-    let end = (index + 3).min(points.len());
+fn velocity_at(points: &[TrackPoint], index: usize, window: usize) -> Vector3 {
+    let half = (window / 2).max(1);
+    let start = index.saturating_sub(half);
+    let end = (index + half + 1).min(points.len());
     let count = end.saturating_sub(start);
     if count < 2 {
         return [0.0; 3];
@@ -85,16 +109,26 @@ pub fn summarize_tracks(
         .collect()
 }
 
-fn select_keyframes(points: &[TrackPoint], indices: &[usize], limit: usize) -> Vec<usize> {
-    let limit = limit.clamp(2, 64).min(indices.len());
+fn select_keyframes(
+    points: &[TrackPoint],
+    indices: &[usize],
+    limit: usize,
+    heading_threshold: f64,
+    max_keyframes: usize,
+    velocity_window: usize,
+) -> Vec<usize> {
+    let limit = limit.clamp(2, max_keyframes).min(indices.len());
     let mut selected = Vec::with_capacity(limit);
     push_unique(&mut selected, indices[0]);
     push_unique(&mut selected, *indices.last().expect("non-empty track"));
 
     for window in indices.windows(2) {
-        let left = velocity_at(points, window[0]);
-        let right = velocity_at(points, window[1]);
-        if norm(left) > 1e-6 && norm(right) > 1e-6 && heading_difference(left, right) > 0.15 {
+        let left = velocity_at(points, window[0], velocity_window);
+        let right = velocity_at(points, window[1], velocity_window);
+        if norm(left) > 1e-6
+            && norm(right) > 1e-6
+            && heading_difference(left, right) > heading_threshold
+        {
             push_unique(&mut selected, window[1]);
         }
     }

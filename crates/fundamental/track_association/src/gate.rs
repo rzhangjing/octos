@@ -59,7 +59,7 @@ pub fn gate_states(
     let velocity_delta = norm(sub(left.velocity, right.velocity));
     let prior = Covariance3::identity(config.position_variance_m2);
     let sigma = (prior.trace() * 2.0).sqrt().max(1.0);
-    let physical_gate = config.max_speed_mps * time_gap + 5.0 * sigma;
+    let physical_gate = config.max_speed_mps * time_gap + config.physical_gate_sigma * sigma;
     if position_delta > physical_gate || velocity_delta > config.max_speed_diff_mps {
         return None;
     }

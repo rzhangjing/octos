@@ -3,7 +3,7 @@
 //! 生产环境可以把 `PairScorer` 换成 LR/GBDT/MLP；这里提供几何基线，
 //! 保证没有模型时算法仍可运行。
 
-use track_core::{PairFeatures, PairScorer};
+use track_core::{AfLamConfig, PairFeatures, PairScorer};
 
 /// 几何/属性线性打分器。
 #[derive(Clone, Debug, PartialEq)]
@@ -16,24 +16,19 @@ pub struct GeometryScorer {
 
 impl Default for GeometryScorer {
     fn default() -> Self {
-        let mut weights = [0.0; PairFeatures::DIMENSIONS];
-        weights[0] = -0.45; // d2
-        weights[1] = -0.01; // logdet
-        weights[2] = -0.35; // gate_ratio
-        weights[3] = -0.10; // position
-        weights[4] = -0.10; // velocity
-        weights[5] = -1.0; // heading
-        weights[6] = -0.15; // speed
-        weights[7] = -0.10; // time gap
-        weights[8] = -0.10; // shape
-        weights[9] = -8.0; // source overlap
-        weights[10] = -0.005; // density
-        weights[11] = 0.0; // candidate count
-        Self { bias: 6.0, weights }
+        Self::from_config(&AfLamConfig::default())
     }
 }
 
 impl GeometryScorer {
+    /// 从算法配置构造几何打分器。
+    pub fn from_config(config: &AfLamConfig) -> Self {
+        Self {
+            bias: config.geometry_bias,
+            weights: config.geometry_weights,
+        }
+    }
+
     /// 创建自定义线性打分器。
     pub fn new(bias: f64, weights: [f64; PairFeatures::DIMENSIONS]) -> Self {
         Self { bias, weights }
@@ -125,6 +120,17 @@ mod tests {
         let mut features = features(0.1, 0.01);
         features.source_overlap = 1.0;
         assert!(scorer.score(&features).unwrap() < 0.5);
+    }
+
+    #[test]
+    fn geometry_scorer_uses_configuration() {
+        let config = AfLamConfig {
+            geometry_bias: 10.0,
+            geometry_weights: [0.0; PairFeatures::DIMENSIONS],
+            ..AfLamConfig::default()
+        };
+        let scorer = GeometryScorer::from_config(&config);
+        assert!(scorer.score(&features(0.1, 0.01)).unwrap() > 0.99);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! AF-LAM 配置。
 
-use crate::TrackError;
+use crate::{PairFeatures, TrackError};
 
 /// 锚点递进融合关联算法配置。
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +42,26 @@ pub struct AfLamConfig {
     pub audit_velocity_tolerance_mps: f64,
     /// 审计阶段置信度下限。
     pub audit_min_confidence: f64,
+    /// 源内去重允许的最大时间对齐位置差（米）。
+    pub dedup_distance_m: f64,
+    /// 速度估计的局部窗口点数。
+    pub velocity_window: usize,
+    /// 关键帧数量上限。
+    pub max_keyframes: usize,
+    /// 关键帧航向变化阈值，弧度。
+    pub keyframe_heading_threshold: f64,
+    /// 物理门限使用的位置标准差倍数。
+    pub physical_gate_sigma: f64,
+    /// 审计合并两簇时的融合权重。
+    pub audit_fusion_omega: f64,
+    /// 位置差值归一化尺度，米。
+    pub position_scale_m: f64,
+    /// 速度差值归一化尺度，米/秒。
+    pub velocity_scale_mps: f64,
+    /// 几何打分器偏置。
+    pub geometry_bias: f64,
+    /// 几何打分器权重，顺序与 PairFeatures 一致。
+    pub geometry_weights: [f64; PairFeatures::DIMENSIONS],
     pub max_cluster_size: usize,
     /// 自动确认置信度。
     pub auto_confidence: f64,
@@ -68,6 +88,17 @@ impl Default for AfLamConfig {
             max_speed_mps: 1_000.0,
             max_speed_diff_mps: 100.0,
             max_time_gap_s: 30.0,
+            velocity_window: 5,
+            max_keyframes: 64,
+            keyframe_heading_threshold: 0.15,
+            physical_gate_sigma: 5.0,
+            audit_fusion_omega: 0.5,
+            position_scale_m: 1_000.0,
+            velocity_scale_mps: 100.0,
+            geometry_bias: 6.0,
+            geometry_weights: [
+                -0.45, -0.01, -0.35, -0.10, -0.10, -1.0, -0.15, -0.10, -0.10, -8.0, -0.005, 0.0,
+            ],
             match_q: 0.90,
             review_q: 0.80,
             margin: 0.05,
@@ -76,6 +107,7 @@ impl Default for AfLamConfig {
             audit_position_tolerance_m: 500.0,
             audit_velocity_tolerance_mps: 10.0,
             audit_min_confidence: 0.80,
+            dedup_distance_m: 100.0,
             max_cluster_size: 32,
             auto_confidence: 0.90,
             anchor_min_reliability: 0.60,
@@ -93,6 +125,7 @@ impl AfLamConfig {
     /// 不使用协方差、质量、分类和呼号输入。
     pub fn basic_tuned() -> Self {
         Self {
+            dedup_distance_m: 100.0,
             max_cluster_size: 100,
             top_k: 64,
             max_edges: 2_000_000,
@@ -112,12 +145,14 @@ impl AfLamConfig {
         if self.cell_size_m <= 0.0
             || self.time_bucket_s <= 0.0
             || self.keyframes == 0
+            || self.velocity_window < 2
+            || self.max_keyframes < 2
             || self.top_k == 0
             || self.max_edges == 0
             || self.max_cluster_size == 0
         {
             return Err(TrackError::InvalidConfig(
-                "sizes, keyframes, top_k, max_edges and max_cluster_size must be positive".into(),
+                "sizes, keyframes, velocity window, top_k, max_edges and max_cluster_size must be positive".into(),
             ));
         }
         for (name, value) in [
@@ -126,6 +161,14 @@ impl AfLamConfig {
             ("max_speed_mps", self.max_speed_mps),
             ("max_speed_diff_mps", self.max_speed_diff_mps),
             ("max_time_gap_s", self.max_time_gap_s),
+            ("dedup_distance_m", self.dedup_distance_m),
+            (
+                "keyframe_heading_threshold",
+                self.keyframe_heading_threshold,
+            ),
+            ("physical_gate_sigma", self.physical_gate_sigma),
+            ("position_scale_m", self.position_scale_m),
+            ("velocity_scale_mps", self.velocity_scale_mps),
             ("position_variance_m2", self.position_variance_m2),
             (
                 "audit_position_tolerance_m",
@@ -152,6 +195,7 @@ impl AfLamConfig {
             ("auto_confidence", self.auto_confidence),
             ("anchor_min_reliability", self.anchor_min_reliability),
             ("fusion_omega", self.fusion_omega),
+            ("audit_fusion_omega", self.audit_fusion_omega),
         ] {
             if !(0.0..=1.0).contains(&value) {
                 return Err(TrackError::InvalidConfig(format!(
@@ -162,6 +206,16 @@ impl AfLamConfig {
         if self.max_assignment_component == 0 {
             return Err(TrackError::InvalidConfig(
                 "max_assignment_component must be positive".into(),
+            ));
+        }
+        if !self.geometry_bias.is_finite()
+            || self
+                .geometry_weights
+                .iter()
+                .any(|weight| !weight.is_finite())
+        {
+            return Err(TrackError::InvalidConfig(
+                "geometry bias and weights must be finite".into(),
             ));
         }
         Ok(())
@@ -175,6 +229,24 @@ mod tests {
     #[test]
     fn default_config_is_valid() {
         assert!(AfLamConfig::default().validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_geometry_weights_are_rejected() {
+        let config = AfLamConfig {
+            geometry_weights: [f64::NAN; crate::PairFeatures::DIMENSIONS],
+            ..AfLamConfig::default()
+        };
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn invalid_velocity_window_is_rejected() {
+        let config = AfLamConfig {
+            velocity_window: 1,
+            ..AfLamConfig::default()
+        };
+        assert!(config.validate().is_err());
     }
 
     #[test]

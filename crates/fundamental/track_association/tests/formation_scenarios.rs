@@ -27,10 +27,14 @@ enum FlightMode {
     Turn,
     STurn,
     Orbit,
+    ClimbTurn,
+    DescendTurn,
+    BreakTurn,
+    FormationChange,
 }
 
 impl FlightMode {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 12] = [
         Self::Level,
         Self::Accelerate,
         Self::Decelerate,
@@ -39,6 +43,10 @@ impl FlightMode {
         Self::Turn,
         Self::STurn,
         Self::Orbit,
+        Self::ClimbTurn,
+        Self::DescendTurn,
+        Self::BreakTurn,
+        Self::FormationChange,
     ];
 
     fn label(self) -> &'static str {
@@ -51,6 +59,10 @@ impl FlightMode {
             Self::Turn => "转弯",
             Self::STurn => "S形",
             Self::Orbit => "盘旋",
+            Self::ClimbTurn => "爬升转弯",
+            Self::DescendTurn => "下降转弯",
+            Self::BreakTurn => "急转弯",
+            Self::FormationChange => "编队收放",
         }
     }
 }
@@ -69,6 +81,26 @@ impl FormationSize {
             Self::Large => "大编队",
         }
     }
+}
+
+/// 编队队形。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FormationShape {
+    Fingertip,
+    Echelon,
+    Trail,
+    LineAbreast,
+    Box,
+}
+
+impl FormationShape {
+    const ALL: [Self; 5] = [
+        Self::Fingertip,
+        Self::Echelon,
+        Self::Trail,
+        Self::LineAbreast,
+        Self::Box,
+    ];
 }
 
 /// 确定性随机源。
@@ -100,27 +132,79 @@ impl Rng {
 }
 
 /// 编队成员相对长机的 (前向、侧向、高度) 偏移。
-fn formation_offsets(size: FormationSize) -> Vec<(f64, f64, f64)> {
+fn formation_offsets(size: FormationSize, shape: FormationShape) -> Vec<(f64, f64, f64)> {
     match size {
-        FormationSize::Small => vec![
-            (0.0, 0.0, 0.0),
-            (-300.0, -300.0, 0.0),
-            (-300.0, 300.0, 0.0),
-            (-600.0, 0.0, 0.0),
-        ],
-        FormationSize::Large => {
-            let mut offsets = Vec::with_capacity(16);
-            for row in 0..4 {
-                for column in 0..4 {
-                    offsets.push((
-                        -(row as f64) * 1_500.0,
-                        (column as f64 - 1.5) * 1_500.0,
-                        (row as f64 - 1.5) * 80.0,
-                    ));
+        FormationSize::Small => match shape {
+            FormationShape::Fingertip => vec![
+                (0.0, 0.0, 0.0),
+                (-300.0, -300.0, 0.0),
+                (-300.0, 300.0, 0.0),
+                (-600.0, 0.0, 0.0),
+            ],
+            FormationShape::Echelon => vec![
+                (0.0, 0.0, 0.0),
+                (-250.0, -300.0, 0.0),
+                (-500.0, -600.0, 0.0),
+                (-750.0, -900.0, 0.0),
+            ],
+            FormationShape::Trail => vec![
+                (0.0, 0.0, 0.0),
+                (-300.0, 0.0, 0.0),
+                (-600.0, 0.0, 0.0),
+                (-900.0, 0.0, 0.0),
+            ],
+            FormationShape::LineAbreast => vec![
+                (0.0, -450.0, 0.0),
+                (0.0, -150.0, 0.0),
+                (0.0, 150.0, 0.0),
+                (0.0, 450.0, 0.0),
+            ],
+            FormationShape::Box => vec![
+                (0.0, 0.0, 0.0),
+                (-300.0, -300.0, 0.0),
+                (-300.0, 300.0, 0.0),
+                (-600.0, 0.0, 0.0),
+            ],
+        },
+        FormationSize::Large => match shape {
+            FormationShape::Fingertip | FormationShape::Box => {
+                let mut offsets = Vec::with_capacity(16);
+                for row in 0..4 {
+                    for column in 0..4 {
+                        offsets.push((
+                            -(row as f64) * 1_500.0,
+                            (column as f64 - 1.5) * 1_500.0,
+                            (row as f64 - 1.5) * 80.0,
+                        ));
+                    }
                 }
+                offsets
             }
-            offsets
-        }
+            FormationShape::Echelon => (0..16)
+                .map(|index| {
+                    (
+                        -(index as f64) * 800.0,
+                        -(index as f64) * 400.0,
+                        (index as f64 - 7.5) * 20.0,
+                    )
+                })
+                .collect(),
+            FormationShape::Trail => (0..16)
+                .map(|index| (-(index as f64) * 700.0, 0.0, 0.0))
+                .collect(),
+            FormationShape::LineAbreast => (0..16)
+                .map(|index| (0.0, (index as f64 - 7.5) * 700.0, 0.0))
+                .collect(),
+        },
+    }
+}
+
+/// 编队收放模式的队形缩放系数。
+fn formation_scale(mode: FlightMode, time: f64) -> f64 {
+    if mode == FlightMode::FormationChange {
+        1.0 + 0.6 * (std::f64::consts::TAU * time / 500.0).sin()
+    } else {
+        1.0
     }
 }
 
@@ -145,6 +229,16 @@ fn leader_states(center: [f64; 3], heading: f64, speed: f64, mode: FlightMode) -
                 heading += 0.018 * (std::f64::consts::TAU * step as f64 / 240.0).sin()
             }
             FlightMode::Orbit => heading += 0.020,
+            FlightMode::ClimbTurn => {
+                vertical_rate = 3.0;
+                heading += 0.010;
+            }
+            FlightMode::DescendTurn => {
+                vertical_rate = -3.0;
+                heading += 0.010;
+            }
+            FlightMode::BreakTurn => heading += 0.032,
+            FlightMode::FormationChange => {}
         }
         speed = speed.clamp(80.0, 350.0);
         position[0] += speed * heading.cos();
@@ -168,6 +262,7 @@ fn generate_truth(seed: u64) -> (Vec<Track>, HashMap<u64, (FlightMode, Formation
             FormationSize::Large
         };
         let mode = FlightMode::ALL[group % FlightMode::ALL.len()];
+        let shape = FormationShape::ALL[group % FormationShape::ALL.len()];
         let column = (group % 10) as f64;
         let row = (group / 10) as f64;
         let seed_shift = (seed % 7) as f64;
@@ -179,14 +274,18 @@ fn generate_truth(seed: u64) -> (Vec<Track>, HashMap<u64, (FlightMode, Formation
         let heading = group as f64 * 0.71 + (seed % 11) as f64 * 0.07;
         let speed = 180.0 + (group % 7) as f64 * 15.0 + (seed % 5) as f64 * 3.0;
         let leader = leader_states(center, heading, speed, mode);
-        for (forward, side, height) in formation_offsets(size) {
+        for (forward, side, height) in formation_offsets(size, shape) {
             let points = leader
                 .iter()
                 .map(|state| {
+                    let scale = formation_scale(mode, state.time);
                     let heading = state.velocity[1].atan2(state.velocity[0]);
                     let position = [
-                        state.position[0] + forward * heading.cos() - side * heading.sin(),
-                        state.position[1] + forward * heading.sin() + side * heading.cos(),
+                        state.position[0] + forward * scale * heading.cos()
+                            - side * scale * heading.sin(),
+                        state.position[1]
+                            + forward * scale * heading.sin()
+                            + side * scale * heading.cos(),
                         state.position[2] + height,
                     ];
                     TrackPoint::new(state.time, position)

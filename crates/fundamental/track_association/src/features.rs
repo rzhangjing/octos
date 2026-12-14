@@ -13,19 +13,21 @@ pub fn extract_pair_features(
     gate: &PairGate,
     local_density: f64,
     candidate_count: f64,
+    position_scale_m: f64,
+    velocity_scale_mps: f64,
 ) -> PairFeatures {
     let shape = keyframe_hausdorff(&left.keyframes, &right.keyframes);
     PairFeatures {
         d2_ci: gate.d2_ci,
         logdet_ci: gate.logdet_ci,
         gate_ratio: gate.gate_ratio,
-        position_delta: gate.position_delta / 1000.0,
-        velocity_delta: gate.velocity_delta / 100.0,
+        position_delta: gate.position_delta / position_scale_m,
+        velocity_delta: gate.velocity_delta / velocity_scale_mps,
         heading_delta: heading_difference(left.velocity, right.velocity),
-        speed_delta: (norm(left.velocity) - norm(right.velocity)).abs() / 100.0,
+        speed_delta: (norm(left.velocity) - norm(right.velocity)).abs() / velocity_scale_mps,
         time_gap: gate.time_gap,
         shape_distance: if shape.is_finite() {
-            shape / 1000.0
+            shape / position_scale_m
         } else {
             10.0
         },
@@ -70,7 +72,15 @@ mod tests {
 
     #[test]
     fn density_and_source_are_extracted() {
-        let features = extract_pair_features(&summary(0.0), &summary(0.0), &gate(), 2.0, 3.0);
+        let features = extract_pair_features(
+            &summary(0.0),
+            &summary(0.0),
+            &gate(),
+            2.0,
+            3.0,
+            1_000.0,
+            100.0,
+        );
         assert_eq!(features.local_density, 2.0);
         assert_eq!(features.candidate_count, 3.0);
         assert_eq!(features.source_overlap, 1.0);
@@ -78,7 +88,15 @@ mod tests {
 
     #[test]
     fn geometry_only_features_are_finite() {
-        let features = extract_pair_features(&summary(0.0), &summary(10.0), &gate(), 1.0, 1.0);
+        let features = extract_pair_features(
+            &summary(0.0),
+            &summary(10.0),
+            &gate(),
+            1.0,
+            1.0,
+            1_000.0,
+            100.0,
+        );
         assert!(features.position_delta.is_finite());
         assert!(features.velocity_delta.is_finite());
         assert!(features.shape_distance.is_finite());

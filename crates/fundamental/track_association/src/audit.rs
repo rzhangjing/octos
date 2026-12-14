@@ -46,8 +46,15 @@ pub fn merge_duplicate_fused(
                 let right_summary = summary_of(&fused[right]);
                 let scored_merge = gate_states(&fused[left].state, &fused[right].state, config)
                     .and_then(|gate| {
-                        let features =
-                            extract_pair_features(&left_summary, &right_summary, &gate, 0.0, 0.0);
+                        let features = extract_pair_features(
+                            &left_summary,
+                            &right_summary,
+                            &gate,
+                            0.0,
+                            0.0,
+                            config.position_scale_m,
+                            config.velocity_scale_mps,
+                        );
                         scorer.score(&features)
                     })
                     .is_some_and(|score| score >= config.match_q);
@@ -63,7 +70,7 @@ pub fn merge_duplicate_fused(
                     && fused[left].confidence.min(fused[right].confidence)
                         >= config.audit_min_confidence;
                 if scored_merge || bias_tolerant {
-                    merge_one(fused, fusion, left, right);
+                    merge_one(fused, fusion, left, right, config);
                     merged += 1;
                     continue;
                 }
@@ -75,11 +82,21 @@ pub fn merge_duplicate_fused(
     merged
 }
 
-fn merge_one(fused: &mut Vec<FusedTrack>, fusion: &FusionEngine, left: usize, right: usize) {
+fn merge_one(
+    fused: &mut Vec<FusedTrack>,
+    fusion: &FusionEngine,
+    left: usize,
+    right: usize,
+    config: &AfLamConfig,
+) {
     let right_track = fused[right].clone();
     let left_track = &mut fused[left];
     let state = fusion
-        .fuse_weighted(&left_track.state, &right_track.state, 0.5)
+        .fuse_weighted(
+            &left_track.state,
+            &right_track.state,
+            config.audit_fusion_omega,
+        )
         .unwrap_or(left_track.state);
     for mut member in right_track.members {
         member.fused_id = left_track.id;

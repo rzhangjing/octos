@@ -35,6 +35,7 @@ impl AfLamEngine {
     /// 创建引擎；打分器返回 `None` 时使用几何回退。
     pub fn new(config: AfLamConfig, scorer: Arc<dyn PairScorer>) -> Result<Self, TrackError> {
         config.validate()?;
+        let fallback = GeometryScorer::from_config(&config);
         let fusion = FusionEngine::with_covariance(
             config.fusion_omega,
             Covariance3::identity(config.position_variance_m2),
@@ -43,13 +44,13 @@ impl AfLamEngine {
             config,
             fusion,
             scorer,
-            fallback: GeometryScorer::default(),
+            fallback,
         })
     }
 
     /// 创建只使用几何打分的引擎。
     pub fn geometry(config: AfLamConfig) -> Result<Self, TrackError> {
-        let scorer: Arc<dyn PairScorer> = Arc::new(GeometryScorer::default());
+        let scorer: Arc<dyn PairScorer> = Arc::new(GeometryScorer::from_config(&config));
         Self::new(config, scorer)
     }
 
@@ -218,6 +219,8 @@ impl AfLamEngine {
                     &gate,
                     density,
                     density,
+                    self.config.position_scale_m,
+                    self.config.velocity_scale_mps,
                 );
                 let q = self
                     .scorer
