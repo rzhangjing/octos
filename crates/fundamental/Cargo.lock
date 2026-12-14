@@ -8581,6 +8581,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "track_association"
+version = "2.0.3-rc.13"
+dependencies = [
+ "track_core",
+ "track_fusion",
+]
+
+[[package]]
+name = "track_core"
+version = "2.0.3-rc.13"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "track_fusion"
+version = "2.0.3-rc.13"
+dependencies = [
+ "track_core",
+]
+
+[[package]]
 name = "triple_arena"
 version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

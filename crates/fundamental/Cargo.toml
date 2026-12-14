@@ -13,6 +13,9 @@ members = [
     "ew_gis_icons",
     "data_core",
     "data_access",
+    "track_core",
+    "track_fusion",
+    "track_association",
 ]
 
 [workspace.package]
@@ -33,6 +36,9 @@ burn-ndarray = "0.22"
 bytemuck = { version = "1", features = ["derive"] }
 data_access = { path = "data_access" }
 data_core = { path = "data_core" }
+track_association = { path = "track_association" }
+track_core = { path = "track_core" }
+track_fusion = { path = "track_fusion" }
 clustering = { path = "clustering" }
 glam = { version = "0.32", features = ["serde"] }
 hdbscan = "0.12.0"
