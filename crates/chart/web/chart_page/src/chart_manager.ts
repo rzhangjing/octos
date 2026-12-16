@@ -1,6 +1,7 @@
 import * as echarts from 'echarts';
 import type { EChartsOption } from 'echarts';
 import type { ChartId, ChartTheme, WebEvent } from './protocol';
+import { registerEwfuseTheme, resolveThemeName } from './theme';
 
 /** 单个 ECharts 实例的生命周期管理。 */
 export class ChartManager {
@@ -28,7 +29,8 @@ export class ChartManager {
       return this.chart;
     }
     this.createdAt = performance.now();
-    this.chart = echarts.init(this.container, this.theme === 'dark' ? 'dark' : undefined, {
+    registerEwfuseTheme();
+    this.chart = echarts.init(this.container, resolveThemeName(this.theme), {
       renderer: 'canvas',
       useDirtyRect: true,
     });
