@@ -100,6 +100,12 @@ members = [
     "crates/desktop/crates/buffer_diff",
     "crates/desktop/crates/call_hierarchy",
     "crates/desktop/crates/cli",
+    "crates/chart/chart_core",
+    "crates/chart/chart_protocol",
+    "crates/chart/chart_spec",
+    "crates/chart/chart_host",
+    "crates/chart/chart_data",
+    "crates/chart/chart_config",
     "crates/desktop/crates/client",
     "crates/desktop/crates/clock",
     "crates/desktop/crates/cloud_api_client",
@@ -512,6 +518,7 @@ publish = false
 # Keep dev builds small: line tables are enough for backtraces, dependencies
 # get no debug info, and incremental caches are disabled (they grow unbounded).
 [patch.crates-io]
+gpui-kit = { path = "crates/gpui-kit" }
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "c5a1cbfb5f9049f9270955caffb5bee5997aebf7", version = "=0.8.2" }
 cpal = { git = "https://github.com/RustAudio/cpal", rev = "e1612d5d98152f8dc2a62e1b51ef7cbf4f7f26b7" }
 tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "cf5d3a63f9fa069fc32b9a73dc28830e427d5ee0" }

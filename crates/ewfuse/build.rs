@@ -99,6 +99,7 @@ fn main() {
 
             let conpty_dll_target = target_dir.join("conpty.dll");
             let open_console_target = target_dir.join("OpenConsole.exe");
+            copy_webview2_loader(target_dir);
 
             // TODO: Switch back to the stable channel once Microsoft finally decides to publish v1.26
             let conpty_url = "https://github.com/microsoft/terminal/releases/download/v1.25.1912.0/Microsoft.Windows.Console.ConPTY.1.25.260710002-preview.nupkg";
@@ -214,6 +215,81 @@ fn main() {
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     prepare_app_icon_x11();
+}
+
+#[cfg(windows)]
+fn copy_webview2_loader(target_dir: &std::path::Path) {
+    use std::path::PathBuf;
+
+    let arch = if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86"
+    };
+
+    let mut candidates = Vec::new();
+
+    // 正常增量构建时 webview2-com-sys 已经产出 DLL。
+    let build_dir = target_dir.join("build");
+    if let Ok(entries) = std::fs::read_dir(&build_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with("webview2-com-sys-") {
+                candidates.push(
+                    entry
+                        .path()
+                        .join("out")
+                        .join(arch)
+                        .join("WebView2Loader.dll"),
+                );
+            }
+        }
+    }
+
+    // 如果构建脚本执行时依赖目录尚未生成，则从 Cargo 源码缓存中查找。
+    if let Some(cargo_home) = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".cargo")))
+    {
+        let registry_src = cargo_home.join("registry").join("src");
+        if let Ok(registries) = std::fs::read_dir(registry_src) {
+            for registry in registries.flatten() {
+                if let Ok(packages) = std::fs::read_dir(registry.path()) {
+                    for package in packages.flatten() {
+                        let name = package.file_name();
+                        if name.to_string_lossy().starts_with("webview2-com-sys-") {
+                            candidates.push(package.path().join(arch).join("WebView2Loader.dll"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(source) = candidates.into_iter().find(|path| path.is_file()) else {
+        println!("cargo::warning=WebView2Loader.dll was not found; WebView2 may fail to load");
+        return;
+    };
+
+    let destinations = [
+        target_dir.join("WebView2Loader.dll"),
+        target_dir.join("deps").join("WebView2Loader.dll"),
+    ];
+    for destination in destinations {
+        if let Some(parent) = destination.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::copy(&source, &destination) {
+            Ok(_) => println!("Copied WebView2Loader.dll to {}", destination.display()),
+            Err(error) => println!(
+                "cargo::warning=Failed to copy WebView2Loader.dll from {}: {}",
+                source.display(),
+                error
+            ),
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

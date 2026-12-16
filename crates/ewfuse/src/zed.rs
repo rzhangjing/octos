@@ -1,5 +1,6 @@
 pub mod admin_demo;
 mod app_menus;
+pub mod chart_test;
 pub mod dameng;
 pub mod edit_prediction_registry;
 pub mod ew_gis;
@@ -342,11 +343,16 @@ pub fn init(cx: &mut App) {
     })
     .on_action(|_: &zed_actions::OpenAdminDemo, cx| {
         admin_demo::open(cx);
+    })
+    .on_action(|_: &zed_actions::OpenEChartsTest, cx| {
+        // 从弹出菜单直接创建 WebView2 窗口会嵌套消息循环；延后到独立事件循环任务。
+        chart_test::open_later(cx);
     });
 
     // Model Test / EW GIS Test 环境变量入口；EW GIS 仅保留 dock panel
     ew_gis::init(cx);
     ew_gis_test::init(cx);
+    chart_test::init(cx);
     model_test::init(cx);
     admin_demo::init(cx);
     dameng::init(cx);

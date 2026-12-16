@@ -29,6 +29,9 @@ Thumbs.db
 # Node
 node_modules/
 
+# Chart page build output
+crates/chart/web/chart_page/dist/
+
 # Playwright/tmux test artifacts
 e2e/test-results*/
 
@@ -74,6 +77,7 @@ test_a2.md
 !CLAUDE.md
 !CHANGELOG.md
 !crates/octos-agent/TESTS-KEPT.md
+!crates/chart/README.md
 !crates/octos-agent/TESTS-INTEGRATION-AUDIT.md
 !SECURITY.md
 !.octos/AGENTS.md

@@ -77,6 +77,8 @@ actions!(
         OpenDameng,
         /// Opens the topcoat admin demo window.
         OpenAdminDemo,
+        /// Opens the ECharts integration test window.
+        OpenEChartsTest,
         /// Views open source licenses.
         OpenLicenses,
         /// Opens the Zed status page.
