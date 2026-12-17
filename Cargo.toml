@@ -106,6 +106,8 @@ members = [
     "crates/chart/chart_host",
     "crates/chart/chart_data",
     "crates/chart/chart_config",
+    "crates/gpui_plot_core",
+    "crates/gpui_plot",
     "crates/desktop/crates/client",
     "crates/desktop/crates/clock",
     "crates/desktop/crates/cloud_api_client",

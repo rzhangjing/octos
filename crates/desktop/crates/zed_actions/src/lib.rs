@@ -79,6 +79,8 @@ actions!(
         OpenAdminDemo,
         /// Opens the ECharts integration test window.
         OpenEChartsTest,
+        /// Opens the GPUI plot test window.
+        OpenGpuiPlotTest,
         /// Views open source licenses.
         OpenLicenses,
         /// Opens the Zed status page.

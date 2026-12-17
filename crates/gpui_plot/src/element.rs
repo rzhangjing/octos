@@ -1,0 +1,247 @@
+//! Plot 的 GPUI Element 实现与输入处理。
+
+use emath::pos2;
+use gpui::{
+    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
+    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    ScrollDelta, ScrollEvent, Size, Style, Window,
+};
+use gpui_plot_core::{PlotBounds, PlotTransform};
+
+use crate::{
+    paint,
+    plot::{DragState, Plot, SharedPlotMemory, new_memory},
+};
+
+/// GPUI 中的 Plot 元素。
+pub struct PlotElement {
+    plot: Plot,
+}
+
+pub struct PrepaintState {
+    memory: Option<SharedPlotMemory>,
+    hitbox: Option<Hitbox>,
+}
+
+impl PlotElement {
+    pub(crate) fn new(plot: Plot) -> Self {
+        Self { plot }
+    }
+}
+
+impl IntoElement for Plot {
+    type Element = PlotElement;
+
+    fn into_element(self) -> Self::Element {
+        PlotElement::new(self)
+    }
+}
+
+impl Element for PlotElement {
+    type RequestLayoutState = ();
+    type PrepaintState = PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(ElementId::Name(self.plot.id.clone()))
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let style = Style {
+            size: Size::full(),
+            ..Default::default()
+        };
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let initial_bounds = self.plot.initial_bounds();
+        let memory = global_id.map(|global_id| {
+            window.with_element_state(global_id, |previous, _| {
+                let memory: SharedPlotMemory =
+                    previous.unwrap_or_else(|| new_memory(initial_bounds));
+                (memory.clone(), memory)
+            })
+        });
+        let hitbox = global_id.map(|_| window.insert_hitbox(bounds, HitboxBehavior::Normal));
+        let _ = cx;
+        PrepaintState { memory, hitbox }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(memory) = prepaint.memory.clone() else {
+            return;
+        };
+
+        {
+            let memory = memory.borrow();
+            paint::paint_plot(&self.plot, &memory, bounds, window, cx);
+        }
+
+        let Some(hitbox) = prepaint.hitbox.clone() else {
+            return;
+        };
+        let view = window.current_view();
+        let plot_rect = paint::plot_area(bounds);
+        let interactions = self.plot.interactions;
+
+        window.on_mouse_event({
+            let memory = memory.clone();
+            let hitbox = hitbox.clone();
+            move |event: &MouseDownEvent, _phase, window, cx| {
+                if !hitbox.is_hovered(window) {
+                    return;
+                }
+                let screen = pos2(event.position.x.as_f32(), event.position.y.as_f32());
+                let mut state = memory.borrow_mut();
+                if event.button == MouseButton::Left {
+                    if event.click_count >= 2 && interactions.reset {
+                        state.bounds = state.initial_bounds;
+                        state.drag = None;
+                        drop(state);
+                        cx.notify(view);
+                        return;
+                    }
+                    if interactions.pan {
+                        state.drag = Some(DragState::Pan {
+                            start_screen: screen,
+                            start_bounds: state.bounds,
+                        });
+                    }
+                } else if event.button == MouseButton::Right && interactions.box_zoom {
+                    state.drag = Some(DragState::BoxZoom {
+                        start: screen,
+                        current: screen,
+                    });
+                }
+            }
+        });
+
+        window.on_mouse_event({
+            let memory = memory.clone();
+            move |event: &MouseMoveEvent, _phase, _window, cx| {
+                let drag = {
+                    let state = memory.borrow();
+                    state.drag
+                };
+                let Some(drag) = drag else {
+                    return;
+                };
+                let screen = pos2(event.position.x.as_f32(), event.position.y.as_f32());
+                let mut state = memory.borrow_mut();
+                match drag {
+                    DragState::Pan {
+                        start_screen,
+                        start_bounds,
+                    } => {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            return;
+                        }
+                        let dx = f64::from(screen.x - start_screen.x);
+                        let dy = f64::from(screen.y - start_screen.y);
+                        let width = f64::from(plot_rect.width().max(1.0));
+                        let height = f64::from(plot_rect.height().max(1.0));
+                        let x_offset = dx / width * start_bounds.width();
+                        let y_offset = dy / height * start_bounds.height();
+                        state.bounds = PlotBounds::new(
+                            start_bounds.min_x - x_offset,
+                            start_bounds.max_x - x_offset,
+                            start_bounds.min_y + y_offset,
+                            start_bounds.max_y + y_offset,
+                        );
+                        drop(state);
+                        cx.notify(view);
+                    }
+                    DragState::BoxZoom { start, .. } => {
+                        state.drag = Some(DragState::BoxZoom {
+                            start,
+                            current: screen,
+                        });
+                        drop(state);
+                        cx.notify(view);
+                    }
+                }
+            }
+        });
+
+        window.on_mouse_event({
+            let memory = memory.clone();
+            move |_event: &MouseUpEvent, _phase, _window, cx| {
+                let drag = {
+                    let mut state = memory.borrow_mut();
+                    state.drag.take()
+                };
+                if let Some(DragState::BoxZoom { start, current }) = drag {
+                    let screen_width = (current.x - start.x).abs();
+                    let screen_height = (current.y - start.y).abs();
+                    if screen_width > 4.0 && screen_height > 4.0 {
+                        let state_bounds = memory.borrow().bounds;
+                        let transform = PlotTransform::new(state_bounds, plot_rect);
+                        let a = transform.plot_from_screen(start);
+                        let b = transform.plot_from_screen(current);
+                        memory.borrow_mut().bounds = PlotBounds::new(a.x, b.x, a.y, b.y);
+                    }
+                    cx.notify(view);
+                } else if drag.is_some() {
+                    cx.notify(view);
+                }
+            }
+        });
+
+        window.on_mouse_event({
+            let memory = memory.clone();
+            move |event: &ScrollEvent, _phase, window, cx| {
+                if !interactions.scroll_zoom || !hitbox.is_hovered(window) {
+                    return;
+                }
+                let delta = match event.delta {
+                    ScrollDelta::Pixels(delta) => delta.y.as_f32(),
+                    ScrollDelta::Lines(delta) => delta.y * 32.0,
+                };
+                if delta == 0.0 {
+                    return;
+                }
+                let factor = (f64::from(delta) * 0.0018).exp().clamp(0.1, 10.0);
+                let cursor = pos2(event.position.x.as_f32(), event.position.y.as_f32());
+                let mut state = memory.borrow_mut();
+                let old = state.bounds;
+                let transform = PlotTransform::new(old, plot_rect);
+                let anchor = transform.plot_from_screen(cursor);
+                state.bounds = PlotBounds::new(
+                    anchor.x - (anchor.x - old.min_x) / factor,
+                    anchor.x + (old.max_x - anchor.x) / factor,
+                    anchor.y - (anchor.y - old.min_y) / factor,
+                    anchor.y + (old.max_y - anchor.y) / factor,
+                );
+                drop(state);
+                cx.notify(view);
+            }
+        });
+    }
+}

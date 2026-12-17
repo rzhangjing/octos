@@ -1,0 +1,17 @@
+﻿[package]
+name = "gpui_plot"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui = { package = "gpui-pre", path = "../gpui-pre", default-features = false, features = ["profiler", "stacker"] }
+gpui_plot_core = { path = "../gpui_plot_core" }
+emath = "0.38"
+ecolor = "0.38"
+
+[dev-dependencies]
+gpui_platform = { package = "gpui-pre-platform", path = "../gpui-pre-platform" }

@@ -7886,6 +7886,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecolor"
+version = "0.38.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad0cd7b06ea90f9f9dc0170e86e3965fbef8361954f934dd1eefb0d966e75da5"
+dependencies = [
+ "emath",
+]
+
+[[package]]
 name = "ed25519"
 version = "2.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8252,6 +8261,12 @@ checksum = "e079f19b08ca6239f47f8ba8509c11cf3ea30095831f7fed61441475edd8c449"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "emath"
+version = "0.38.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81529a8267210f2d5956e1b248113915992b98046a2815a1e3e9989bf30e2c75"
 
 [[package]]
 name = "embassy-futures"
@@ -8848,6 +8863,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-http-client",
  "gpui-pre-platform",
+ "gpui_plot",
  "gpui_tokio",
  "hang_telemetry",
  "image",
@@ -12507,6 +12523,25 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "windows 0.61.3",
  "x11",
+]
+
+[[package]]
+name = "gpui_plot"
+version = "0.1.0"
+dependencies = [
+ "ecolor",
+ "emath",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "gpui_plot_core",
+]
+
+[[package]]
+name = "gpui_plot_core"
+version = "0.1.0"
+dependencies = [
+ "ecolor",
+ "emath",
 ]
 
 [[package]]
