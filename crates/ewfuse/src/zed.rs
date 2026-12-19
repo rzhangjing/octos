@@ -5,6 +5,7 @@ pub mod dameng;
 pub mod edit_prediction_registry;
 pub mod ew_gis;
 pub mod ew_gis_test;
+pub mod gpui_plot_apps_test;
 pub mod gpui_plot_test;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
@@ -358,6 +359,7 @@ pub fn init(cx: &mut App) {
     ew_gis_test::init(cx);
     chart_test::init(cx);
     gpui_plot_test::init(cx);
+    gpui_plot_apps_test::init(cx);
     model_test::init(cx);
     admin_demo::init(cx);
     dameng::init(cx);

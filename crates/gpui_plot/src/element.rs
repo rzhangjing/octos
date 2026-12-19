@@ -3,8 +3,8 @@
 use emath::pos2;
 use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    ScrollDelta, ScrollEvent, Size, Style, Window,
+    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, ScrollDelta, ScrollEvent, Size, Style, Window,
 };
 use gpui_plot_core::{PlotBounds, PlotTransform};
 
@@ -56,8 +56,15 @@ impl Element for PlotElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let style_size = match self.plot.size {
+            Some(size) => Size {
+                width: size.width.into(),
+                height: size.height.into(),
+            },
+            None => Size::full(),
+        };
         let style = Style {
-            size: Size::full(),
+            size: style_size,
             ..Default::default()
         };
         (window.request_layout(style, None, cx), ())
@@ -98,10 +105,14 @@ impl Element for PlotElement {
         let Some(memory) = prepaint.memory.clone() else {
             return;
         };
+        let hovered = prepaint
+            .hitbox
+            .as_ref()
+            .is_some_and(|hitbox| hitbox.is_hovered(window));
 
         {
-            let memory = memory.borrow();
-            paint::paint_plot(&self.plot, &memory, bounds, window, cx);
+            let mut memory = memory.borrow_mut();
+            paint::paint_plot(&self.plot, &mut memory, bounds, hovered, window, cx);
         }
 
         let Some(hitbox) = prepaint.hitbox.clone() else {
@@ -110,6 +121,8 @@ impl Element for PlotElement {
         let view = window.current_view();
         let plot_rect = paint::plot_area(bounds);
         let interactions = self.plot.interactions;
+        let has_3d = self.plot.items.iter().any(|item| item.is_3d());
+        let on_selection = self.plot.on_selection.clone();
 
         window.on_mouse_event({
             let memory = memory.clone();
@@ -121,14 +134,46 @@ impl Element for PlotElement {
                 let screen = pos2(event.position.x.as_f32(), event.position.y.as_f32());
                 let mut state = memory.borrow_mut();
                 if event.button == MouseButton::Left {
-                    if event.click_count >= 2 && interactions.reset {
-                        state.bounds = state.initial_bounds;
+                    let legend_hit = state
+                        .legend_hits
+                        .iter()
+                        .find(|(rect, _)| {
+                            screen.x >= rect.min.x
+                                && screen.x <= rect.max.x
+                                && screen.y >= rect.min.y
+                                && screen.y <= rect.max.y
+                        })
+                        .map(|(_, index)| *index);
+                    if let Some(index) = legend_hit {
+                        state.toggle_hidden(index);
                         state.drag = None;
                         drop(state);
                         cx.notify(view);
                         return;
                     }
-                    if interactions.pan {
+                }
+                if event.button == MouseButton::Left {
+                    if event.click_count >= 2 && interactions.reset {
+                        state.bounds = state.initial_bounds;
+                        state.camera_yaw = 0.0;
+                        state.camera_pitch = 0.0;
+                        state.selection = None;
+                        state.drag = None;
+                        drop(state);
+                        cx.notify(view);
+                        return;
+                    }
+                    if event.modifiers.shift && interactions.selection {
+                        state.drag = Some(DragState::Select {
+                            start: screen,
+                            current: screen,
+                        });
+                    } else if has_3d && interactions.rotate_3d {
+                        state.drag = Some(DragState::Rotate {
+                            start_screen: screen,
+                            start_camera: (state.camera_yaw, state.camera_pitch),
+                        });
+                    } else if interactions.pan {
                         state.drag = Some(DragState::Pan {
                             start_screen: screen,
                             start_bounds: state.bounds,
@@ -145,7 +190,13 @@ impl Element for PlotElement {
 
         window.on_mouse_event({
             let memory = memory.clone();
-            move |event: &MouseMoveEvent, _phase, _window, cx| {
+            let hitbox = hitbox.clone();
+            move |event: &MouseMoveEvent, _phase, window, cx| {
+                let screen = pos2(event.position.x.as_f32(), event.position.y.as_f32());
+                memory.borrow_mut().cursor = Some(screen);
+                if hitbox.is_hovered(window) && memory.borrow().drag.is_none() {
+                    cx.notify(view);
+                }
                 let drag = {
                     let state = memory.borrow();
                     state.drag
@@ -153,7 +204,6 @@ impl Element for PlotElement {
                 let Some(drag) = drag else {
                     return;
                 };
-                let screen = pos2(event.position.x.as_f32(), event.position.y.as_f32());
                 let mut state = memory.borrow_mut();
                 match drag {
                     DragState::Pan {
@@ -186,12 +236,43 @@ impl Element for PlotElement {
                         drop(state);
                         cx.notify(view);
                     }
+                    DragState::Rotate {
+                        start_screen,
+                        start_camera,
+                    } => {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            return;
+                        }
+                        let dx = screen.x - start_screen.x;
+                        let dy = screen.y - start_screen.y;
+                        state.camera_yaw = start_camera.0 + dx * 0.01;
+                        state.camera_pitch = (start_camera.1 + dy * 0.01).clamp(-1.2, 1.2);
+                        drop(state);
+                        cx.notify(view);
+                    }
+                    DragState::Select { start, .. } => {
+                        state.drag = Some(DragState::Select {
+                            start,
+                            current: screen,
+                        });
+                        drop(state);
+                        cx.notify(view);
+                    }
                 }
             }
         });
 
         window.on_mouse_event({
             let memory = memory.clone();
+            move |_: &MouseExitEvent, _phase, _window, cx| {
+                memory.borrow_mut().cursor = None;
+                cx.notify(view);
+            }
+        });
+
+        window.on_mouse_event({
+            let memory = memory.clone();
+            let on_selection = on_selection.clone();
             move |_event: &MouseUpEvent, _phase, _window, cx| {
                 let drag = {
                     let mut state = memory.borrow_mut();
@@ -206,6 +287,22 @@ impl Element for PlotElement {
                         let a = transform.plot_from_screen(start);
                         let b = transform.plot_from_screen(current);
                         memory.borrow_mut().bounds = PlotBounds::new(a.x, b.x, a.y, b.y);
+                    }
+                    cx.notify(view);
+                } else if let Some(DragState::Select { start, current }) = drag {
+                    let screen_width = (current.x - start.x).abs();
+                    let screen_height = (current.y - start.y).abs();
+                    if screen_width > 4.0 && screen_height > 4.0 {
+                        let state_bounds = memory.borrow().bounds;
+                        let transform = PlotTransform::new(state_bounds, plot_rect);
+                        let a = transform.plot_from_screen(start);
+                        let b = transform.plot_from_screen(current);
+                        let selection =
+                            PlotBounds::new(a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
+                        memory.borrow_mut().selection = Some(selection);
+                        if let Some(callback) = &on_selection {
+                            callback(selection);
+                        }
                     }
                     cx.notify(view);
                 } else if drag.is_some() {

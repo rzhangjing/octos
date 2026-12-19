@@ -1,0 +1,12 @@
+[package]
+name = "gpui_plot_analysis"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+gpui_plot_core = { path = "../gpui_plot_core" }
+ecolor = "0.38"

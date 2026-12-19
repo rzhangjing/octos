@@ -6,7 +6,7 @@ use emath::Vec2;
 use crate::{
     bounds::PlotBounds,
     data::PlotPoint,
-    item::PlotItem,
+    item::{PlotHit, PlotItem},
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
 };
@@ -117,5 +117,46 @@ impl PlotItem for Arrows {
                 });
             }
         }
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let mut best: Option<(f32, PlotHit)> = None;
+        for arrow in &self.arrows {
+            let start = transform.position_from_point(arrow.start);
+            let end = transform.position_from_point(arrow.end);
+            let midpoint = emath::pos2((start.x + end.x) * 0.5, (start.y + end.y) * 0.5);
+            let distance = (midpoint.x - cursor.x).hypot(midpoint.y - cursor.y);
+            if distance > radius {
+                continue;
+            }
+            let label = format!(
+                "{}: start=({:.3}, {:.3}), end=({:.3}, {:.3})",
+                self.name.as_deref().unwrap_or("arrows"),
+                arrow.start.x,
+                arrow.start.y,
+                arrow.end.x,
+                arrow.end.y
+            );
+            let hit = PlotHit {
+                point: crate::PlotPoint::new(
+                    (arrow.start.x + arrow.end.x) * 0.5,
+                    (arrow.start.y + arrow.end.y) * 0.5,
+                ),
+                screen: midpoint,
+                label,
+            };
+            if best
+                .as_ref()
+                .is_none_or(|(best_distance, _)| distance < *best_distance)
+            {
+                best = Some((distance, hit));
+            }
+        }
+        best.map(|(_, hit)| hit)
     }
 }

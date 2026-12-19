@@ -126,6 +126,7 @@ go_to_line = { path = "../desktop/crates/go_to_line" }
 gpui = { package = "gpui-pre", path = "../gpui-pre", default-features = false, features = ["profiler", "stacker"] }
 gpui-kit = { path = "../gpui-kit" }
 gpui_plot = { path = "../gpui_plot" }
+gpui_plot_apps = { path = "../gpui_plot_apps" }
 gpui_platform = { package = "gpui-pre-platform", path = "../gpui-pre-platform", default-features = false, features = ["screen-capture", "font-kit", "wayland", "x11"] }
 gpui_tokio = { path = "../desktop/crates/gpui_tokio" }
 hang_telemetry = { path = "../desktop/crates/hang_telemetry" }

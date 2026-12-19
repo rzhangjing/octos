@@ -8864,6 +8864,7 @@ dependencies = [
  "gpui-pre-http-client",
  "gpui-pre-platform",
  "gpui_plot",
+ "gpui_plot_apps",
  "gpui_tokio",
  "hang_telemetry",
  "image",
@@ -12531,8 +12532,29 @@ version = "0.1.0"
 dependencies = [
  "ecolor",
  "emath",
+ "flate2",
  "gpui-pre",
  "gpui-pre-platform",
+ "gpui_plot_core",
+ "resvg 0.46.0",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gpui_plot_analysis"
+version = "0.1.0"
+dependencies = [
+ "ecolor",
+ "gpui_plot_core",
+]
+
+[[package]]
+name = "gpui_plot_apps"
+version = "0.1.0"
+dependencies = [
+ "ecolor",
+ "gpui_plot_analysis",
  "gpui_plot_core",
 ]
 
@@ -12542,6 +12564,8 @@ version = "0.1.0"
 dependencies = [
  "ecolor",
  "emath",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

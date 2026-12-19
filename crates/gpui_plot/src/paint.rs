@@ -4,11 +4,11 @@ use ecolor::Color32;
 use emath::{Pos2, Rect, pos2};
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, FontWeight, Hsla, PathBuilder, Pixels, Point, Rgba,
-    SharedString, TextAlign, TextRun, Window, point, px, quad, size,
+    ShapedLine, SharedString, TextAlign, TextRun, Window, point, px, quad, size,
 };
-use gpui_plot_core::{PlotShape, PlotTransform, TextAlign as PlotTextAlign};
+use gpui_plot_core::{PlotPoint, PlotShape, PlotTransform, TextAlign as PlotTextAlign};
 
-use crate::{axis::ticks, plot::Plot, plot::PlotMemory, theme::PlotTheme};
+use crate::{axis::ticks, legend::LegendPosition, plot::Plot, plot::PlotMemory, theme::PlotTheme};
 
 const LEFT_GUTTER: f32 = 48.0;
 const BOTTOM_GUTTER: f32 = 64.0;
@@ -28,16 +28,20 @@ pub(crate) fn plot_area(bounds: Bounds<Pixels>) -> Rect {
 
 pub(crate) fn paint_plot(
     plot: &Plot,
-    memory: &PlotMemory,
+    memory: &mut PlotMemory,
     bounds: Bounds<Pixels>,
+    hovered: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
     let theme = plot.theme;
-    paint_quad(window, bounds, 0.0, theme.background, None);
+    if plot.show_background {
+        paint_quad(window, bounds, 0.0, theme.background, None);
+    }
 
     let area = plot_area(bounds);
-    let transform = PlotTransform::new(memory.bounds, area);
+    let transform =
+        PlotTransform::new(memory.bounds, area).with_camera(memory.camera_yaw, memory.camera_pitch);
 
     paint_grid_and_axes(plot, &transform, bounds, area, window, cx);
 
@@ -48,11 +52,81 @@ pub(crate) fn paint_plot(
         }),
         |window| {
             let mut shapes = Vec::new();
-            for item in &plot.items {
+            for (index, item) in plot.items.iter().enumerate() {
+                if memory.is_hidden(index) {
+                    continue;
+                }
                 item.shapes(&transform, &mut shapes);
             }
             for shape in &shapes {
                 paint_shape(shape, window, cx);
+            }
+
+            paint_legend(plot, area, memory, window, cx);
+
+            for overlay in &plot.overlays {
+                let mut overlay_memory = PlotMemory::new(overlay.initial_bounds());
+                overlay_memory.camera_yaw = memory.camera_yaw;
+                overlay_memory.camera_pitch = memory.camera_pitch;
+                paint_plot(overlay, &mut overlay_memory, bounds, false, window, cx);
+            }
+
+            if let Some(selection) = memory.selection {
+                let a =
+                    transform.position_from_point(PlotPoint::new(selection.min_x, selection.min_y));
+                let b =
+                    transform.position_from_point(PlotPoint::new(selection.max_x, selection.max_y));
+                let rect = Rect::from_min_max(
+                    pos2(a.x.min(b.x), a.y.min(b.y)),
+                    pos2(a.x.max(b.x), a.y.max(b.y)),
+                );
+                paint_quad(
+                    window,
+                    bounds_from_rect(rect),
+                    0.0,
+                    Color32::from_rgba_unmultiplied(244, 135, 113, 40),
+                    Some((1.0, Color32::from_rgb(244, 135, 113))),
+                );
+            }
+
+            if hovered
+                && memory.drag.is_none()
+                && area.contains(memory.cursor.unwrap_or(pos2(-1.0, -1.0)))
+            {
+                if let Some(cursor) = memory.cursor {
+                    let hit = plot
+                        .items
+                        .iter()
+                        .filter_map(|item| item.find_closest(cursor, &transform, 12.0))
+                        .min_by(|a, b| {
+                            let da = (a.screen.x - cursor.x).hypot(a.screen.y - cursor.y);
+                            let db = (b.screen.x - cursor.x).hypot(b.screen.y - cursor.y);
+                            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                    if let Some(hit) = hit {
+                        let label = hit.label;
+                        let text =
+                            shape_text(&label, color_to_hsla(theme.foreground), px(11.0), window);
+                        let width = text.width().as_f32() + 12.0;
+                        let origin = point(px(hit.screen.x + 8.0), px(hit.screen.y - 24.0));
+                        paint_quad(
+                            window,
+                            Bounds::new(origin, size(px(width), px(20.0))),
+                            3.0,
+                            Color32::from_rgb(32, 32, 36),
+                            Some((1.0, Color32::from_rgb(90, 90, 96))),
+                        );
+                        paint_text(
+                            &label,
+                            origin + point(px(6.0), px(3.0)),
+                            color_to_hsla(theme.foreground),
+                            px(11.0),
+                            TextAlign::Left,
+                            window,
+                            cx,
+                        );
+                    }
+                }
             }
         },
     );
@@ -71,6 +145,171 @@ pub(crate) fn paint_plot(
             Some((1.0, Color32::from_rgb(79, 143, 247))),
         );
     }
+    if let Some(crate::plot::DragState::Select { start, current }) = memory.drag {
+        let rect = Rect::from_min_max(
+            pos2(start.x.min(current.x), start.y.min(current.y)),
+            pos2(start.x.max(current.x), start.y.max(current.y)),
+        );
+        paint_quad(
+            window,
+            bounds_from_rect(rect),
+            0.0,
+            Color32::from_rgba_unmultiplied(244, 135, 113, 32),
+            Some((1.0, Color32::from_rgb(244, 135, 113))),
+        );
+    }
+
+    if hovered {
+        paint_hover(plot, memory, area, window, cx);
+    }
+}
+
+fn paint_legend(
+    plot: &Plot,
+    area: Rect,
+    memory: &mut PlotMemory,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !plot.legend.visible {
+        return;
+    }
+    let entries = plot
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let name = item.name()?.to_owned();
+            let color = item.color()?;
+            Some((index, name, color))
+        })
+        .collect::<Vec<_>>();
+    if entries.is_empty() {
+        return;
+    }
+
+    let font_size = 11.0;
+    let row_height = 17.0;
+    let padding = 7.0;
+    let swatch = 10.0;
+    let gap = 6.0;
+    let text_width = entries
+        .iter()
+        .map(|(_, name, _)| measure_text(name, font_size, window))
+        .fold(0.0_f32, f32::max);
+    let width = padding * 2.0 + swatch + gap + text_width;
+    let height = padding * 2.0 + row_height * entries.len() as f32;
+    let margin = 8.0;
+    let (x, y) = match plot.legend.position {
+        LegendPosition::TopRight => (area.max.x - width - margin, area.min.y + margin),
+        LegendPosition::TopLeft => (area.min.x + margin, area.min.y + margin),
+        LegendPosition::BottomRight => (area.max.x - width - margin, area.max.y - height - margin),
+        LegendPosition::BottomLeft => (area.min.x + margin, area.max.y - height - margin),
+    };
+    let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+    paint_quad(
+        window,
+        bounds,
+        2.0,
+        plot.theme.background,
+        Some((1.0, plot.theme.axis)),
+    );
+    memory.legend_hits.clear();
+    for (row_index, (index, name, color)) in entries.iter().enumerate() {
+        let row_y = y + padding + row_index as f32 * row_height;
+        memory.legend_hits.push((
+            Rect::from_min_size(pos2(x, row_y), emath::vec2(width, row_height)),
+            *index,
+        ));
+        let visible_color = if memory.is_hidden(*index) {
+            Color32::from_rgb(80, 80, 80)
+        } else {
+            *color
+        };
+        paint_quad(
+            window,
+            Bounds::new(
+                point(px(x + padding), px(row_y + 3.0)),
+                size(px(swatch), px(swatch)),
+            ),
+            1.0,
+            visible_color,
+            None,
+        );
+        paint_text(
+            name,
+            point(px(x + padding + swatch + gap), px(row_y)),
+            color_to_hsla(plot.theme.foreground),
+            px(font_size),
+            TextAlign::Left,
+            window,
+            cx,
+        );
+    }
+}
+
+fn paint_hover(plot: &Plot, memory: &PlotMemory, area: Rect, window: &mut Window, cx: &mut App) {
+    let cursor = window.mouse_position();
+    let cursor = pos2(cursor.x.as_f32(), cursor.y.as_f32());
+    if cursor.x < area.min.x
+        || cursor.x > area.max.x
+        || cursor.y < area.min.y
+        || cursor.y > area.max.y
+    {
+        return;
+    }
+    let transform =
+        PlotTransform::new(memory.bounds, area).with_camera(memory.camera_yaw, memory.camera_pitch);
+    let mut closest: Option<(f32, gpui_plot_core::PlotHit)> = None;
+    for (index, item) in plot.items.iter().enumerate() {
+        if memory.is_hidden(index) {
+            continue;
+        }
+        if let Some(hit) = item.find_closest(cursor, &transform, 14.0) {
+            let distance = (hit.screen.x - cursor.x).hypot(hit.screen.y - cursor.y);
+            if closest
+                .as_ref()
+                .is_none_or(|(best_distance, _)| distance < *best_distance)
+            {
+                closest = Some((distance, hit));
+            }
+        }
+    }
+    let Some((_, hit)) = closest else {
+        return;
+    };
+    paint_quad(
+        window,
+        Bounds::new(
+            point(px(hit.screen.x - 4.0), px(hit.screen.y - 4.0)),
+            size(px(8.0), px(8.0)),
+        ),
+        4.0,
+        plot.theme.foreground,
+        Some((1.0, plot.theme.background)),
+    );
+
+    let font_size = 11.0;
+    let width = measure_text(&hit.label, font_size, window) + 14.0;
+    let height = 24.0;
+    let x = (cursor.x + 12.0).min(area.max.x - width).max(area.min.x);
+    let y = (cursor.y + 12.0).min(area.max.y - height).max(area.min.y);
+    paint_quad(
+        window,
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
+        3.0,
+        plot.theme.background,
+        Some((1.0, plot.theme.axis)),
+    );
+    paint_text(
+        &hit.label,
+        point(px(x + 7.0), px(y + 5.0)),
+        color_to_hsla(plot.theme.foreground),
+        px(font_size),
+        TextAlign::Left,
+        window,
+        cx,
+    );
 }
 
 fn paint_grid_and_axes(
@@ -81,6 +320,9 @@ fn paint_grid_and_axes(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !plot.show_axes {
+        return;
+    }
     let theme = plot.theme;
     let data = transform.bounds();
 
@@ -324,6 +566,16 @@ fn paint_text(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let line = shape_text(text, color, font_size, window);
+    let origin = match align {
+        TextAlign::Left => origin,
+        TextAlign::Center => origin - point(line.width() / 2.0, px(0.0)),
+        TextAlign::Right => origin - point(line.width(), px(0.0)),
+    };
+    let _ = line.paint(origin, font_size, align, None, window, cx);
+}
+
+fn shape_text(text: &str, color: Hsla, font_size: Pixels, window: &mut Window) -> ShapedLine {
     let text = SharedString::from(text.to_owned());
     let mut font = window.text_style().font();
     font.weight = FontWeight::NORMAL;
@@ -335,15 +587,21 @@ fn paint_text(
         underline: None,
         strikethrough: None,
     };
-    let line = window
+    window
         .text_system()
-        .shape_line(text, font_size, &[run], None);
-    let origin = match align {
-        TextAlign::Left => origin,
-        TextAlign::Center => origin - point(line.width() / 2.0, px(0.0)),
-        TextAlign::Right => origin - point(line.width(), px(0.0)),
+        .shape_line(text, font_size, &[run], None)
+}
+
+fn measure_text(text: &str, font_size: f32, window: &mut Window) -> f32 {
+    let color = Hsla {
+        h: 0.0,
+        s: 0.0,
+        l: 1.0,
+        a: 1.0,
     };
-    let _ = line.paint(origin, font_size, align, None, window, cx);
+    shape_text(text, color, px(font_size), window)
+        .width()
+        .as_f32()
 }
 
 pub(crate) fn color_to_hsla(color: Color32) -> Hsla {

@@ -3,7 +3,12 @@
 use ecolor::Color32;
 use emath::{Rect, pos2};
 
-use crate::{bounds::PlotBounds, item::PlotItem, shape::PlotShape, transform::PlotTransform};
+use crate::{
+    bounds::PlotBounds,
+    item::{PlotHit, PlotItem},
+    shape::{PlotShape, TextAlign},
+    transform::PlotTransform,
+};
 
 /// 二维矩阵热力图。
 pub struct Heatmap {
@@ -11,6 +16,7 @@ pub struct Heatmap {
     name: Option<String>,
     low_color: Color32,
     high_color: Color32,
+    labels: bool,
 }
 
 impl Heatmap {
@@ -21,6 +27,7 @@ impl Heatmap {
             name: None,
             low_color: Color32::from_rgb(30, 52, 88),
             high_color: Color32::from_rgb(79, 143, 247),
+            labels: false,
         }
     }
 
@@ -34,6 +41,12 @@ impl Heatmap {
     pub fn colors(mut self, low: Color32, high: Color32) -> Self {
         self.low_color = low;
         self.high_color = high;
+        self
+    }
+
+    /// 是否在单元格中显示数值。
+    pub fn labels(mut self, labels: bool) -> Self {
+        self.labels = labels;
         self
     }
 }
@@ -99,8 +112,44 @@ impl PlotItem for Heatmap {
                     fill: lerp_color(self.low_color, self.high_color, t as f32),
                     stroke: None,
                 });
+                if self.labels {
+                    shapes.push(PlotShape::Text {
+                        position: rect.center(),
+                        text: format!("{value:.2}"),
+                        color: Color32::from_rgb(230, 230, 230),
+                        size: 10.0,
+                        align: TextAlign::Center,
+                    });
+                }
             }
         }
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        _radius: f32,
+    ) -> Option<PlotHit> {
+        let data = transform.plot_from_screen(cursor);
+        if data.x < 0.0 || data.y < 0.0 {
+            return None;
+        }
+        let column = data.x.floor() as usize;
+        let row = data.y.floor() as usize;
+        let value = self.values.get(row)?.get(column).copied()?;
+        if !value.is_finite() {
+            return None;
+        }
+        let label = format!(
+            "{}: row={row}, col={column}, value={value:.3}",
+            self.name.as_deref().unwrap_or("heatmap")
+        );
+        Some(PlotHit {
+            point: crate::PlotPoint::new(column as f64 + 0.5, row as f64 + 0.5),
+            screen: cursor,
+            label,
+        })
     }
 }
 

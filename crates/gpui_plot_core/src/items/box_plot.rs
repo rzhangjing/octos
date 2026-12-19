@@ -6,7 +6,7 @@ use emath::{Rect, pos2};
 use crate::{
     bounds::PlotBounds,
     data::PlotPoint,
-    item::PlotItem,
+    item::{PlotHit, PlotItem},
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
 };
@@ -50,6 +50,8 @@ pub struct BoxPlot {
     boxes: Vec<BoxElem>,
     name: Option<String>,
     color: Color32,
+    means: Vec<f64>,
+    outliers: Vec<Vec<f64>>,
 }
 
 impl BoxPlot {
@@ -59,6 +61,8 @@ impl BoxPlot {
             boxes: boxes.into_iter().collect(),
             name: None,
             color: Color32::from_rgb(79, 143, 247),
+            means: Vec::new(),
+            outliers: Vec::new(),
         }
     }
 
@@ -71,6 +75,18 @@ impl BoxPlot {
     /// 设置颜色。
     pub fn color(mut self, color: Color32) -> Self {
         self.color = color;
+        self
+    }
+
+    /// 设置每个箱体的均值位置。
+    pub fn means(mut self, means: impl IntoIterator<Item = f64>) -> Self {
+        self.means = means.into_iter().collect();
+        self
+    }
+
+    /// 设置每个箱体的离群值。
+    pub fn outliers(mut self, outliers: impl IntoIterator<Item = Vec<f64>>) -> Self {
+        self.outliers = outliers.into_iter().collect();
         self
     }
 }
@@ -100,7 +116,7 @@ impl PlotItem for BoxPlot {
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
-        for item in &self.boxes {
+        for (index, item) in self.boxes.iter().enumerate() {
             let x0 = item.x - item.width * 0.5;
             let x1 = item.x + item.width * 0.5;
             let q1 = transform.position_from_point(PlotPoint::new(item.x, item.q1));
@@ -147,6 +163,72 @@ impl PlotItem for BoxPlot {
                 ],
                 stroke: PlotStroke::new(1.0, self.color),
             });
+            if let Some(mean) = self
+                .means
+                .get(index)
+                .copied()
+                .filter(|mean| mean.is_finite())
+            {
+                let y = transform.screen_y(mean);
+                let x = transform.screen_x(item.x);
+                let half = 4.0;
+                shapes.push(PlotShape::Polygon {
+                    points: vec![
+                        pos2(x, y - half),
+                        pos2(x + half, y),
+                        pos2(x, y + half),
+                        pos2(x - half, y),
+                    ],
+                    fill: Some(Color32::from_rgb(220, 220, 220)),
+                    stroke: Some(PlotStroke::new(1.0, self.color)),
+                });
+            }
+            if let Some(outliers) = self.outliers.get(index) {
+                for value in outliers.iter().copied() {
+                    if !value.is_finite() {
+                        continue;
+                    }
+                    shapes.push(PlotShape::Circle {
+                        center: transform.position_from_point(PlotPoint::new(item.x, value)),
+                        radius: 3.0,
+                        fill: self.color,
+                        stroke: None,
+                    });
+                }
+            }
         }
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        _radius: f32,
+    ) -> Option<PlotHit> {
+        let data = transform.plot_from_screen(cursor);
+        for item in &self.boxes {
+            if data.x >= item.x - item.width * 0.5
+                && data.x <= item.x + item.width * 0.5
+                && data.y >= item.low
+                && data.y <= item.high
+            {
+                let label = format!(
+                    "{}: min={:.3}, Q1={:.3}, median={:.3}, Q3={:.3}, max={:.3}",
+                    self.name.as_deref().unwrap_or("box"),
+                    item.low,
+                    item.q1,
+                    item.median,
+                    item.q3,
+                    item.high
+                );
+                let point = PlotPoint::new(item.x, item.median);
+                return Some(PlotHit {
+                    point,
+                    screen: transform.position_from_point(point),
+                    label,
+                });
+            }
+        }
+        None
     }
 }

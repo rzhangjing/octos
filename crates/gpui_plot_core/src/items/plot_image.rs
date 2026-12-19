@@ -8,6 +8,7 @@
 use ecolor::Color32;
 use emath::{Rect, pos2};
 
+use crate::image::ImageData;
 use crate::{
     bounds::PlotBounds,
     data::PlotPoint,
@@ -26,6 +27,7 @@ pub struct PlotImage {
     cells: usize,
     color_a: Color32,
     color_b: Color32,
+    image: Option<ImageData>,
 }
 
 impl PlotImage {
@@ -40,6 +42,7 @@ impl PlotImage {
             cells: 12,
             color_a: Color32::from_rgb(48, 72, 112),
             color_b: Color32::from_rgb(92, 150, 225),
+            image: None,
         }
     }
 
@@ -65,6 +68,12 @@ impl PlotImage {
     pub fn colors(mut self, a: Color32, b: Color32) -> Self {
         self.color_a = a;
         self.color_b = b;
+        self
+    }
+
+    /// 设置真实 RGBA 图像数据。
+    pub fn image(mut self, image: ImageData) -> Self {
+        self.image = Some(image);
         self
     }
 
@@ -99,6 +108,39 @@ impl PlotItem for PlotImage {
             pos2(origin.x.min(far.x), origin.y.min(far.y)),
             pos2(origin.x.max(far.x), origin.y.max(far.y)),
         );
+        if let Some(image) = &self.image {
+            if image.width == 0 || image.height == 0 {
+                return;
+            }
+            let cell_width = rect.width() / image.width as f32;
+            let cell_height = rect.height() / image.height as f32;
+            for row in 0..image.height {
+                for col in 0..image.width {
+                    if let Some(color) = image.pixel(col, row) {
+                        let cell = Rect::from_min_size(
+                            pos2(
+                                rect.min.x + cell_width * col as f32,
+                                rect.min.y + cell_height * row as f32,
+                            ),
+                            emath::vec2(cell_width, cell_height),
+                        );
+                        shapes.push(PlotShape::Rect {
+                            rect: cell,
+                            radius: 0.0,
+                            fill: color,
+                            stroke: None,
+                        });
+                    }
+                }
+            }
+            shapes.push(PlotShape::Rect {
+                rect,
+                radius: 2.0,
+                fill: Color32::TRANSPARENT,
+                stroke: Some(PlotStroke::new(1.0, Color32::from_rgb(140, 180, 240))),
+            });
+            return;
+        }
         let cell_width = rect.width() / self.cells as f32;
         let cell_height = rect.height() / self.cells as f32;
         for row in 0..self.cells {

@@ -1,13 +1,30 @@
 //! 可绘制图元协议。
 
 use ecolor::Color32;
+use emath::Pos2;
 
 use crate::{bounds::PlotBounds, shape::PlotShape, transform::PlotTransform};
+
+/// 鼠标悬停命中结果。
+#[derive(Clone, Debug)]
+pub struct PlotHit {
+    /// 数据点。
+    pub point: crate::PlotPoint,
+    /// 屏幕点。
+    pub screen: Pos2,
+    /// 显示标签。
+    pub label: String,
+}
 
 /// 绘图中的一个图元。
 ///
 /// 对应 `egui_plot::PlotItem`，但输出使用本库的 `PlotShape`，不依赖 egui。
 pub trait PlotItem: 'static {
+    /// 是否使用 3D 相机投影。
+    fn is_3d(&self) -> bool {
+        false
+    }
+
     /// 图例名称。
     fn name(&self) -> Option<&str> {
         None
@@ -23,4 +40,14 @@ pub trait PlotItem: 'static {
 
     /// 为当前变换生成形状。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>);
+
+    /// 查找距离鼠标最近的数据点。
+    fn find_closest(
+        &self,
+        _cursor: Pos2,
+        _transform: &PlotTransform,
+        _radius: f32,
+    ) -> Option<PlotHit> {
+        None
+    }
 }

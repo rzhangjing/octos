@@ -9,12 +9,28 @@ use crate::{bounds::PlotBounds, data::PlotPoint};
 pub struct PlotTransform {
     bounds: PlotBounds,
     rect: Rect,
+    camera: (f32, f32),
 }
 
 impl PlotTransform {
     /// 创建变换。
     pub fn new(bounds: PlotBounds, rect: Rect) -> Self {
-        Self { bounds, rect }
+        Self {
+            bounds,
+            rect,
+            camera: (0.0, 0.0),
+        }
+    }
+
+    /// 设置 3D 相机附加旋转。
+    pub fn with_camera(mut self, yaw: f32, pitch: f32) -> Self {
+        self.camera = (yaw, pitch);
+        self
+    }
+
+    /// 当前 3D 相机附加旋转。
+    pub fn camera(&self) -> (f32, f32) {
+        self.camera
     }
 
     /// 当前数据范围。

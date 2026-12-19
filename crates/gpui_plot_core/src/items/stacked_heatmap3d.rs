@@ -1,0 +1,203 @@
+//! 3D 堆叠热图。
+
+use ecolor::Color32;
+
+use crate::{
+    bounds::PlotBounds,
+    item::PlotItem,
+    matrix::Matrix,
+    shape::{PlotShape, PlotStroke},
+    transform::PlotTransform,
+};
+
+use super::scatter3d::project_xyz;
+
+/// 多个热图平面沿 Z 轴堆叠。
+pub struct StackedHeatmap3D {
+    layers: Vec<Matrix>,
+    name: Option<String>,
+    low_color: Color32,
+    high_color: Color32,
+    yaw: f32,
+    pitch: f32,
+    surface: bool,
+}
+
+impl StackedHeatmap3D {
+    /// 创建 3D 堆叠热图。
+    pub fn new(layers: Vec<Matrix>) -> Self {
+        Self {
+            layers,
+            name: None,
+            low_color: Color32::from_rgb(24, 38, 64),
+            high_color: Color32::from_rgb(100, 190, 255),
+            yaw: -0.65,
+            pitch: 0.55,
+            surface: false,
+        }
+    }
+
+    /// 设置名称。
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// 设置相机角度。
+    pub fn camera(mut self, yaw: f32, pitch: f32) -> Self {
+        self.yaw = yaw;
+        self.pitch = pitch;
+        self
+    }
+
+    /// 设置颜色。
+    pub fn colors(mut self, low: Color32, high: Color32) -> Self {
+        self.low_color = low;
+        self.high_color = high;
+        self
+    }
+
+    /// 是否以无网格曲面形式显示。
+    pub fn surface(mut self, surface: bool) -> Self {
+        self.surface = surface;
+        self
+    }
+
+    fn ranges(&self) -> Option<(f64, f64, f64, f64, f64, f64)> {
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut min_z = f64::INFINITY;
+        let mut max_z = f64::NEG_INFINITY;
+        for layer in &self.layers {
+            for x in &layer.x {
+                min_x = min_x.min(*x);
+                max_x = max_x.max(*x);
+            }
+            for y in &layer.y {
+                min_y = min_y.min(*y);
+                max_y = max_y.max(*y);
+            }
+            for row in &layer.z {
+                for value in row.iter().copied().filter(|value| value.is_finite()) {
+                    min_z = min_z.min(value);
+                    max_z = max_z.max(value);
+                }
+            }
+        }
+        if min_x.is_finite() && min_y.is_finite() && min_z.is_finite() {
+            Some((min_x, max_x, min_y, max_y, min_z, max_z))
+        } else {
+            None
+        }
+    }
+}
+
+impl PlotItem for StackedHeatmap3D {
+    fn is_3d(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    fn color(&self) -> Option<Color32> {
+        Some(self.high_color)
+    }
+
+    fn bounds(&self) -> Option<PlotBounds> {
+        None
+    }
+
+    fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
+        let Some((min_x, max_x, min_y, max_y, min_z, max_z)) = self.ranges() else {
+            return;
+        };
+        if self.layers.is_empty() {
+            return;
+        }
+        let rect = transform.rect();
+        let scale = rect.width().min(rect.height()) * 0.34;
+        let (camera_yaw, camera_pitch) = transform.camera();
+        let yaw = self.yaw + camera_yaw;
+        let pitch = self.pitch + camera_pitch;
+        let matrix = Matrix::with_xy(
+            vec![vec![0.0, self.layers.len() as f64]],
+            vec![min_x, max_x],
+            vec![min_y, max_y],
+        );
+        let mut faces = Vec::new();
+        for (layer_index, layer) in self.layers.iter().enumerate() {
+            let z = layer_index as f64;
+            for row in 0..layer.rows() {
+                for column in 0..layer.columns() {
+                    let Some(value) = layer
+                        .z
+                        .get(row)
+                        .and_then(|values| values.get(column))
+                        .copied()
+                        .filter(|value| value.is_finite())
+                    else {
+                        continue;
+                    };
+                    let x0 = layer.x.get(column).copied().unwrap_or(column as f64);
+                    let x1 = layer
+                        .x
+                        .get(column + 1)
+                        .copied()
+                        .unwrap_or((column + 1) as f64);
+                    let y0 = layer.y.get(row).copied().unwrap_or(row as f64);
+                    let y1 = layer.y.get(row + 1).copied().unwrap_or((row + 1) as f64);
+                    let corners = [
+                        project_xyz(&matrix, x0, y0, z, rect, scale, yaw, pitch),
+                        project_xyz(&matrix, x1, y0, z, rect, scale, yaw, pitch),
+                        project_xyz(&matrix, x1, y1, z, rect, scale, yaw, pitch),
+                        project_xyz(&matrix, x0, y1, z, rect, scale, yaw, pitch),
+                    ];
+                    let Some(points) = corners.into_iter().collect::<Option<Vec<_>>>() else {
+                        continue;
+                    };
+                    let t = if max_z > min_z {
+                        ((value - min_z) / (max_z - min_z)).clamp(0.0, 1.0) as f32
+                    } else {
+                        0.0
+                    };
+                    let depth = points.iter().map(|(_, _, depth)| *depth).sum::<f32>() * 0.25;
+                    faces.push((
+                        depth,
+                        points
+                            .iter()
+                            .map(|(x, y, _)| emath::pos2(*x, *y))
+                            .collect::<Vec<_>>(),
+                        lerp_color(self.low_color, self.high_color, t),
+                    ));
+                }
+            }
+        }
+        faces.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        for (_, points, color) in faces {
+            shapes.push(PlotShape::Polygon {
+                points,
+                fill: Some(color),
+                stroke: if self.surface {
+                    None
+                } else {
+                    Some(PlotStroke::new(0.3, Color32::from_rgb(35, 35, 35)))
+                },
+            });
+        }
+    }
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let a = a.to_array();
+    let b = b.to_array();
+    Color32::from_rgba_unmultiplied(
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t) as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t) as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t) as u8,
+        (a[3] as f32 + (b[3] as f32 - a[3] as f32) * t) as u8,
+    )
+}

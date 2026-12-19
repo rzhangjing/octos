@@ -5,7 +5,7 @@ use ecolor::Color32;
 use crate::{
     bounds::PlotBounds,
     data::PlotPoints,
-    item::PlotItem,
+    item::{PlotHit, PlotItem},
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
 };
@@ -93,5 +93,48 @@ impl PlotItem for FilledArea {
                 stroke: self.stroke,
             });
         }
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let range = transform.bounds().min_x..=transform.bounds().max_x;
+        let mut best: Option<(f32, PlotHit)> = None;
+        for (label, points) in [
+            ("upper", self.upper.resolve(range.clone())),
+            ("lower", self.lower.resolve(range)),
+        ] {
+            for point in points {
+                if !point.is_finite() {
+                    continue;
+                }
+                let screen = transform.position_from_point(point);
+                let distance = (screen.x - cursor.x).hypot(screen.y - cursor.y);
+                if distance > radius {
+                    continue;
+                }
+                let text = format!(
+                    "{}: {label} x={:.3}, y={:.3}",
+                    self.name.as_deref().unwrap_or("filled area"),
+                    point.x,
+                    point.y
+                );
+                let hit = PlotHit {
+                    point,
+                    screen,
+                    label: text,
+                };
+                if best
+                    .as_ref()
+                    .is_none_or(|(best_distance, _)| distance < *best_distance)
+                {
+                    best = Some((distance, hit));
+                }
+            }
+        }
+        best.map(|(_, hit)| hit)
     }
 }
