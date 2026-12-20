@@ -3,7 +3,11 @@
 use ecolor::Color32;
 
 use crate::{
-    bounds::PlotBounds, item::PlotItem, matrix::Matrix, shape::PlotShape, transform::PlotTransform,
+    bounds::PlotBounds,
+    item::{PlotHit, PlotItem},
+    matrix::Matrix,
+    shape::PlotShape,
+    transform::PlotTransform,
 };
 
 use super::scatter3d::project_xyz;
@@ -117,6 +121,53 @@ impl PlotItem for Ternary3D {
 
     fn bounds(&self) -> Option<PlotBounds> {
         None
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let (min_z, max_z) = self.ranges()?;
+        let rect = transform.rect();
+        let scale = rect.width().min(rect.height()) * 0.34;
+        let (camera_yaw, camera_pitch) = transform.camera();
+        let yaw = self.yaw + camera_yaw;
+        let pitch = self.pitch + camera_pitch;
+        let matrix = Matrix::with_xy(
+            vec![vec![min_z, max_z]],
+            vec![0.0, 1.0],
+            vec![0.0, 0.866_025_403_784_438_6],
+        );
+        let mut closest: Option<(f32, usize, (f64, f64, f64, f64), emath::Pos2)> = None;
+        for (index, (a, b, c, z)) in self.points.iter().copied().enumerate() {
+            if !(a.is_finite() && b.is_finite() && c.is_finite() && z.is_finite()) {
+                continue;
+            }
+            let x = b + c * 0.5;
+            let y = c * 0.866_025_403_784_438_6;
+            let Some((sx, sy, _)) = project_xyz(&matrix, x, y, z, rect, scale, yaw, pitch) else {
+                continue;
+            };
+            let screen = emath::pos2(sx, sy);
+            let distance = cursor.distance(screen);
+            if distance <= radius && closest.as_ref().is_none_or(|current| distance < current.0) {
+                closest = Some((distance, index, (a, b, c, z), screen));
+            }
+        }
+        closest.map(|(_, index, (a, b, c, z), screen)| PlotHit {
+            point: crate::PlotPoint::new(b + c * 0.5, c * 0.866_025_403_784_438_6),
+            screen,
+            label: format!(
+                "point {}: A {:.2} B {:.2} C {:.2} Z {:.2}",
+                index + 1,
+                a,
+                b,
+                c,
+                z
+            ),
+        })
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {

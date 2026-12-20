@@ -35,6 +35,11 @@ impl DataTable {
         output
     }
 
+    /// 将数据表保存为 CSV 文件。
+    pub fn save_csv(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
+        std::fs::write(path, self.to_csv()).map_err(|error| error.to_string())
+    }
+
     /// 从 CSV 文本创建工作表；第一列为 X，其余为 Y。
     pub fn from_csv(name: impl Into<String>, text: &str) -> Result<Self, String> {
         let text = text.trim_start_matches('\u{feff}');
@@ -97,6 +102,15 @@ impl DataTable {
         }
         Ok(table)
     }
+
+    /// 从 CSV 文件加载数据表。
+    pub fn load_csv(
+        name: impl Into<String>,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        Self::from_csv(name, &text)
+    }
 }
 
 impl Matrix {
@@ -123,6 +137,62 @@ impl Matrix {
         }
         output
     }
+
+    /// 将矩阵保存为 CSV 文件。
+    pub fn save_csv(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
+        std::fs::write(path, self.to_csv()).map_err(|error| error.to_string())
+    }
+
+    /// 从 CSV 文本解析矩阵。
+    pub fn from_csv(text: &str) -> Result<Self, String> {
+        let lines = text
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>();
+        if lines.len() < 2 {
+            return Err("matrix CSV requires a header and a data row".into());
+        }
+        let header = split_csv(lines[0]);
+        let x = header
+            .iter()
+            .skip(1)
+            .map(|value| value.trim().parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        let mut y = Vec::with_capacity(lines.len() - 1);
+        let mut z = Vec::with_capacity(lines.len() - 1);
+        for line in &lines[1..] {
+            let row = split_csv(line);
+            if row.is_empty() {
+                continue;
+            }
+            y.push(
+                row[0]
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|error| error.to_string())?,
+            );
+            let values = row
+                .iter()
+                .skip(1)
+                .map(|value| value.trim().parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            z.push(values);
+        }
+        if z.is_empty() {
+            return Err("matrix CSV has no data rows".into());
+        }
+        Ok(Self::with_xy(z, x, y))
+    }
+
+    /// 从 CSV 文件加载矩阵。
+    pub fn load_csv(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        Self::from_csv(&text)
+    }
 }
 
 impl Project {
@@ -137,6 +207,20 @@ impl Project {
             }
         }
         output
+    }
+
+    /// 将项目中的数据工作表保存为 CSV 文本包文件。
+    pub fn save_csv(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
+        std::fs::write(path, self.to_csv()).map_err(|error| error.to_string())
+    }
+
+    /// 从 CSV 文本包文件加载项目。
+    pub fn load_csv(
+        name: impl Into<String>,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        Self::from_csv(name, &text)
     }
 
     /// 从 CSV 文本包创建工作簿 / 工作表。
@@ -264,6 +348,36 @@ mod tests {
     }
 
     #[test]
+    fn matrix_csv_file_roundtrip() {
+        let matrix = Matrix::with_xy(
+            vec![vec![1.0, 2.0], vec![3.0, 4.0]],
+            vec![10.0, 20.0],
+            vec![30.0, 40.0],
+        );
+        let path =
+            std::env::temp_dir().join(format!("gpui_plot_matrix_{}.csv", std::process::id()));
+        matrix.save_csv(&path).unwrap();
+        let loaded = Matrix::load_csv(&path).unwrap();
+        assert_eq!(loaded.x, vec![10.0, 20.0]);
+        assert_eq!(loaded.y, vec![30.0, 40.0]);
+        assert_eq!(loaded.z, vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn table_save_and_load_csv_file() {
+        let table = DataTable::new("Data")
+            .add_f64("X", vec![0.0, 1.0], ColumnRole::X)
+            .add_f64("Y", vec![2.0, 4.0], ColumnRole::Y);
+        let path = std::env::temp_dir().join(format!("gpui_plot_table_{}.csv", std::process::id()));
+        table.save_csv(&path).unwrap();
+        let loaded = DataTable::load_csv("Loaded", &path).unwrap();
+        assert_eq!(loaded.f64("X"), Some(&[0.0, 1.0][..]));
+        assert_eq!(loaded.f64("Y"), Some(&[2.0, 4.0][..]));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn project_csv_roundtrip() {
         let project = Project::new("Demo").add_workbook(
             Workbook::new("Book1")
@@ -290,5 +404,29 @@ mod tests {
                 .and_then(|sheet| sheet.table.f64("Y")),
             Some(&[2.0, 4.0][..])
         );
+    }
+
+    #[test]
+    fn project_save_and_load_csv_file() {
+        let project = Project::new("FileDemo").add_workbook(
+            Workbook::new("Book1").add_worksheet(Worksheet::with_table(
+                "Data",
+                DataTable::new("Data")
+                    .add_f64("X", vec![0.0, 1.0], ColumnRole::X)
+                    .add_f64("Y", vec![2.0, 4.0], ColumnRole::Y),
+            )),
+        );
+        let path =
+            std::env::temp_dir().join(format!("gpui_plot_project_{}.csv", std::process::id()));
+        project.save_csv(&path).unwrap();
+        let loaded = Project::load_csv("FileDemo", &path).unwrap();
+        assert_eq!(loaded.workbooks.len(), 1);
+        assert_eq!(
+            loaded.workbooks[0]
+                .worksheet("Data")
+                .and_then(|sheet| sheet.table.f64("Y")),
+            Some(&[2.0, 4.0][..])
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

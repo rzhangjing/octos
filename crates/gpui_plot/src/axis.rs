@@ -54,15 +54,18 @@ impl Axis {
         self
     }
 
-    pub(crate) fn title(&self) -> Option<&str> {
+    /// 轴标题。
+    pub fn title(&self) -> Option<&str> {
         self.label.as_deref()
     }
 
-    pub(crate) fn tick_count(&self) -> usize {
+    /// 刻度数量。
+    pub fn tick_count(&self) -> usize {
         self.ticks
     }
 
-    pub(crate) fn show_grid(&self) -> bool {
+    /// 是否显示网格。
+    pub fn show_grid(&self) -> bool {
         self.grid
     }
 
@@ -83,4 +86,21 @@ pub(crate) fn ticks(min: f64, max: f64, count: usize) -> Vec<f64> {
     (0..=count)
         .map(|index| min + (max - min) * index as f64 / count as f64)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn axis_getters_reflect_builders() {
+        let axis = Axis::linear().label("X").ticks(4).grid(false);
+        assert_eq!(axis.title(), Some("X"));
+        assert_eq!(axis.tick_count(), 4);
+        assert!(!axis.show_grid());
+        let default = Axis::default();
+        assert_eq!(default.title(), None);
+        assert_eq!(default.tick_count(), 5);
+        assert!(default.show_grid());
+    }
 }

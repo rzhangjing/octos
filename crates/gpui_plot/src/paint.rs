@@ -8,22 +8,44 @@ use gpui::{
 };
 use gpui_plot_core::{PlotPoint, PlotShape, PlotTransform, TextAlign as PlotTextAlign};
 
-use crate::{axis::ticks, legend::LegendPosition, plot::Plot, plot::PlotMemory, theme::PlotTheme};
+use crate::{
+    axis::ticks,
+    legend::{LegendOrientation, LegendPosition},
+    plot::Plot,
+    plot::PlotMemory,
+    theme::PlotTheme,
+};
 
 const LEFT_GUTTER: f32 = 48.0;
 const BOTTOM_GUTTER: f32 = 64.0;
-const TOP_MARGIN: f32 = 12.0;
+const TOP_MARGIN: f32 = 28.0;
+const TITLE_MARGIN: f32 = 18.0;
+const SUBTITLE_MARGIN: f32 = 16.0;
 const RIGHT_MARGIN: f32 = 12.0;
 
-pub(crate) fn plot_area(bounds: Bounds<Pixels>) -> Rect {
+pub(crate) fn plot_area(bounds: Bounds<Pixels>, extra_top: f32) -> Rect {
     let left = bounds.origin.x.as_f32() + LEFT_GUTTER;
     let right = bounds.origin.x.as_f32() + bounds.size.width.as_f32() - RIGHT_MARGIN;
-    let top = bounds.origin.y.as_f32() + TOP_MARGIN;
+    let top = bounds.origin.y.as_f32() + TOP_MARGIN + extra_top;
     let bottom = bounds.origin.y.as_f32() + bounds.size.height.as_f32() - BOTTOM_GUTTER;
     Rect::from_min_max(
         pos2(left, top),
         pos2(right.max(left + 1.0), bottom.max(top + 1.0)),
     )
+}
+
+pub(crate) fn heading_extra_top(plot: &Plot) -> f32 {
+    let title = if plot.title.is_some() {
+        TITLE_MARGIN
+    } else {
+        0.0
+    };
+    let subtitle = if plot.subtitle.is_some() {
+        SUBTITLE_MARGIN
+    } else {
+        0.0
+    };
+    title + subtitle
 }
 
 pub(crate) fn paint_plot(
@@ -35,15 +57,64 @@ pub(crate) fn paint_plot(
     cx: &mut App,
 ) {
     let theme = plot.theme;
+    if let Some(shared_x) = &plot.shared_x {
+        if let Ok(shared) = shared_x.lock() {
+            let shared_x = (shared.min_x, shared.max_x);
+            if memory.last_shared_x != Some(shared_x) {
+                memory.bounds.min_x = shared_x.0;
+                memory.bounds.max_x = shared_x.1;
+                memory.last_shared_x = Some(shared_x);
+            }
+        }
+    }
+    if let Some(shared_y) = &plot.shared_y {
+        if let Ok(shared) = shared_y.lock() {
+            let shared_y = (shared.min_y, shared.max_y);
+            if memory.last_shared_y != Some(shared_y) {
+                memory.bounds.min_y = shared_y.0;
+                memory.bounds.max_y = shared_y.1;
+                memory.last_shared_y = Some(shared_y);
+            }
+        }
+    }
     if plot.show_background {
         paint_quad(window, bounds, 0.0, theme.background, None);
     }
 
-    let area = plot_area(bounds);
+    let area = plot_area(bounds, heading_extra_top(plot));
     let transform =
         PlotTransform::new(memory.bounds, area).with_camera(memory.camera_yaw, memory.camera_pitch);
 
     paint_grid_and_axes(plot, &transform, bounds, area, window, cx);
+
+    if let Some(title) = &plot.title {
+        paint_text(
+            title,
+            point(
+                px(bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5),
+                px(bounds.origin.y.as_f32() + 4.0),
+            ),
+            color_to_hsla(theme.foreground),
+            px(13.0),
+            TextAlign::Center,
+            window,
+            cx,
+        );
+    }
+    if let Some(subtitle) = &plot.subtitle {
+        paint_text(
+            subtitle,
+            point(
+                px(bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5),
+                px(bounds.origin.y.as_f32() + if plot.title.is_some() { 20.0 } else { 4.0 }),
+            ),
+            color_to_hsla(theme.foreground),
+            px(11.0),
+            TextAlign::Center,
+            window,
+            cx,
+        );
+    }
 
     let clip_bounds = bounds_from_rect(area);
     window.with_content_mask(
@@ -94,7 +165,7 @@ pub(crate) fn paint_plot(
                 && area.contains(memory.cursor.unwrap_or(pos2(-1.0, -1.0)))
             {
                 if let Some(cursor) = memory.cursor {
-                    let hit = plot
+                    let mut hit = plot
                         .items
                         .iter()
                         .filter_map(|item| item.find_closest(cursor, &transform, 12.0))
@@ -103,6 +174,31 @@ pub(crate) fn paint_plot(
                             let db = (b.screen.x - cursor.x).hypot(b.screen.y - cursor.y);
                             da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
                         });
+                    for overlay in &plot.overlays {
+                        let overlay_transform = PlotTransform::new(overlay.initial_bounds(), area)
+                            .with_camera(memory.camera_yaw, memory.camera_pitch);
+                        if let Some(overlay_hit) = overlay
+                            .items
+                            .iter()
+                            .filter_map(|item| item.find_closest(cursor, &overlay_transform, 12.0))
+                            .min_by(|a, b| {
+                                let da = (a.screen.x - cursor.x).hypot(a.screen.y - cursor.y);
+                                let db = (b.screen.x - cursor.x).hypot(b.screen.y - cursor.y);
+                                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                        {
+                            let overlay_distance = (overlay_hit.screen.x - cursor.x)
+                                .hypot(overlay_hit.screen.y - cursor.y);
+                            let replace = hit.as_ref().is_none_or(|current| {
+                                overlay_distance
+                                    < (current.screen.x - cursor.x)
+                                        .hypot(current.screen.y - cursor.y)
+                            });
+                            if replace {
+                                hit = Some(overlay_hit);
+                            }
+                        }
+                    }
                     if let Some(hit) = hit {
                         let label = hit.label;
                         let text =
@@ -159,8 +255,28 @@ pub(crate) fn paint_plot(
         );
     }
 
-    if hovered {
+    if hovered && plot.show_tooltips {
         paint_hover(plot, memory, area, window, cx);
+    }
+    if let Some(shared_x) = &plot.shared_x {
+        let current = (memory.bounds.min_x, memory.bounds.max_x);
+        if memory.last_shared_x != Some(current) {
+            if let Ok(mut shared) = shared_x.lock() {
+                shared.min_x = current.0;
+                shared.max_x = current.1;
+                memory.last_shared_x = Some(current);
+            }
+        }
+    }
+    if let Some(shared_y) = &plot.shared_y {
+        let current = (memory.bounds.min_y, memory.bounds.max_y);
+        if memory.last_shared_y != Some(current) {
+            if let Ok(mut shared) = shared_y.lock() {
+                shared.min_y = current.0;
+                shared.max_y = current.1;
+                memory.last_shared_y = Some(current);
+            }
+        }
     }
 }
 
@@ -193,12 +309,36 @@ fn paint_legend(
     let padding = 7.0;
     let swatch = 10.0;
     let gap = 6.0;
+    let entry_gap = 12.0;
     let text_width = entries
         .iter()
         .map(|(_, name, _)| measure_text(name, font_size, window))
         .fold(0.0_f32, f32::max);
-    let width = padding * 2.0 + swatch + gap + text_width;
-    let height = padding * 2.0 + row_height * entries.len() as f32;
+    let title = plot.legend.title.as_deref();
+    let title_width = title
+        .map(|title| measure_text(title, font_size + 1.0, window))
+        .unwrap_or(0.0);
+    let horizontal = plot.legend.orientation == LegendOrientation::Horizontal;
+    let content_width = if horizontal {
+        padding * 2.0
+            + entries.len() as f32 * (swatch + gap + text_width)
+            + entries.len().saturating_sub(1) as f32 * entry_gap
+    } else {
+        padding * 2.0 + swatch + gap + text_width
+    };
+    let width = content_width.max(padding * 2.0 + title_width);
+    let title_height = if title.is_some() {
+        row_height + 2.0
+    } else {
+        0.0
+    };
+    let height = padding * 2.0
+        + title_height
+        + if horizontal {
+            row_height
+        } else {
+            row_height * entries.len() as f32
+        };
     let margin = 8.0;
     let (x, y) = match plot.legend.position {
         LegendPosition::TopRight => (area.max.x - width - margin, area.min.y + margin),
@@ -215,10 +355,39 @@ fn paint_legend(
         Some((1.0, plot.theme.axis)),
     );
     memory.legend_hits.clear();
+    if let Some(title) = title {
+        paint_text(
+            title,
+            point(px(x + padding), px(y + padding)),
+            color_to_hsla(plot.theme.foreground),
+            px(font_size + 1.0),
+            TextAlign::Left,
+            window,
+            cx,
+        );
+    }
     for (row_index, (index, name, color)) in entries.iter().enumerate() {
-        let row_y = y + padding + row_index as f32 * row_height;
+        let row_y = y
+            + padding
+            + title_height
+            + if horizontal {
+                0.0
+            } else {
+                row_index as f32 * row_height
+            };
+        let entry_x = if horizontal {
+            x + padding + row_index as f32 * (swatch + gap + text_width + entry_gap)
+        } else {
+            x
+        };
+        let entry_width = if horizontal {
+            swatch + gap + text_width
+        } else {
+            width
+        };
+        let swatch_x = if horizontal { entry_x } else { x + padding };
         memory.legend_hits.push((
-            Rect::from_min_size(pos2(x, row_y), emath::vec2(width, row_height)),
+            Rect::from_min_size(pos2(entry_x, row_y), emath::vec2(entry_width, row_height)),
             *index,
         ));
         let visible_color = if memory.is_hidden(*index) {
@@ -229,7 +398,7 @@ fn paint_legend(
         paint_quad(
             window,
             Bounds::new(
-                point(px(x + padding), px(row_y + 3.0)),
+                point(px(swatch_x), px(row_y + 3.0)),
                 size(px(swatch), px(swatch)),
             ),
             1.0,
@@ -238,7 +407,14 @@ fn paint_legend(
         );
         paint_text(
             name,
-            point(px(x + padding + swatch + gap), px(row_y)),
+            point(
+                px(if horizontal {
+                    entry_x + swatch + gap
+                } else {
+                    x + padding + swatch + gap
+                }),
+                px(row_y),
+            ),
             color_to_hsla(plot.theme.foreground),
             px(font_size),
             TextAlign::Left,
@@ -272,6 +448,21 @@ fn paint_hover(plot: &Plot, memory: &PlotMemory, area: Rect, window: &mut Window
                 .is_none_or(|(best_distance, _)| distance < *best_distance)
             {
                 closest = Some((distance, hit));
+            }
+        }
+    }
+    for overlay in &plot.overlays {
+        let overlay_transform = PlotTransform::new(overlay.resolved_bounds(), area)
+            .with_camera(memory.camera_yaw, memory.camera_pitch);
+        for item in &overlay.items {
+            if let Some(hit) = item.find_closest(cursor, &overlay_transform, 14.0) {
+                let distance = (hit.screen.x - cursor.x).hypot(hit.screen.y - cursor.y);
+                if closest
+                    .as_ref()
+                    .is_none_or(|(best_distance, _)| distance < *best_distance)
+                {
+                    closest = Some((distance, hit));
+                }
             }
         }
     }

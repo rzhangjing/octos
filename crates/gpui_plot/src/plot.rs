@@ -2,12 +2,12 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use emath::{Pos2, Rect};
 use gpui::{Pixels, Size};
 use gpui_plot_core::{
-    PlotBounds, PlotItem,
+    AxisSide, PlotBounds, PlotHit, PlotItem, PlotTransform,
     items::{
         alluvial::Alluvial,
         andrews::Andrews,
@@ -75,6 +75,7 @@ use gpui_plot_core::{
         ternary::Ternary,
         ternary3d::Ternary3D,
         text::Text,
+        top_axis::TopAxis,
         treemap::Treemap,
         vector3d::Vector3D,
         violin::Violin,
@@ -121,6 +122,7 @@ impl Default for PlotInteractions {
 pub struct PlotUi {
     items: Vec<Box<dyn PlotItem>>,
     right_items: Vec<Box<dyn PlotItem>>,
+    top_items: Vec<Box<dyn PlotItem>>,
     bounds: Option<PlotBounds>,
     overlays: Vec<Plot>,
 }
@@ -128,12 +130,22 @@ pub struct PlotUi {
 impl PlotUi {
     /// 添加任意图元。
     pub fn item(&mut self, item: impl PlotItem) {
-        self.items.push(Box::new(item));
+        let item: Box<dyn PlotItem> = Box::new(item);
+        match item.axis_side() {
+            AxisSide::Right => self.right_items.push(item),
+            AxisSide::Top => self.top_items.push(item),
+            AxisSide::Left => self.items.push(item),
+        }
     }
 
     /// 将图元添加到右侧独立 Y 轴。
     pub fn item_on_right(&mut self, item: impl PlotItem) {
         self.right_items.push(Box::new(item));
+    }
+
+    /// 将图元添加到顶部独立 X 轴。
+    pub fn item_on_top(&mut self, item: impl PlotItem) {
+        self.top_items.push(Box::new(item));
     }
 
     /// 添加独立坐标范围的叠加图层。
@@ -391,6 +403,11 @@ impl PlotUi {
         self.item(axis);
     }
 
+    /// 添加顶部 X 轴。
+    pub fn top_axis(&mut self, axis: TopAxis) {
+        self.item(axis);
+    }
+
     /// 添加箭头。
     pub fn arrows(&mut self, arrows: Arrows) {
         self.item(arrows);
@@ -550,11 +567,14 @@ pub struct PlotMemory {
     pub(crate) hidden: Vec<bool>,
     /// 图例条目命中区域：(屏幕矩形, 系列索引)。
     pub(crate) legend_hits: Vec<(Rect, usize)>,
+    pub(crate) last_legend_toggle: Option<(Pos2, std::time::Instant)>,
     /// 3D 相机附加旋转。
     pub(crate) camera_yaw: f32,
     pub(crate) camera_pitch: f32,
     pub(crate) selection: Option<PlotBounds>,
     pub(crate) cursor: Option<Pos2>,
+    pub(crate) last_shared_x: Option<(f64, f64)>,
+    pub(crate) last_shared_y: Option<(f64, f64)>,
 }
 
 impl PlotMemory {
@@ -565,10 +585,13 @@ impl PlotMemory {
             drag: None,
             hidden: Vec::new(),
             legend_hits: Vec::new(),
+            last_legend_toggle: None,
             camera_yaw: 0.0,
             camera_pitch: 0.0,
             selection: None,
             cursor: None,
+            last_shared_x: None,
+            last_shared_y: None,
         }
     }
 }
@@ -586,6 +609,20 @@ impl PlotMemory {
         }
         self.hidden[index] = !self.hidden[index];
     }
+
+    /// 判断一次图例点击是否应被处理；短时间内的重复分发会被忽略。
+    pub(crate) fn should_toggle_legend(&mut self, screen: Pos2) -> bool {
+        let now = std::time::Instant::now();
+        if let Some((last_screen, last_time)) = self.last_legend_toggle {
+            if last_screen.distance(screen) < 0.5
+                && now.duration_since(last_time) < std::time::Duration::from_millis(400)
+            {
+                return false;
+            }
+        }
+        self.last_legend_toggle = Some((screen, now));
+        true
+    }
 }
 
 /// 可在 GPUI 中显示的 Plot。
@@ -601,8 +638,15 @@ pub struct Plot {
     pub(crate) size: Option<Size<Pixels>>,
     pub(crate) show_axes: bool,
     pub(crate) show_background: bool,
+    pub(crate) show_tooltips: bool,
+    pub(crate) title: Option<String>,
+    pub(crate) subtitle: Option<String>,
     pub(crate) on_selection: Option<Arc<dyn Fn(PlotBounds) + Send + Sync>>,
+    pub(crate) on_legend_toggle: Option<Arc<dyn Fn(usize, bool) + Send + Sync>>,
+    pub(crate) on_bounds_change: Option<Arc<dyn Fn(PlotBounds) + Send + Sync>>,
     pub(crate) overlays: Vec<Plot>,
+    pub(crate) shared_x: Option<Arc<Mutex<PlotBounds>>>,
+    pub(crate) shared_y: Option<Arc<Mutex<PlotBounds>>>,
 }
 
 impl Plot {
@@ -620,14 +664,122 @@ impl Plot {
             size: None,
             show_axes: true,
             show_background: true,
+            show_tooltips: true,
+            title: None,
+            subtitle: None,
             on_selection: None,
+            on_legend_toggle: None,
+            on_bounds_change: None,
             overlays: Vec::new(),
+            shared_x: None,
+            shared_y: None,
         }
+    }
+
+    /// 图表 id。
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// 图表标题。
+    pub fn title_text(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// 图表副标题。
+    pub fn subtitle_text(&self) -> Option<&str> {
+        self.subtitle.as_deref()
+    }
+
+    /// 图例配置。
+    pub fn legend_config(&self) -> &Legend {
+        &self.legend
+    }
+
+    /// 是否显示 tooltip。
+    pub fn tooltips_enabled(&self) -> bool {
+        self.show_tooltips
+    }
+
+    /// 是否显示坐标轴。
+    pub fn axes_visible(&self) -> bool {
+        self.show_axes
+    }
+
+    /// 是否显示背景。
+    pub fn background_visible(&self) -> bool {
+        self.show_background
+    }
+
+    /// 显式尺寸。
+    pub fn size_px(&self) -> Option<Size<Pixels>> {
+        self.size
+    }
+
+    /// 配色配置。
+    pub fn theme_config(&self) -> PlotTheme {
+        self.theme
+    }
+
+    /// 交互配置。
+    pub fn interactions_config(&self) -> PlotInteractions {
+        self.interactions
     }
 
     /// 添加图元。
     pub fn item(mut self, item: impl PlotItem) -> Self {
-        self.items.push(Box::new(item));
+        let item: Box<dyn PlotItem> = Box::new(item);
+        if item.axis_side() == AxisSide::Right {
+            let right_id = format!("{}::right", self.id);
+            let handle = self
+                .shared_x
+                .clone()
+                .unwrap_or_else(|| Plot::shared_x_handle(self.initial_bounds()));
+            self.shared_x = Some(handle.clone());
+            if let Some(overlay) = self
+                .overlays
+                .iter_mut()
+                .find(|overlay| overlay.id.as_ref() == right_id)
+            {
+                overlay.shared_x = Some(handle);
+                let index = overlay.items.len().saturating_sub(1);
+                overlay.items.insert(index, item);
+            } else {
+                let mut overlay = Plot::new(right_id);
+                overlay.items.push(item);
+                overlay.items.push(Box::new(RightAxis::new()));
+                overlay.legend = Legend::top_right();
+                overlay.shared_x = Some(handle);
+                self.overlays.push(overlay);
+            }
+            return self;
+        }
+        if item.axis_side() == AxisSide::Top {
+            let top_id = format!("{}::top", self.id);
+            let handle = self
+                .shared_y
+                .clone()
+                .unwrap_or_else(|| Plot::shared_y_handle(self.initial_bounds()));
+            self.shared_y = Some(handle.clone());
+            if let Some(overlay) = self
+                .overlays
+                .iter_mut()
+                .find(|overlay| overlay.id.as_ref() == top_id)
+            {
+                overlay.shared_y = Some(handle);
+                let index = overlay.items.len().saturating_sub(1);
+                overlay.items.insert(index, item);
+            } else {
+                let mut overlay = Plot::new(top_id);
+                overlay.items.push(item);
+                overlay.items.push(Box::new(TopAxis::new()));
+                overlay.legend = Legend::top_right();
+                overlay.shared_y = Some(handle);
+                self.overlays.push(overlay);
+            }
+            return self;
+        }
+        self.items.push(item);
         self
     }
 
@@ -637,7 +789,67 @@ impl Plot {
         overlay.items.push(Box::new(item));
         overlay.items.push(Box::new(RightAxis::new()));
         overlay.legend = Legend::top_right();
+        let handle = self
+            .shared_x
+            .clone()
+            .unwrap_or_else(|| Plot::shared_x_handle(self.initial_bounds()));
+        self.shared_x = Some(handle.clone());
+        overlay.shared_x = Some(handle);
         self.overlays.push(overlay);
+        self
+    }
+
+    /// 将图元添加到顶部独立 X 轴。
+    pub fn item_on_top(mut self, item: impl PlotItem) -> Self {
+        let mut overlay = Plot::new(format!("{}::top", self.id));
+        overlay.items.push(Box::new(item));
+        overlay.items.push(Box::new(TopAxis::new()));
+        overlay.legend = Legend::top_right();
+        let handle = self
+            .shared_y
+            .clone()
+            .unwrap_or_else(|| Plot::shared_y_handle(self.initial_bounds()));
+        self.shared_y = Some(handle.clone());
+        overlay.shared_y = Some(handle);
+        self.overlays.push(overlay);
+        self
+    }
+
+    /// 对给定屏幕区域和数据范围执行图元命中测试。
+    pub fn hit_test(&self, cursor: Pos2, bounds: PlotBounds, area: Rect) -> Option<PlotHit> {
+        let transform = PlotTransform::new(bounds, area);
+        let mut closest: Option<(f32, PlotHit)> = None;
+        for item in &self.items {
+            if let Some(hit) = item.find_closest(cursor, &transform, 14.0) {
+                let distance = (hit.screen.x - cursor.x).hypot(hit.screen.y - cursor.y);
+                if closest
+                    .as_ref()
+                    .is_none_or(|(best_distance, _)| distance < *best_distance)
+                {
+                    closest = Some((distance, hit));
+                }
+            }
+        }
+        for overlay in &self.overlays {
+            let overlay_transform = PlotTransform::new(overlay.resolved_bounds(), area);
+            for item in &overlay.items {
+                if let Some(hit) = item.find_closest(cursor, &overlay_transform, 14.0) {
+                    let distance = (hit.screen.x - cursor.x).hypot(hit.screen.y - cursor.y);
+                    if closest
+                        .as_ref()
+                        .is_none_or(|(best_distance, _)| distance < *best_distance)
+                    {
+                        closest = Some((distance, hit));
+                    }
+                }
+            }
+        }
+        closest.map(|(_, hit)| hit)
+    }
+
+    /// 添加顶部 X 轴。
+    pub fn top_axis(mut self, axis: TopAxis) -> Self {
+        self.items.push(Box::new(axis));
         self
     }
 
@@ -665,6 +877,24 @@ impl Plot {
             overlay.items = ui.right_items;
             overlay.items.push(Box::new(RightAxis::new()));
             overlay.legend = Legend::top_right();
+            let handle = self
+                .shared_x
+                .clone()
+                .unwrap_or_else(|| Plot::shared_x_handle(self.initial_bounds()));
+            self.shared_x = Some(handle.clone());
+            overlay.shared_x = Some(handle);
+            self.overlays.push(overlay);
+        }
+        if !ui.top_items.is_empty() {
+            let mut overlay = Plot::new(format!("{}::top", self.id));
+            overlay.items = ui.top_items;
+            overlay.items.push(Box::new(TopAxis::new()));
+            let handle = self
+                .shared_y
+                .clone()
+                .unwrap_or_else(|| Plot::shared_y_handle(self.initial_bounds()));
+            self.shared_y = Some(handle.clone());
+            overlay.shared_y = Some(handle);
             self.overlays.push(overlay);
         }
         self
@@ -679,6 +909,28 @@ impl Plot {
     /// 设置 Y 轴。
     pub fn y_axis(mut self, axis: Axis) -> Self {
         self.y_axis = axis;
+        self
+    }
+
+    /// 创建共享 X 轴状态。
+    pub fn shared_x_handle(initial: PlotBounds) -> Arc<Mutex<PlotBounds>> {
+        Arc::new(Mutex::new(initial))
+    }
+
+    /// 与其它 Plot 共享 X 轴范围。
+    pub fn share_x(mut self, handle: Arc<Mutex<PlotBounds>>) -> Self {
+        self.shared_x = Some(handle);
+        self
+    }
+
+    /// 创建共享 Y 轴状态。
+    pub fn shared_y_handle(initial: PlotBounds) -> Arc<Mutex<PlotBounds>> {
+        Arc::new(Mutex::new(initial))
+    }
+
+    /// 与其它 Plot 共享 Y 轴范围。
+    pub fn share_y(mut self, handle: Arc<Mutex<PlotBounds>>) -> Self {
+        self.shared_y = Some(handle);
         self
     }
 
@@ -742,6 +994,24 @@ impl Plot {
         self
     }
 
+    /// 设置是否显示悬停 Tooltip。
+    pub fn tooltips(mut self, show: bool) -> Self {
+        self.show_tooltips = show;
+        self
+    }
+
+    /// 设置图表标题。
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// 设置图表副标题。
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
     /// 设置交互。
     pub fn interactions(mut self, interactions: PlotInteractions) -> Self {
         self.interactions = interactions;
@@ -751,6 +1021,24 @@ impl Plot {
     /// 设置 Shift + 拖动选择时的回调。
     pub fn on_selection(mut self, callback: impl Fn(PlotBounds) + Send + Sync + 'static) -> Self {
         self.on_selection = Some(Arc::new(callback));
+        self
+    }
+
+    /// 设置图例点击切换系列可见性时的回调。
+    pub fn on_legend_toggle(
+        mut self,
+        callback: impl Fn(usize, bool) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_legend_toggle = Some(Arc::new(callback));
+        self
+    }
+
+    /// 设置坐标范围变化时的回调（平移、缩放、重置）。
+    pub fn on_bounds_change(
+        mut self,
+        callback: impl Fn(PlotBounds) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_bounds_change = Some(Arc::new(callback));
         self
     }
 
@@ -776,11 +1064,66 @@ impl Plot {
         }
         bounds.unwrap_or_default()
     }
+
+    pub(crate) fn resolved_bounds(&self) -> PlotBounds {
+        let mut bounds = self.initial_bounds();
+        if let Some(shared) = &self.shared_x {
+            if let Ok(shared) = shared.lock() {
+                bounds.min_x = shared.min_x;
+                bounds.max_x = shared.max_x;
+            }
+        }
+        if let Some(shared) = &self.shared_y {
+            if let Ok(shared) = shared.lock() {
+                bounds.min_y = shared.min_y;
+                bounds.max_y = shared.max_y;
+            }
+        }
+        bounds
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct RightOnly;
+
+    impl PlotItem for RightOnly {
+        fn axis_side(&self) -> AxisSide {
+            AxisSide::Right
+        }
+
+        fn bounds(&self) -> Option<PlotBounds> {
+            None
+        }
+
+        fn shapes(
+            &self,
+            _transform: &gpui_plot_core::PlotTransform,
+            _shapes: &mut Vec<gpui_plot_core::PlotShape>,
+        ) {
+        }
+    }
+
+    struct TopOnly;
+
+    impl PlotItem for TopOnly {
+        fn axis_side(&self) -> AxisSide {
+            AxisSide::Top
+        }
+
+        fn bounds(&self) -> Option<PlotBounds> {
+            None
+        }
+
+        fn shapes(
+            &self,
+            _transform: &gpui_plot_core::PlotTransform,
+            _shapes: &mut Vec<gpui_plot_core::PlotShape>,
+        ) {
+        }
+    }
 
     #[test]
     fn overlay_attaches_secondary_plot() {
@@ -801,6 +1144,265 @@ mod tests {
         assert_eq!(plot.overlays.len(), 1);
         assert_eq!(plot.overlays[0].items.len(), 2);
         assert!(plot.overlays[0].legend.visible);
+        assert!(Arc::ptr_eq(
+            plot.shared_x.as_ref().unwrap(),
+            plot.overlays[0].shared_x.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn item_axis_side_routes_to_right_overlay() {
+        let plot = Plot::new("auto-right").build(|ui| {
+            ui.item(RightOnly);
+        });
+        assert_eq!(plot.overlays.len(), 1);
+        assert_eq!(plot.overlays[0].items.len(), 2);
+    }
+
+    #[test]
+    fn plot_item_axis_side_routes_to_right_overlay() {
+        let plot = Plot::new("auto-builder").item(RightOnly);
+        assert_eq!(plot.overlays.len(), 1);
+        assert_eq!(plot.overlays[0].items.len(), 2);
+    }
+
+    #[test]
+    fn item_axis_side_routes_to_top_overlay() {
+        let plot = Plot::new("auto-top").build(|ui| {
+            ui.item(TopOnly);
+        });
+        assert_eq!(plot.overlays.len(), 1);
+        assert_eq!(plot.overlays[0].items.len(), 2);
+    }
+
+    #[test]
+    fn plot_item_axis_side_routes_to_top_overlay() {
+        let plot = Plot::new("auto-top-builder").item(TopOnly);
+        assert_eq!(plot.overlays.len(), 1);
+        assert_eq!(plot.overlays[0].items.len(), 2);
+    }
+
+    #[test]
+    fn right_overlay_keeps_its_own_y_bounds() {
+        let plot = Plot::new("right-bounds").build(|ui| {
+            ui.set_bounds(PlotBounds::new(0.0, 4.0, 0.0, 50.0));
+            ui.item_on_right(Violin::new(vec![1.0, 2.0, 3.0]).at(0.0).name("violin"));
+        });
+        let bounds = plot.overlays[0].initial_bounds();
+        assert!(bounds.min_y >= 0.9 && bounds.max_y <= 3.1);
+    }
+
+    #[test]
+    fn top_axis_adds_plot_item() {
+        let plot = Plot::new("top").build(|ui| {
+            ui.top_axis(TopAxis::new());
+        });
+        assert_eq!(plot.items.len(), 1);
+        let plot = Plot::new("top-builder").top_axis(TopAxis::new());
+        assert_eq!(plot.items.len(), 1);
+    }
+
+    #[test]
+    fn item_on_top_creates_top_overlay() {
+        let plot = Plot::new("top-overlay").build(|ui| {
+            ui.set_bounds(PlotBounds::new(0.0, 4.0, 0.0, 1.0));
+            ui.item_on_top(Violin::new(vec![1.0, 2.0, 3.0]).at(0.0));
+        });
+        assert_eq!(plot.overlays.len(), 1);
+        assert_eq!(plot.overlays[0].items.len(), 2);
+        assert!(Arc::ptr_eq(
+            plot.shared_y.as_ref().unwrap(),
+            plot.overlays[0].shared_y.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn memory_toggles_hidden_series() {
+        let mut memory = PlotMemory::new(PlotBounds::new(0.0, 1.0, 0.0, 1.0));
+        assert!(!memory.is_hidden(2));
+        memory.toggle_hidden(2);
+        assert!(memory.is_hidden(2));
+        memory.toggle_hidden(2);
+        assert!(!memory.is_hidden(2));
+    }
+
+    #[test]
+    fn legend_toggle_callback_is_registered() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hidden = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let call_counter = calls.clone();
+        let hidden_flag = hidden.clone();
+        let plot = Plot::new("legend-callback").on_legend_toggle(move |index, state| {
+            call_counter.fetch_add(index + 1, std::sync::atomic::Ordering::SeqCst);
+            hidden_flag.store(state, std::sync::atomic::Ordering::SeqCst);
+        });
+        (plot.on_legend_toggle.as_ref().unwrap())(2, true);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert!(hidden.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn bounds_change_callback_is_registered() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let plot = Plot::new("bounds-callback").on_bounds_change(move |_| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        (plot.on_bounds_change.as_ref().unwrap())(PlotBounds::new(0.0, 2.0, 0.0, 3.0));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn legend_toggle_debounces_duplicate_events() {
+        let mut memory = PlotMemory::new(PlotBounds::new(0.0, 1.0, 0.0, 1.0));
+        assert!(memory.should_toggle_legend(Pos2::new(1.0, 1.0)));
+        assert!(!memory.should_toggle_legend(Pos2::new(1.0, 1.0)));
+        assert!(memory.should_toggle_legend(Pos2::new(2.0, 1.0)));
+    }
+
+    #[test]
+    fn tooltips_can_be_disabled() {
+        let plot = Plot::new("tooltips-off").tooltips(false);
+        assert!(!plot.show_tooltips);
+        let plot = Plot::new("tooltips-on").tooltips(true);
+        assert!(plot.show_tooltips);
+    }
+
+    #[test]
+    fn title_is_registered() {
+        let plot = Plot::new("titled")
+            .title("Plot Title")
+            .subtitle("Plot Subtitle");
+        assert_eq!(plot.title.as_deref(), Some("Plot Title"));
+        assert_eq!(plot.subtitle.as_deref(), Some("Plot Subtitle"));
+        assert_eq!(plot.id(), "titled");
+        assert_eq!(plot.title_text(), Some("Plot Title"));
+        assert_eq!(plot.subtitle_text(), Some("Plot Subtitle"));
+        assert!(!plot.legend_config().visible);
+        assert!(plot.tooltips_enabled());
+        assert!(plot.axes_visible());
+        assert!(plot.background_visible());
+        let plot = Plot::new("untitled");
+        assert_eq!(plot.title, None);
+        assert_eq!(plot.subtitle, None);
+        assert_eq!(plot.title_text(), None);
+        assert_eq!(plot.subtitle_text(), None);
+    }
+
+    #[test]
+    fn configuration_getters_reflect_builders() {
+        let interactions = PlotInteractions {
+            pan: false,
+            ..Default::default()
+        };
+        let plot = Plot::new("configured")
+            .size(gpui::px(400.0), gpui::px(300.0))
+            .theme(PlotTheme::light())
+            .interactions(interactions);
+        assert_eq!(
+            plot.size_px()
+                .map(|size| (size.width.as_f32(), size.height.as_f32())),
+            Some((400.0, 300.0))
+        );
+        assert_eq!(
+            plot.theme_config().background,
+            PlotTheme::light().background
+        );
+        assert!(!plot.interactions_config().pan);
+    }
+
+    #[test]
+    fn hit_test_finds_points() {
+        let plot = Plot::new("hit").build(|ui| {
+            ui.set_bounds(PlotBounds::new(0.0, 10.0, 0.0, 10.0));
+            ui.points(Points::new(vec![
+                gpui_plot_core::PlotPoint::new(5.0, 5.0),
+                gpui_plot_core::PlotPoint::new(6.0, 6.0),
+            ]));
+        });
+        let area = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 100.0));
+        assert!(
+            plot.hit_test(
+                Pos2::new(50.0, 50.0),
+                PlotBounds::new(0.0, 10.0, 0.0, 10.0),
+                area
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn hit_test_finds_top_and_right_overlay_points() {
+        let base = || {
+            Plot::new("hit").build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 10.0, 0.0, 10.0));
+                ui.points(Points::new(vec![
+                    gpui_plot_core::PlotPoint::new(5.0, 5.0),
+                    gpui_plot_core::PlotPoint::new(6.0, 6.0),
+                ]));
+            })
+        };
+        let area = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 100.0));
+        let bounds = PlotBounds::new(0.0, 10.0, 0.0, 10.0);
+        let top = base().item_on_top(Points::new(vec![
+            gpui_plot_core::PlotPoint::new(5.0, 5.0),
+            gpui_plot_core::PlotPoint::new(6.0, 6.0),
+        ]));
+        assert!(top.hit_test(Pos2::new(0.0, 50.0), bounds, area).is_some());
+        let right = base().item_on_right(Points::new(vec![
+            gpui_plot_core::PlotPoint::new(5.0, 5.0),
+            gpui_plot_core::PlotPoint::new(6.0, 6.0),
+        ]));
+        assert!(
+            right
+                .hit_test(Pos2::new(50.0, 100.0), bounds, area)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn overlay_hit_test_uses_shared_axis_bounds() {
+        let area = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 100.0));
+        let bounds = PlotBounds::new(0.0, 10.0, 0.0, 10.0);
+        let mut right = Plot::new("right-shared").item_on_right(Points::new(vec![
+            gpui_plot_core::PlotPoint::new(6.0, 5.0),
+            gpui_plot_core::PlotPoint::new(8.0, 6.0),
+        ]));
+        let shared_x = Arc::new(Mutex::new(bounds));
+        right.shared_x = Some(shared_x.clone());
+        right.overlays[0].shared_x = Some(shared_x);
+        assert!(right.hit_test(Pos2::new(80.0, 0.0), bounds, area).is_some());
+
+        let mut top = Plot::new("top-shared").item_on_top(Points::new(vec![
+            gpui_plot_core::PlotPoint::new(6.0, 5.0),
+            gpui_plot_core::PlotPoint::new(8.0, 6.0),
+        ]));
+        let shared_y = Arc::new(Mutex::new(bounds));
+        top.shared_y = Some(shared_y.clone());
+        top.overlays[0].shared_y = Some(shared_y);
+        assert!(top.hit_test(Pos2::new(0.0, 50.0), bounds, area).is_some());
+    }
+
+    #[test]
+    fn plots_can_share_x_axis_handle() {
+        let handle = Plot::shared_x_handle(PlotBounds::new(0.0, 10.0, 0.0, 1.0));
+        let first = Plot::new("first").share_x(handle.clone());
+        let second = Plot::new("second").share_x(handle);
+        assert!(Arc::ptr_eq(
+            first.shared_x.as_ref().unwrap(),
+            second.shared_x.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn plots_can_share_y_axis_handle() {
+        let handle = Plot::shared_y_handle(PlotBounds::new(0.0, 1.0, 0.0, 10.0));
+        let first = Plot::new("first").share_y(handle.clone());
+        let second = Plot::new("second").share_y(handle);
+        assert!(Arc::ptr_eq(
+            first.shared_y.as_ref().unwrap(),
+            second.shared_y.as_ref().unwrap()
+        ));
     }
 
     #[test]

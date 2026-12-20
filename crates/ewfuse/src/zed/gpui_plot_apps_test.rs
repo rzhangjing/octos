@@ -9,9 +9,16 @@ use gpui::{
 };
 use gpui_plot::{Color32, ColumnRole, DataTable, ImageData, Project, Workbook, Worksheet};
 use gpui_plot_apps::{
-    App as OriginApp, AppContext, AppRegistry, BatchJob, BatchResult, BatchRunner, BlurImageApp,
-    CpkApp, FftLowPassApp, HistogramApp, MedianImageApp, MovingAverageApp, OutlierApp,
-    PeakAnalysisApp, PolynomialFitApp, ThresholdImageApp,
+    App as OriginApp, AppContext, AppRegistry, AutocorrelationApp, BatchJob, BatchResult,
+    BatchRunner, BinomialTestApp, BlurImageApp, BrightnessImageApp, ChiSquareIndependenceApp,
+    CochranArmitageApp, CohenKappaApp, ConfidenceIntervalApp, ContrastImageApp, CpkApp,
+    CropImageApp, CusumApp, DunnTestApp, EmbossImageApp, EwmaApp, FftApp, FftLowPassApp,
+    FisherExactApp, FlipImageApp, GammaImageApp, GrubbsTestApp, HistogramApp, HueImageApp,
+    KMeansApp, MedianImageApp, MovingAverageApp, OddsRatioApp, OneSampleTTestApp, OutlierApp,
+    PcaApp, PeakAnalysisApp, PixelateImageApp, PolynomialFitApp, PosterizeImageApp, ResizeImageApp,
+    RiskDifferenceApp, RocAucApp, RotateImageApp, SaturationImageApp, ScheffeTestApp,
+    SepiaImageApp, ShapiroFranciaApp, ShapiroWilkApp, SharpenImageApp, SobelImageApp,
+    SolarizeImageApp, ThresholdImageApp, TwoProportionZTestApp, TwoWayAnovaApp, ZTestApp,
 };
 
 struct GpuiPlotAppsView {
@@ -30,6 +37,38 @@ struct GpuiPlotAppsView {
     polynomial_degree: usize,
     peak_min_height: f64,
     peak_min_distance: usize,
+    sobel_threshold: u8,
+    fft_peaks: usize,
+    autocorrelation_max_lag: usize,
+    contrast_factor: f32,
+    brightness_offset: f32,
+    gamma_value: f32,
+    posterize_levels: usize,
+    sharpen_strength: f32,
+    emboss_strength: f32,
+    solarize_threshold: u8,
+    pixelate_block: usize,
+    flip_horizontal: bool,
+    rotate_clockwise: bool,
+    resize_scale: f32,
+    sepia_intensity: f32,
+    saturation: f32,
+    crop_margin: f32,
+    hue_shift: f32,
+    ewma_lambda: f32,
+    cusum_target: f64,
+    cusum_k: f64,
+    categorical_pair: bool,
+    hypothesis_mu: f64,
+    confidence: f64,
+    kmeans_k: usize,
+    pca_standardize: bool,
+    binomial_p: f64,
+    grubbs_alpha: f64,
+    shapiro_alpha: f64,
+    shapiro_francia_alpha: f64,
+    scheffe_alpha: f64,
+    dunn_alpha: f64,
     batch: Vec<BatchResult>,
 }
 
@@ -49,6 +88,60 @@ fn demo_project() -> Project {
                 })
                 .collect::<Vec<_>>(),
             ColumnRole::Y,
+        )
+        .add_text(
+            "Group",
+            (0..48)
+                .map(|index| if index % 2 == 0 { "A" } else { "B" }.to_string())
+                .collect::<Vec<_>>(),
+            ColumnRole::Group,
+        )
+        .add_text(
+            "Outcome",
+            (0..48)
+                .map(|index| if index % 3 == 0 { "X" } else { "Y" }.to_string())
+                .collect::<Vec<_>>(),
+            ColumnRole::Label,
+        )
+        .add_text(
+            "Rater1",
+            (0..48)
+                .map(|index| if index % 2 == 0 { "A" } else { "B" }.to_string())
+                .collect::<Vec<_>>(),
+            ColumnRole::Label,
+        )
+        .add_text(
+            "Rater2",
+            (0..48)
+                .map(|index| if index % 2 == 0 { "A" } else { "B" }.to_string())
+                .collect::<Vec<_>>(),
+            ColumnRole::Label,
+        )
+        .add_text(
+            "A",
+            (0..48)
+                .map(|index| if index % 4 < 2 { "A1" } else { "A2" }.to_string())
+                .collect::<Vec<_>>(),
+            ColumnRole::Group,
+        )
+        .add_text(
+            "B",
+            (0..48)
+                .map(|index| if index % 2 == 0 { "B1" } else { "B2" }.to_string())
+                .collect::<Vec<_>>(),
+            ColumnRole::Group,
+        )
+        .add_f64(
+            "Time",
+            (1..=48).map(|index| index as f64).collect::<Vec<_>>(),
+            ColumnRole::Ignore,
+        )
+        .add_f64(
+            "Event",
+            (0..48)
+                .map(|index| if index % 5 == 0 { 1.0 } else { 0.0 })
+                .collect::<Vec<_>>(),
+            ColumnRole::Ignore,
         );
     let pixels = (0..64)
         .map(|index| {
@@ -92,6 +185,38 @@ impl GpuiPlotAppsView {
             polynomial_degree: 2,
             peak_min_height: 0.0,
             peak_min_distance: 3,
+            sobel_threshold: 64,
+            fft_peaks: 5,
+            autocorrelation_max_lag: 10,
+            contrast_factor: 1.0,
+            brightness_offset: 0.0,
+            gamma_value: 1.0,
+            posterize_levels: 8,
+            sharpen_strength: 1.0,
+            emboss_strength: 1.0,
+            solarize_threshold: 128,
+            pixelate_block: 8,
+            flip_horizontal: true,
+            rotate_clockwise: true,
+            resize_scale: 1.0,
+            sepia_intensity: 1.0,
+            saturation: 1.0,
+            crop_margin: 0.1,
+            hue_shift: 0.0,
+            ewma_lambda: 0.2,
+            cusum_target: 0.0,
+            cusum_k: 0.5,
+            categorical_pair: false,
+            hypothesis_mu: 0.0,
+            confidence: 0.95,
+            kmeans_k: 3,
+            pca_standardize: false,
+            binomial_p: 0.5,
+            grubbs_alpha: 0.05,
+            shapiro_alpha: 0.05,
+            shapiro_francia_alpha: 0.05,
+            scheffe_alpha: 0.05,
+            dunn_alpha: 0.05,
             batch: Vec::new(),
         };
         view.run_all_internal();
@@ -145,6 +270,14 @@ impl GpuiPlotAppsView {
             let mut app = MedianImageApp {
                 image_index: 0,
                 radius: self.median_radius,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-sobel" {
+            let mut app = SobelImageApp {
+                image_index: 0,
+                threshold: self.sobel_threshold,
             };
             if let Err(error) = OriginApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
@@ -208,6 +341,395 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 min_height: self.peak_min_height,
                 min_distance: self.peak_min_distance,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.fft" {
+            let mut app = FftApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                peaks: self.fft_peaks,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.autocorrelation" {
+            let mut app = AutocorrelationApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                max_lag: self.autocorrelation_max_lag,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-contrast" {
+            let mut app = ContrastImageApp {
+                image_index: 0,
+                factor: self.contrast_factor,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-brightness" {
+            let mut app = BrightnessImageApp {
+                image_index: 0,
+                offset: self.brightness_offset,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-gamma" {
+            let mut app = GammaImageApp {
+                image_index: 0,
+                gamma: self.gamma_value,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-posterize" {
+            let mut app = PosterizeImageApp {
+                image_index: 0,
+                levels: self.posterize_levels,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-sharpen" {
+            let mut app = SharpenImageApp {
+                image_index: 0,
+                strength: self.sharpen_strength,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-emboss" {
+            let mut app = EmbossImageApp {
+                image_index: 0,
+                strength: self.emboss_strength,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-solarize" {
+            let mut app = SolarizeImageApp {
+                image_index: 0,
+                threshold: self.solarize_threshold,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-pixelate" {
+            let mut app = PixelateImageApp {
+                image_index: 0,
+                block_size: self.pixelate_block,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-flip" {
+            let mut app = FlipImageApp {
+                image_index: 0,
+                horizontal: self.flip_horizontal,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-rotate" {
+            let mut app = RotateImageApp {
+                image_index: 0,
+                clockwise: self.rotate_clockwise,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-resize" {
+            let mut app = ResizeImageApp {
+                image_index: 0,
+                scale: self.resize_scale,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-sepia" {
+            let mut app = SepiaImageApp {
+                image_index: 0,
+                intensity: self.sepia_intensity,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-saturation" {
+            let mut app = SaturationImageApp {
+                image_index: 0,
+                saturation: self.saturation,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-crop" {
+            let mut app = CropImageApp {
+                image_index: 0,
+                margin: self.crop_margin,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.image-hue" {
+            let mut app = HueImageApp {
+                image_index: 0,
+                shift_degrees: self.hue_shift,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.ewma" {
+            let mut app = EwmaApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                lambda: f64::from(self.ewma_lambda),
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.cusum" {
+            let mut app = CusumApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                target: self.cusum_target,
+                k: self.cusum_k,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if matches!(
+            id.as_str(),
+            "builtin.chi-square-independence"
+                | "builtin.fisher-exact"
+                | "builtin.cohen-kappa"
+                | "builtin.odds-ratio"
+                | "builtin.two-proportion-z"
+                | "builtin.risk-difference"
+                | "builtin.roc-auc"
+                | "builtin.two-way-anova"
+                | "builtin.cochran-armitage"
+        ) {
+            let (row, column) = if self.categorical_pair {
+                ("Rater1", "Rater2")
+            } else {
+                ("Group", "Outcome")
+            };
+            if id == "builtin.chi-square-independence" {
+                let mut app = ChiSquareIndependenceApp {
+                    workbook: String::new(),
+                    worksheet: String::new(),
+                    row: row.into(),
+                    column: column.into(),
+                };
+                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                    context.push_result(id.clone(), id, format!("Error: {error}"));
+                }
+            } else if id == "builtin.fisher-exact" {
+                let mut app = FisherExactApp {
+                    workbook: String::new(),
+                    worksheet: String::new(),
+                    row: row.into(),
+                    column: column.into(),
+                };
+                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                    context.push_result(id.clone(), id, format!("Error: {error}"));
+                }
+            } else if id == "builtin.odds-ratio" {
+                let mut app = OddsRatioApp {
+                    workbook: String::new(),
+                    worksheet: String::new(),
+                    row: row.into(),
+                    column: column.into(),
+                };
+                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                    context.push_result(id.clone(), id, format!("Error: {error}"));
+                }
+            } else if id == "builtin.two-proportion-z" {
+                let mut app = TwoProportionZTestApp {
+                    workbook: String::new(),
+                    worksheet: String::new(),
+                    row: row.into(),
+                    column: column.into(),
+                };
+                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                    context.push_result(id.clone(), id, format!("Error: {error}"));
+                }
+            } else if id == "builtin.risk-difference" {
+                let mut app = RiskDifferenceApp {
+                    workbook: String::new(),
+                    worksheet: String::new(),
+                    row: row.into(),
+                    column: column.into(),
+                };
+                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                    context.push_result(id.clone(), id, format!("Error: {error}"));
+                }
+            } else if id == "builtin.roc-auc" {
+                let mut app = RocAucApp {
+                    workbook: String::new(),
+                    worksheet: String::new(),
+                    outcome: if self.categorical_pair {
+                        "Group".into()
+                    } else {
+                        "Outcome".into()
+                    },
+                    score: "Y".into(),
+                };
+                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                    context.push_result(id.clone(), id, format!("Error: {error}"));
+                }
+            } else if id == "builtin.two-way-anova" {
+                let (factor_a, factor_b) = if self.categorical_pair {
+                    ("Group", "Outcome")
+                } else {
+                    ("A", "B")
+                };
+                let mut app = TwoWayAnovaApp {
+                    workbook: String::new(),
+                    worksheet: String::new(),
+                    factor_a: factor_a.into(),
+                    factor_b: factor_b.into(),
+                    value: "Y".into(),
+                };
+                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                    context.push_result(id.clone(), id, format!("Error: {error}"));
+                }
+            } else if id == "builtin.cochran-armitage" {
+                let mut app = CochranArmitageApp {
+                    workbook: String::new(),
+                    worksheet: String::new(),
+                    group: row.into(),
+                    outcome: column.into(),
+                };
+                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                    context.push_result(id.clone(), id, format!("Error: {error}"));
+                }
+            } else {
+                let mut app = CohenKappaApp {
+                    workbook: String::new(),
+                    worksheet: String::new(),
+                    row: row.into(),
+                    column: column.into(),
+                };
+                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                    context.push_result(id.clone(), id, format!("Error: {error}"));
+                }
+            }
+        } else if id == "builtin.z-test" {
+            let mut app = ZTestApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                mu: self.hypothesis_mu,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.one-sample-t" {
+            let mut app = OneSampleTTestApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                mu: self.hypothesis_mu,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.confidence-interval" {
+            let mut app = ConfidenceIntervalApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                confidence: self.confidence,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.k-means" {
+            let mut app = KMeansApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                k: self.kmeans_k,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.pca" {
+            let mut app = PcaApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                standardize: self.pca_standardize,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.binomial-test" {
+            let mut app = BinomialTestApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Outcome".into(),
+                p: self.binomial_p,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.grubbs-test" {
+            let mut app = GrubbsTestApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                alpha: self.grubbs_alpha,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.shapiro-wilk" {
+            let mut app = ShapiroWilkApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                alpha: self.shapiro_alpha,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.shapiro-francia" {
+            let mut app = ShapiroFranciaApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                column: "Y".into(),
+                alpha: self.shapiro_francia_alpha,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.scheffe-test" {
+            let mut app = ScheffeTestApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                group: "Group".into(),
+                value: "Y".into(),
+                alpha: self.scheffe_alpha,
+            };
+            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                context.push_result(id.clone(), id, format!("Error: {error}"));
+            }
+        } else if id == "builtin.dunn-test" {
+            let mut app = DunnTestApp {
+                workbook: String::new(),
+                worksheet: String::new(),
+                group: "Group".into(),
+                value: "Y".into(),
+                alpha: self.dunn_alpha,
             };
             if let Err(error) = OriginApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
@@ -299,6 +821,380 @@ impl GpuiPlotAppsView {
         }
         self.project = context.project;
         self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_sobel_threshold(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.sobel_threshold = (i16::from(self.sobel_threshold) + delta).clamp(0, 255) as u8;
+        let mut app = SobelImageApp {
+            image_index: 0,
+            threshold: self.sobel_threshold,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-sobel", "Image Sobel", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_fft_peaks(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.fft_peaks = (self.fft_peaks as i16 + delta).clamp(1, 32) as usize;
+        let mut app = FftApp {
+            workbook: String::new(),
+            worksheet: String::new(),
+            column: "Y".into(),
+            peaks: self.fft_peaks,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.fft", "FFT", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_autocorrelation_max_lag(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.autocorrelation_max_lag =
+            (self.autocorrelation_max_lag as i16 + delta).clamp(1, 64) as usize;
+        let mut app = AutocorrelationApp {
+            workbook: String::new(),
+            worksheet: String::new(),
+            column: "Y".into(),
+            max_lag: self.autocorrelation_max_lag,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.autocorrelation", "Autocorrelation", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_contrast_factor(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.contrast_factor = (self.contrast_factor + delta).clamp(0.1, 3.0);
+        let mut app = ContrastImageApp {
+            image_index: 0,
+            factor: self.contrast_factor,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-contrast", "Image Contrast", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_brightness_offset(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.brightness_offset = (self.brightness_offset + delta).clamp(-255.0, 255.0);
+        let mut app = BrightnessImageApp {
+            image_index: 0,
+            offset: self.brightness_offset,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-brightness", "Image Brightness", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_gamma_value(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.gamma_value = (self.gamma_value + delta).clamp(0.2, 3.0);
+        let mut app = GammaImageApp {
+            image_index: 0,
+            gamma: self.gamma_value,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-gamma", "Image Gamma", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_posterize_levels(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.posterize_levels = (self.posterize_levels as i16 + delta).clamp(2, 64) as usize;
+        let mut app = PosterizeImageApp {
+            image_index: 0,
+            levels: self.posterize_levels,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-posterize", "Image Posterize", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_sharpen_strength(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.sharpen_strength = (self.sharpen_strength + delta).clamp(0.0, 2.0);
+        let mut app = SharpenImageApp {
+            image_index: 0,
+            strength: self.sharpen_strength,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-sharpen", "Image Sharpen", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_emboss_strength(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.emboss_strength = (self.emboss_strength + delta).clamp(0.0, 2.0);
+        let mut app = EmbossImageApp {
+            image_index: 0,
+            strength: self.emboss_strength,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-emboss", "Image Emboss", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_solarize_threshold(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.solarize_threshold = (i16::from(self.solarize_threshold) + delta).clamp(0, 255) as u8;
+        let mut app = SolarizeImageApp {
+            image_index: 0,
+            threshold: self.solarize_threshold,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-solarize", "Image Solarize", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_pixelate_block(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.pixelate_block = (self.pixelate_block as i16 + delta).clamp(1, 128) as usize;
+        let mut app = PixelateImageApp {
+            image_index: 0,
+            block_size: self.pixelate_block,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-pixelate", "Image Pixelate", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn toggle_flip_direction(&mut self, cx: &mut Context<Self>) {
+        self.flip_horizontal = !self.flip_horizontal;
+        let mut app = FlipImageApp {
+            image_index: 0,
+            horizontal: self.flip_horizontal,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-flip", "Image Flip", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn toggle_rotate_direction(&mut self, cx: &mut Context<Self>) {
+        self.rotate_clockwise = !self.rotate_clockwise;
+        let mut app = RotateImageApp {
+            image_index: 0,
+            clockwise: self.rotate_clockwise,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-rotate", "Image Rotate", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_resize_scale(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.resize_scale = (self.resize_scale + delta).clamp(0.05, 8.0);
+        let mut app = ResizeImageApp {
+            image_index: 0,
+            scale: self.resize_scale,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-resize", "Image Resize", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_sepia_intensity(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.sepia_intensity = (self.sepia_intensity + delta).clamp(0.0, 1.0);
+        let mut app = SepiaImageApp {
+            image_index: 0,
+            intensity: self.sepia_intensity,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-sepia", "Image Sepia", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_saturation(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.saturation = (self.saturation + delta).clamp(0.0, 3.0);
+        let mut app = SaturationImageApp {
+            image_index: 0,
+            saturation: self.saturation,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-saturation", "Image Saturation", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_crop_margin(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.crop_margin = (self.crop_margin + delta).clamp(0.0, 0.49);
+        let mut app = CropImageApp {
+            image_index: 0,
+            margin: self.crop_margin,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-crop", "Image Crop", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_hue_shift(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.hue_shift = (self.hue_shift + delta).clamp(-180.0, 180.0);
+        let mut app = HueImageApp {
+            image_index: 0,
+            shift_degrees: self.hue_shift,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-hue", "Image Hue", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_ewma_lambda(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.ewma_lambda = (self.ewma_lambda + delta).clamp(0.0, 1.0);
+        let mut app = EwmaApp {
+            workbook: String::new(),
+            worksheet: String::new(),
+            column: "Y".into(),
+            lambda: f64::from(self.ewma_lambda),
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.ewma", "EWMA", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn adjust_cusum_target(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.cusum_target += delta;
+        self.run_cusum(cx);
+    }
+
+    fn adjust_cusum_k(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.cusum_k = (self.cusum_k + delta).clamp(0.0, 5.0);
+        self.run_cusum(cx);
+    }
+
+    fn run_cusum(&mut self, cx: &mut Context<Self>) {
+        let mut app = CusumApp {
+            workbook: String::new(),
+            worksheet: String::new(),
+            column: "Y".into(),
+            target: self.cusum_target,
+            k: self.cusum_k,
+        };
+        let mut context = AppContext::new(self.project.clone());
+        if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            context.push_result("builtin.cusum", "CUSUM", error);
+        }
+        self.project = context.project;
+        self.results = context.results;
+        cx.notify();
+    }
+
+    fn toggle_categorical_pair(&mut self, cx: &mut Context<Self>) {
+        self.categorical_pair = !self.categorical_pair;
+        cx.notify();
+    }
+
+    fn adjust_hypothesis_mu(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.hypothesis_mu += delta;
+        cx.notify();
+    }
+
+    fn adjust_confidence(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.confidence = (self.confidence + delta).clamp(0.5, 0.999);
+        cx.notify();
+    }
+
+    fn adjust_kmeans_k(&mut self, delta: i16, cx: &mut Context<Self>) {
+        self.kmeans_k = (self.kmeans_k as i16 + delta).clamp(1, 20) as usize;
+        cx.notify();
+    }
+
+    fn toggle_pca_standardize(&mut self, cx: &mut Context<Self>) {
+        self.pca_standardize = !self.pca_standardize;
+        cx.notify();
+    }
+
+    fn adjust_binomial_p(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.binomial_p = (self.binomial_p + delta).clamp(0.01, 0.99);
+        cx.notify();
+    }
+
+    fn adjust_grubbs_alpha(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.grubbs_alpha = (self.grubbs_alpha + delta).clamp(0.01, 0.2);
+        cx.notify();
+    }
+
+    fn adjust_shapiro_alpha(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.shapiro_alpha = (self.shapiro_alpha + delta).clamp(0.01, 0.2);
+        cx.notify();
+    }
+
+    fn adjust_shapiro_francia_alpha(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.shapiro_francia_alpha = (self.shapiro_francia_alpha + delta).clamp(0.01, 0.2);
+        cx.notify();
+    }
+
+    fn adjust_scheffe_alpha(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.scheffe_alpha = (self.scheffe_alpha + delta).clamp(0.01, 0.2);
+        cx.notify();
+    }
+
+    fn adjust_dunn_alpha(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.dunn_alpha = (self.dunn_alpha + delta).clamp(0.01, 0.2);
         cx.notify();
     }
 
@@ -904,6 +1800,1034 @@ impl Render for GpuiPlotAppsView {
                         .child("+1"),
                 ),
         );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Sobel threshold: {}", self.sobel_threshold)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-sobel-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_sobel_threshold(-16, cx)),
+                        )
+                        .child("-16"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-sobel-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_sobel_threshold(16, cx)))
+                        .child("+16"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("FFT peaks: {}", self.fft_peaks)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-fft-peaks-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_fft_peaks(-1, cx)))
+                        .child("-1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-fft-peaks-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_fft_peaks(1, cx)))
+                        .child("+1"),
+                ),
+        );
+        page =
+            page.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().text_sm().child(format!(
+                        "Autocorrelation max lag: {}",
+                        self.autocorrelation_max_lag
+                    )))
+                    .child(
+                        div()
+                            .id("gpui-plot-apps-autocorr-down")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(gpui::rgb(0x2a2a2a))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.adjust_autocorrelation_max_lag(-1, cx)
+                            }))
+                            .child("-1"),
+                    )
+                    .child(
+                        div()
+                            .id("gpui-plot-apps-autocorr-up")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(gpui::rgb(0x2a2a2a))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.adjust_autocorrelation_max_lag(1, cx)
+                            }))
+                            .child("+1"),
+                    ),
+            );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Contrast factor: {:.2}", self.contrast_factor)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-contrast-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_contrast_factor(-0.1, cx)),
+                        )
+                        .child("-0.1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-contrast-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_contrast_factor(0.1, cx)),
+                        )
+                        .child("+0.1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Brightness offset: {:.0}", self.brightness_offset)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-brightness-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_brightness_offset(-16.0, cx)),
+                        )
+                        .child("-16"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-brightness-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_brightness_offset(16.0, cx)),
+                        )
+                        .child("+16"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Gamma: {:.2}", self.gamma_value)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-gamma-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_gamma_value(-0.1, cx)))
+                        .child("-0.1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-gamma-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_gamma_value(0.1, cx)))
+                        .child("+0.1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Posterize levels: {}", self.posterize_levels)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-posterize-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_posterize_levels(-1, cx)),
+                        )
+                        .child("-1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-posterize-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_posterize_levels(1, cx)))
+                        .child("+1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Sharpen strength: {:.2}", self.sharpen_strength)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-sharpen-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_sharpen_strength(-0.1, cx)),
+                        )
+                        .child("-0.1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-sharpen-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_sharpen_strength(0.1, cx)),
+                        )
+                        .child("+0.1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Emboss strength: {:.2}", self.emboss_strength)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-emboss-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_emboss_strength(-0.1, cx)),
+                        )
+                        .child("-0.1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-emboss-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_emboss_strength(0.1, cx)),
+                        )
+                        .child("+0.1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Solarize threshold: {}", self.solarize_threshold)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-solarize-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_solarize_threshold(-16, cx)),
+                        )
+                        .child("-16"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-solarize-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_solarize_threshold(16, cx)),
+                        )
+                        .child("+16"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Pixelate block: {}", self.pixelate_block)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-pixelate-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_pixelate_block(-1, cx)))
+                        .child("-1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-pixelate-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_pixelate_block(1, cx)))
+                        .child("+1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().text_sm().child(format!(
+                    "Flip: {}",
+                    if self.flip_horizontal {
+                        "horizontal"
+                    } else {
+                        "vertical"
+                    }
+                )))
+                .child(
+                    div()
+                        .id("gpui-plot-apps-flip-toggle")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_flip_direction(cx)))
+                        .child("Toggle"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().text_sm().child(format!(
+                    "Rotate: {}",
+                    if self.rotate_clockwise {
+                        "clockwise"
+                    } else {
+                        "counterclockwise"
+                    }
+                )))
+                .child(
+                    div()
+                        .id("gpui-plot-apps-rotate-toggle")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_rotate_direction(cx)))
+                        .child("Toggle"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Resize scale: {:.2}", self.resize_scale)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-resize-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_resize_scale(-0.1, cx)))
+                        .child("-0.1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-resize-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_resize_scale(0.1, cx)))
+                        .child("+0.1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Sepia intensity: {:.2}", self.sepia_intensity)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-sepia-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_sepia_intensity(-0.1, cx)),
+                        )
+                        .child("-0.1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-sepia-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_sepia_intensity(0.1, cx)),
+                        )
+                        .child("+0.1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Saturation: {:.2}", self.saturation)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-saturation-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_saturation(-0.1, cx)))
+                        .child("-0.1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-saturation-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_saturation(0.1, cx)))
+                        .child("+0.1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Crop margin: {:.2}", self.crop_margin)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-crop-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_crop_margin(-0.05, cx)))
+                        .child("-0.05"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-crop-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_crop_margin(0.05, cx)))
+                        .child("+0.05"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Hue shift: {:.0}", self.hue_shift)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-hue-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_hue_shift(-15.0, cx)))
+                        .child("-15"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-hue-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_hue_shift(15.0, cx)))
+                        .child("+15"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("EWMA lambda: {:.2}", self.ewma_lambda)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-ewma-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_ewma_lambda(-0.05, cx)))
+                        .child("-0.05"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-ewma-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_ewma_lambda(0.05, cx)))
+                        .child("+0.05"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("CUSUM target: {:.2}", self.cusum_target)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-cusum-target-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_cusum_target(-1.0, cx)))
+                        .child("-1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-cusum-target-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_cusum_target(1.0, cx)))
+                        .child("+1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("CUSUM k: {:.2}", self.cusum_k)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-cusum-k-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_cusum_k(-0.1, cx)))
+                        .child("-0.1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-cusum-k-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_cusum_k(0.1, cx)))
+                        .child("+0.1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().text_sm().child(format!(
+                    "Categorical pair: {}",
+                    if self.categorical_pair {
+                        "Rater1/Rater2"
+                    } else {
+                        "Group/Outcome"
+                    }
+                )))
+                .child(
+                    div()
+                        .id("gpui-plot-apps-categorical-pair")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_categorical_pair(cx)))
+                        .child("Swap"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Hypothesis mu: {:.2}", self.hypothesis_mu)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-mu-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_hypothesis_mu(-0.5, cx)))
+                        .child("-0.5"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-mu-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_hypothesis_mu(0.5, cx)))
+                        .child("+0.5"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Confidence: {:.2}", self.confidence)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-confidence-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_confidence(-0.05, cx)))
+                        .child("-0.05"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-confidence-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_confidence(0.05, cx)))
+                        .child("+0.05"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("K-Means k: {}", self.kmeans_k)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-kmeans-k-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_kmeans_k(-1, cx)))
+                        .child("-1"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-kmeans-k-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_kmeans_k(1, cx)))
+                        .child("+1"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().text_sm().child(format!(
+                    "PCA standardize: {}",
+                    if self.pca_standardize { "on" } else { "off" }
+                )))
+                .child(
+                    div()
+                        .id("gpui-plot-apps-pca-standardize")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_pca_standardize(cx)))
+                        .child("Toggle"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Binomial p: {:.2}", self.binomial_p)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-binomial-p-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_binomial_p(-0.05, cx)))
+                        .child("-0.05"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-binomial-p-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_binomial_p(0.05, cx)))
+                        .child("+0.05"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Grubbs alpha: {:.2}", self.grubbs_alpha)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-grubbs-alpha-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_grubbs_alpha(-0.01, cx)))
+                        .child("-0.01"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-grubbs-alpha-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_grubbs_alpha(0.01, cx)))
+                        .child("+0.01"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Shapiro alpha: {:.2}", self.shapiro_alpha)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-shapiro-alpha-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_shapiro_alpha(-0.01, cx)),
+                        )
+                        .child("-0.01"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-shapiro-alpha-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_shapiro_alpha(0.01, cx)))
+                        .child("+0.01"),
+                ),
+        );
+        page =
+            page.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().text_sm().child(format!(
+                        "Shapiro-Francia alpha: {:.2}",
+                        self.shapiro_francia_alpha
+                    )))
+                    .child(
+                        div()
+                            .id("gpui-plot-apps-shapiro-francia-alpha-down")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(gpui::rgb(0x2a2a2a))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.adjust_shapiro_francia_alpha(-0.01, cx)
+                            }))
+                            .child("-0.01"),
+                    )
+                    .child(
+                        div()
+                            .id("gpui-plot-apps-shapiro-francia-alpha-up")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(gpui::rgb(0x2a2a2a))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.adjust_shapiro_francia_alpha(0.01, cx)
+                            }))
+                            .child("+0.01"),
+                    ),
+            );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Scheffe alpha: {:.2}", self.scheffe_alpha)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-scheffe-alpha-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.adjust_scheffe_alpha(-0.01, cx)),
+                        )
+                        .child("-0.01"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-scheffe-alpha-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_scheffe_alpha(0.01, cx)))
+                        .child("+0.01"),
+                ),
+        );
+        page = page.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!("Dunn alpha: {:.2}", self.dunn_alpha)),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-dunn-alpha-down")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_dunn_alpha(-0.01, cx)))
+                        .child("-0.01"),
+                )
+                .child(
+                    div()
+                        .id("gpui-plot-apps-dunn-alpha-up")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(gpui::rgb(0x2a2a2a))
+                        .on_click(cx.listener(|view, _, _, cx| view.adjust_dunn_alpha(0.01, cx)))
+                        .child("+0.01"),
+                ),
+        );
         for (id, name, description) in &self.apps {
             page = page.child(
                 div()
@@ -958,6 +2882,40 @@ impl Render for GpuiPlotAppsView {
             }
         }
         page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_project_has_categorical_columns() {
+        let project = demo_project();
+        let table = &project
+            .workbook("Book1")
+            .unwrap()
+            .worksheet("Sheet1")
+            .unwrap()
+            .table;
+        for name in ["Group", "Outcome", "Rater1", "Rater2", "A", "B"] {
+            assert!(
+                table
+                    .column(name)
+                    .and_then(|column| column.values.as_strings())
+                    .is_some(),
+                "missing categorical column {name}"
+            );
+        }
+        for name in ["Time", "Event"] {
+            assert!(
+                table
+                    .column(name)
+                    .and_then(|column| column.values.as_f64())
+                    .is_some(),
+                "missing numeric column {name}"
+            );
+        }
     }
 }
 

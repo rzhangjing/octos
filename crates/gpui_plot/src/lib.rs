@@ -19,13 +19,13 @@ pub use data_plot::DataPlot;
 pub use ecolor::Color32;
 pub use element::PlotElement;
 pub use export::svg;
-pub use graph_page::{GraphPage, Layer, NormalizedRect, Template};
+pub use graph_page::{GraphPage, Layer, NormalizedRect, PageLayout, Template};
 pub use legend::{Legend, LegendPosition};
 pub use plot::{Plot, PlotInteractions, PlotUi};
 pub use theme::PlotTheme;
 
 pub use gpui_plot_core::{
-    ColumnRef, ColumnRole, ColumnValues, DataColumn, DataTable, GraphCategory, GraphType,
+    AxisSide, ColumnRef, ColumnRole, ColumnValues, DataColumn, DataTable, GraphCategory, GraphType,
     ImageData, Mapping, Matrix, MatrixBook, MatrixSheet, PlotBounds, PlotHit, PlotItem, PlotPoint,
     PlotPoints, PlotShape, PlotStroke, PlotTransform, Project, Selection, TextAlign, Workbook,
     Worksheet,
@@ -97,6 +97,7 @@ pub use gpui_plot_core::{
         ternary::Ternary,
         ternary3d::Ternary3D,
         text::Text,
+        top_axis::TopAxis,
         treemap::Treemap,
         vector3d::{Vector3, Vector3D},
         violin::Violin,

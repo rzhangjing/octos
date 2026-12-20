@@ -31,7 +31,11 @@ impl Serialize for ImageData {
         ImageDataRepr {
             width: self.width,
             height: self.height,
-            pixels: self.pixels.iter().map(|color| color.to_array()).collect(),
+            pixels: self
+                .pixels
+                .iter()
+                .map(|color| color.to_srgba_unmultiplied())
+                .collect(),
         }
         .serialize(serializer)
     }
@@ -67,6 +71,33 @@ impl ImageData {
         self.pixels.len()
     }
 
+    /// 从 RGBA8 字节创建图像。
+    pub fn from_rgba8(width: usize, height: usize, bytes: &[u8]) -> Result<Self, String> {
+        let expected = width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or("image dimensions overflow")?;
+        if bytes.len() != expected {
+            return Err(format!(
+                "expected {expected} RGBA bytes, got {}",
+                bytes.len()
+            ));
+        }
+        let pixels = bytes
+            .chunks_exact(4)
+            .map(|chunk| Color32::from_rgba_unmultiplied(chunk[0], chunk[1], chunk[2], chunk[3]))
+            .collect::<Vec<_>>();
+        Ok(Self::new(width, height, pixels))
+    }
+
+    /// 导出为 RGBA8 字节。
+    pub fn to_rgba8(&self) -> Vec<u8> {
+        self.pixels
+            .iter()
+            .flat_map(|color| color.to_srgba_unmultiplied())
+            .collect()
+    }
+
     /// 是否为空。
     pub fn is_empty(&self) -> bool {
         self.pixels.is_empty()
@@ -82,7 +113,7 @@ impl ImageData {
 
     /// 读取 RGBA 字节。
     pub fn rgba(&self, x: usize, y: usize) -> Option<[u8; 4]> {
-        self.pixel(x, y).map(|color| color.to_array())
+        self.pixel(x, y).map(|color| color.to_srgba_unmultiplied())
     }
 }
 
@@ -106,5 +137,14 @@ mod tests {
         assert_eq!(image.pixel(1, 1), Some(Color32::from_rgb(10, 11, 12)));
         assert_eq!(image.pixel(2, 0), None);
         assert_eq!(image.len(), 4);
+    }
+
+    #[test]
+    fn rgba8_round_trips() {
+        let bytes = vec![1, 2, 3, 255, 5, 6, 7, 255];
+        let image = ImageData::from_rgba8(2, 1, &bytes).unwrap();
+        assert_eq!(image.rgba(0, 0), Some([1, 2, 3, 255]));
+        assert_eq!(image.to_rgba8(), bytes);
+        assert!(ImageData::from_rgba8(2, 1, &[1, 2, 3]).is_err());
     }
 }

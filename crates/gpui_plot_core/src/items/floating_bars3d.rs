@@ -5,7 +5,7 @@ use emath::pos2;
 
 use crate::{
     bounds::PlotBounds,
-    item::PlotItem,
+    item::{PlotHit, PlotItem},
     matrix::Matrix,
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
@@ -109,6 +109,52 @@ impl PlotItem for FloatingBars3D {
 
     fn bounds(&self) -> Option<PlotBounds> {
         None
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let (min_x, max_x, min_y, max_y, min_z, max_z) = self.ranges()?;
+        let rect = transform.rect();
+        let scale = rect.width().min(rect.height()) * 0.34;
+        let (camera_yaw, camera_pitch) = transform.camera();
+        let yaw = self.yaw + camera_yaw;
+        let pitch = self.pitch + camera_pitch;
+        let matrix = Matrix::with_xy(
+            vec![vec![min_z, max_z]],
+            vec![min_x, max_x],
+            vec![min_y, max_y],
+        );
+        let mut closest: Option<(f32, usize, (f64, f64, f64, f64), emath::Pos2)> = None;
+        for (index, (x, y, z0, z1)) in self.bars.iter().copied().enumerate() {
+            if !(x.is_finite() && y.is_finite() && z0.is_finite() && z1.is_finite()) {
+                continue;
+            }
+            let z = (z0 + z1) * 0.5;
+            let Some((sx, sy, _)) = project_xyz(&matrix, x, y, z, rect, scale, yaw, pitch) else {
+                continue;
+            };
+            let screen = emath::pos2(sx, sy);
+            let distance = cursor.distance(screen);
+            if distance <= radius && closest.as_ref().is_none_or(|current| distance < current.0) {
+                closest = Some((distance, index, (x, y, z0, z1), screen));
+            }
+        }
+        closest.map(|(_, index, (x, y, z0, z1), screen)| PlotHit {
+            point: crate::PlotPoint::new(x, y),
+            screen,
+            label: format!(
+                "bar {}: ({:.2}, {:.2})  Z {:.2} → {:.2}",
+                index + 1,
+                x,
+                y,
+                z0.min(z1),
+                z0.max(z1)
+            ),
+        })
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {

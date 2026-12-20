@@ -18,10 +18,10 @@ use gpui_plot::{
     Matrix, Network, NetworkEdge, NetworkNode, Ohlc, Parallel, Parametric3D, Pie, Pie3D, Piper,
     Plot, PlotBounds, PlotImage, PlotInteractions, PlotPoint, PlotPoints, PlotTheme, Points,
     PolarBar, PolarBubble, PolarContour, PolarHeatmap, PolarLine, Polygon, QQPlot, Radar, RangeBar,
-    Ribbon3D, Ridgeline, RightAxis, RowLine, Rug, Sankey, Scatter3D, SmithChart, Span, StackedArea,
-    StackedBarChart, StackedBars3D, StackedBridge, StackedHeatmap3D, StackedHistogram,
-    StackedHistogramMode, Stiff, Sunburst, Surface3D, Template, Ternary, Ternary3D, Text, Treemap,
-    VLine, Vector3, Vector3D, Violin, Waterfall, Waterfall3D, Windrose,
+    Ribbon3D, Ridgeline, RightAxis, RowLine, Rug, RugAxis, Sankey, Scatter3D, SmithChart, Span,
+    StackedArea, StackedBarChart, StackedBars3D, StackedBridge, StackedHeatmap3D, StackedHistogram,
+    StackedHistogramMode, Stiff, Sunburst, Surface3D, Template, Ternary, Ternary3D, Text, TopAxis,
+    Treemap, VLine, Vector3, Vector3D, Violin, Waterfall, Waterfall3D, Windrose,
 };
 
 struct GpuiPlotTestView {
@@ -174,11 +174,25 @@ impl Render for GpuiPlotTestView {
 }
 
 fn build_plot(graph_type: GraphType) -> Plot {
+    let mut legend = if std::env::var("ZED_GPUI_PLOT_TEST_LEGEND_TITLE").as_deref() == Ok("1") {
+        Legend::top_left().title("Plot Legend")
+    } else {
+        Legend::top_left()
+    };
+    if std::env::var("ZED_GPUI_PLOT_TEST_LEGEND_HORIZONTAL").as_deref() == Ok("1") {
+        legend = legend.horizontal();
+    }
     let mut plot = Plot::new(graph_type.element_id())
         .theme(PlotTheme::dark())
-        .legend(Legend::top_left())
+        .legend(legend)
         .x_axis(Axis::linear().label("X").ticks(6))
         .y_axis(Axis::linear().label("Y").ticks(6));
+    if std::env::var("ZED_GPUI_PLOT_TEST_TITLE").as_deref() == Ok("1") {
+        plot = plot.title("Plot Title");
+    }
+    if std::env::var("ZED_GPUI_PLOT_TEST_SUBTITLE").as_deref() == Ok("1") {
+        plot = plot.subtitle("Plot Subtitle");
+    }
 
     match graph_type {
         GraphType::Line => {
@@ -1205,7 +1219,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 );
             });
         }
-        GraphType::ColumnLine => {
+        GraphType::ColumnLine | GraphType::ColumnLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 8.0, 0.0, 10.0));
                 let bars = (0..7).map(|index| {
@@ -1221,10 +1235,16 @@ fn build_plot(graph_type: GraphType) -> Plot {
                         PlotPoint::new(index as f64 + 0.5, 5.0 + (index as f64 * 0.9).cos() * 2.0)
                     })
                     .collect::<Vec<_>>();
-                ui.line(Line::new(line).name("line"));
+                let mut line = Line::new(line).name("line");
+                if graph_type == GraphType::ColumnLineSymbol {
+                    line = line.markers(3.0);
+                }
+                ui.line(line);
             });
         }
-        GraphType::ColumnScatter => {
+        GraphType::ColumnScatter
+        | GraphType::ColumnScatterLine
+        | GraphType::ColumnScatterLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 8.0, 0.0, 8.0));
                 let bars = (0..7).map(|index| {
@@ -1241,9 +1261,27 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     })
                     .collect::<Vec<_>>();
                 ui.points(Points::new(points).name("points"));
+                if matches!(
+                    graph_type,
+                    GraphType::ColumnScatterLine | GraphType::ColumnScatterLineSymbol
+                ) {
+                    let line = (0..7)
+                        .map(|index| {
+                            PlotPoint::new(
+                                index as f64 + 0.5,
+                                2.0 + (index as f64 * 0.7).sin().abs() * 3.0,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("line");
+                    if graph_type == GraphType::ColumnScatterLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    ui.line(line);
+                }
             });
         }
-        GraphType::BarScatter => {
+        GraphType::BarScatter | GraphType::BarScatterLine | GraphType::BarScatterLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 8.0, 0.0, 8.0));
                 let bars = (0..7).map(|index| {
@@ -1260,6 +1298,24 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     })
                     .collect::<Vec<_>>();
                 ui.points(Points::new(points).name("points"));
+                if matches!(
+                    graph_type,
+                    GraphType::BarScatterLine | GraphType::BarScatterLineSymbol
+                ) {
+                    let line = (0..7)
+                        .map(|index| {
+                            PlotPoint::new(
+                                2.0 + (index as f64 * 0.7).sin().abs() * 3.0,
+                                index as f64 + 0.5,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("line");
+                    if graph_type == GraphType::BarScatterLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    ui.line(line);
+                }
             });
         }
         GraphType::ColumnError => {
@@ -1315,7 +1371,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 ui.points(Points::new(points).name("mean"));
             });
         }
-        GraphType::StackedColumnLine => {
+        GraphType::StackedColumnLine | GraphType::StackedColumnLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(-0.5, 7.5, 0.0, 12.0));
                 let series = (0..3)
@@ -1336,10 +1392,17 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     .enumerate()
                     .map(|(index, value)| PlotPoint::new(index as f64, value))
                     .collect::<Vec<_>>();
-                ui.line(Line::new(line).name("total"));
+                let mut line = Line::new(line).name("total");
+                if graph_type == GraphType::StackedColumnLineSymbol {
+                    line = line.markers(3.0);
+                }
+                ui.line(line);
             });
         }
-        GraphType::GroupedColumnLine => {
+        GraphType::GroupedColumnLine
+        | GraphType::GroupedColumnLineSymbol
+        | GraphType::GroupedColumnErrorLine
+        | GraphType::GroupedColumnErrorLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(-0.5, 7.5, 0.0, 12.0));
                 let series = (0..3)
@@ -1354,16 +1417,33 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 let totals = (0..7)
                     .map(|index| series.iter().map(|row| row[index]).sum::<f64>())
                     .collect::<Vec<_>>();
-                ui.grouped_bar_chart(GroupedBarChart::new(series).name("grouped columns"));
+                let mut chart = GroupedBarChart::new(series).name("grouped columns");
+                if matches!(
+                    graph_type,
+                    GraphType::GroupedColumnErrorLine | GraphType::GroupedColumnErrorLineSymbol
+                ) {
+                    chart = chart.errors(vec![vec![0.5, 0.4, 0.3, 0.4, 0.35, 0.3, 0.25]; 3]);
+                }
+                ui.grouped_bar_chart(chart);
                 let line = totals
                     .into_iter()
                     .enumerate()
                     .map(|(index, value)| PlotPoint::new(index as f64, value))
                     .collect::<Vec<_>>();
-                ui.line(Line::new(line).name("total"));
+                let mut line = Line::new(line).name("total");
+                if matches!(
+                    graph_type,
+                    GraphType::GroupedColumnLineSymbol | GraphType::GroupedColumnErrorLineSymbol
+                ) {
+                    line = line.markers(3.0);
+                }
+                ui.line(line);
             });
         }
-        GraphType::GroupedBarLine => {
+        GraphType::GroupedBarLine
+        | GraphType::GroupedBarLineSymbol
+        | GraphType::GroupedBarErrorLine
+        | GraphType::GroupedBarErrorLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 12.0, -0.5, 7.5));
                 let series = (0..3)
@@ -1378,20 +1458,410 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 let totals = (0..7)
                     .map(|index| series.iter().map(|row| row[index]).sum::<f64>())
                     .collect::<Vec<_>>();
-                ui.grouped_bar_chart(
-                    GroupedBarChart::new(series)
-                        .horizontal(true)
-                        .name("grouped bars"),
-                );
+                let mut chart = GroupedBarChart::new(series)
+                    .horizontal(true)
+                    .name("grouped bars");
+                if matches!(
+                    graph_type,
+                    GraphType::GroupedBarErrorLine | GraphType::GroupedBarErrorLineSymbol
+                ) {
+                    chart = chart.errors(vec![vec![0.5, 0.4, 0.3, 0.4, 0.35, 0.3, 0.25]; 3]);
+                }
+                ui.grouped_bar_chart(chart);
                 let line = totals
                     .into_iter()
                     .enumerate()
                     .map(|(index, value)| PlotPoint::new(value, index as f64 + 0.5))
                     .collect::<Vec<_>>();
-                ui.line(Line::new(line).name("total"));
+                let mut line = Line::new(line).name("total");
+                if matches!(
+                    graph_type,
+                    GraphType::GroupedBarLineSymbol | GraphType::GroupedBarErrorLineSymbol
+                ) {
+                    line = line.markers(3.0);
+                }
+                ui.line(line);
             });
         }
-        GraphType::StackedBarLine => {
+        GraphType::GroupedLine
+        | GraphType::GroupedLineSymbol
+        | GraphType::GroupedHorizontalStep
+        | GraphType::GroupedVerticalStep
+        | GraphType::GroupedSpline
+        | GraphType::GroupedHorizontalStepSymbol
+        | GraphType::GroupedVerticalStepSymbol
+        | GraphType::GroupedSplineSymbol
+        | GraphType::GroupedLineErrorY
+        | GraphType::GroupedLineErrorX
+        | GraphType::GroupedLineErrorXY => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-0.5, 7.5, 0.0, 8.0));
+                let series = (0..3)
+                    .map(|row| {
+                        (0..7)
+                            .map(|column| {
+                                1.0 + ((column as f64 + row as f64) * 0.7).sin().abs() * 2.0
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                let errors = if matches!(
+                    graph_type,
+                    GraphType::GroupedLineErrorY | GraphType::GroupedLineErrorXY
+                ) {
+                    vec![vec![0.5, 0.4, 0.3, 0.4, 0.35, 0.3, 0.25]; 3]
+                } else {
+                    Vec::new()
+                };
+                let errors_x = if matches!(
+                    graph_type,
+                    GraphType::GroupedLineErrorX | GraphType::GroupedLineErrorXY
+                ) {
+                    vec![vec![0.25, 0.2, 0.15, 0.2, 0.15, 0.2, 0.1]; 3]
+                } else {
+                    Vec::new()
+                };
+                for (series_index, values) in series.iter().enumerate() {
+                    let points = values
+                        .iter()
+                        .enumerate()
+                        .map(|(category, value)| PlotPoint::new(category as f64 + 0.5, *value))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(points).name(format!("series {}", series_index + 1));
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedLineSymbol
+                            | GraphType::GroupedHorizontalStepSymbol
+                            | GraphType::GroupedVerticalStepSymbol
+                            | GraphType::GroupedSplineSymbol
+                    ) {
+                        line = line.markers(3.0);
+                    }
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedHorizontalStep | GraphType::GroupedHorizontalStepSymbol
+                    ) {
+                        line = line.mode(LineMode::HorizontalStep);
+                    }
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedVerticalStep | GraphType::GroupedVerticalStepSymbol
+                    ) {
+                        line = line.mode(LineMode::VerticalStep);
+                    }
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedSpline | GraphType::GroupedSplineSymbol
+                    ) {
+                        line = line.mode(LineMode::Spline);
+                    }
+                    if let Some(error_values) = errors.get(series_index) {
+                        line = line.error_y(error_values.clone());
+                    }
+                    if let Some(error_values) = errors_x.get(series_index) {
+                        line = line.error_x(error_values.clone());
+                    }
+                    ui.line(line);
+                }
+            });
+        }
+        GraphType::GroupedScatter
+        | GraphType::GroupedScatterErrorY
+        | GraphType::GroupedScatterErrorX
+        | GraphType::GroupedScatterErrorXY
+        | GraphType::GroupedScatterLine
+        | GraphType::GroupedScatterErrorYLine
+        | GraphType::GroupedScatterErrorXLine
+        | GraphType::GroupedScatterErrorXYLine => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-0.5, 7.5, 0.0, 8.0));
+                let series = (0..3)
+                    .map(|row| {
+                        (0..7)
+                            .map(|column| {
+                                1.0 + ((column as f64 + row as f64) * 0.7).sin().abs() * 2.0
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                let errors_y = if matches!(
+                    graph_type,
+                    GraphType::GroupedScatterErrorY
+                        | GraphType::GroupedScatterErrorXY
+                        | GraphType::GroupedScatterErrorYLine
+                        | GraphType::GroupedScatterErrorXYLine
+                ) {
+                    vec![vec![0.5, 0.4, 0.3, 0.4, 0.35, 0.3, 0.25]; 3]
+                } else {
+                    Vec::new()
+                };
+                let errors_x = if matches!(
+                    graph_type,
+                    GraphType::GroupedScatterErrorX
+                        | GraphType::GroupedScatterErrorXY
+                        | GraphType::GroupedScatterErrorXLine
+                        | GraphType::GroupedScatterErrorXYLine
+                ) {
+                    vec![vec![0.25, 0.2, 0.15, 0.2, 0.15, 0.2, 0.1]; 3]
+                } else {
+                    Vec::new()
+                };
+                for (series_index, values) in series.iter().enumerate() {
+                    let points = values
+                        .iter()
+                        .enumerate()
+                        .map(|(category, value)| PlotPoint::new(category as f64 + 0.5, *value))
+                        .collect::<Vec<_>>();
+                    let line_points = points.clone();
+                    let mut points =
+                        Points::new(points).name(format!("series {}", series_index + 1));
+                    if let Some(error_values) = errors_y.get(series_index) {
+                        points = points.error_y(error_values.clone());
+                    }
+                    if let Some(error_values) = errors_x.get(series_index) {
+                        points = points.error_x(error_values.clone());
+                    }
+                    ui.points(points);
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedScatterLine
+                            | GraphType::GroupedScatterErrorYLine
+                            | GraphType::GroupedScatterErrorXLine
+                            | GraphType::GroupedScatterErrorXYLine
+                    ) {
+                        ui.line(
+                            Line::new(line_points)
+                                .name(format!("series {} line", series_index + 1)),
+                        );
+                    }
+                }
+            });
+        }
+        GraphType::FunnelChart => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-0.5, 0.5, 0.0, 3.0));
+                let widths = [0.9, 0.6, 0.3];
+                for (position, width) in widths.into_iter().enumerate() {
+                    let y_center = (3 - position) as f64 - 0.5;
+                    let x0 = -width * 0.5;
+                    let x1 = width * 0.5;
+                    ui.polygon(
+                        Polygon::new(vec![
+                            PlotPoint::new(x0, y_center - 0.4),
+                            PlotPoint::new(x1, y_center - 0.4),
+                            PlotPoint::new(x1, y_center + 0.4),
+                            PlotPoint::new(x0, y_center + 0.4),
+                        ])
+                        .fill(Color32::from_rgb(79, 143, 247))
+                        .stroke(None),
+                    );
+                }
+            });
+        }
+        GraphType::PyramidChart => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-1.0, 1.0, 0.0, 3.0));
+                let left = [0.2, 0.5, 0.8];
+                let right = [0.25, 0.55, 0.9];
+                for (index, (left, right)) in left.iter().zip(right.iter()).enumerate() {
+                    let y_center = (3 - index) as f64 - 0.5;
+                    ui.polygon(
+                        Polygon::new(vec![
+                            PlotPoint::new(-*left, y_center - 0.4),
+                            PlotPoint::new(0.0, y_center - 0.4),
+                            PlotPoint::new(0.0, y_center + 0.4),
+                            PlotPoint::new(-*left, y_center + 0.4),
+                        ])
+                        .fill(Color32::from_rgb(79, 143, 247))
+                        .stroke(None),
+                    );
+                    ui.polygon(
+                        Polygon::new(vec![
+                            PlotPoint::new(0.0, y_center - 0.4),
+                            PlotPoint::new(*right, y_center - 0.4),
+                            PlotPoint::new(*right, y_center + 0.4),
+                            PlotPoint::new(0.0, y_center + 0.4),
+                        ])
+                        .fill(Color32::from_rgb(78, 201, 176))
+                        .stroke(None),
+                    );
+                }
+            });
+        }
+        GraphType::GaugeChart => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-1.1, 1.1, -0.1, 1.15));
+                let arc = (0..=60)
+                    .map(|index| {
+                        let angle = std::f64::consts::PI * (1.0 - index as f64 / 60.0);
+                        PlotPoint::new(angle.cos(), angle.sin())
+                    })
+                    .collect::<Vec<_>>();
+                ui.line(
+                    Line::new(arc)
+                        .width(6.0)
+                        .color(Color32::from_rgb(79, 143, 247))
+                        .name("gauge arc"),
+                );
+                let angle = std::f64::consts::PI * 0.35;
+                ui.line(
+                    Line::new(vec![
+                        PlotPoint::new(0.0, 0.0),
+                        PlotPoint::new(angle.cos(), angle.sin()),
+                    ])
+                    .width(3.0)
+                    .color(Color32::from_rgb(206, 145, 120))
+                    .name("gauge needle"),
+                );
+                ui.text(Text::new(PlotPoint::new(0.0, 0.25), "0.65").size(16.0));
+            });
+        }
+        GraphType::Streamgraph => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 6.0, -0.5, 4.5));
+                let xs = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5];
+                let bands = [
+                    (
+                        [1.0, 2.0, 2.5, 2.0, 1.5, 1.0],
+                        [0.0, 0.0, 0.5, 0.2, 0.0, 0.0],
+                        Color32::from_rgb(79, 143, 247),
+                    ),
+                    (
+                        [3.0, 3.5, 3.2, 3.8, 3.5, 3.0],
+                        [1.0, 2.0, 2.5, 2.0, 1.5, 1.0],
+                        Color32::from_rgb(78, 201, 176),
+                    ),
+                ];
+                for (upper, lower, color) in bands {
+                    let mut points = xs
+                        .iter()
+                        .zip(upper.iter())
+                        .map(|(x, y)| PlotPoint::new(*x, *y))
+                        .collect::<Vec<_>>();
+                    points.extend(
+                        xs.iter()
+                            .rev()
+                            .zip(lower.iter().rev())
+                            .map(|(x, y)| PlotPoint::new(*x, *y)),
+                    );
+                    ui.polygon(Polygon::new(points).fill(color).stroke(None));
+                }
+            });
+        }
+        GraphType::MosaicPlot => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 1.0, 0.0, 1.0));
+                let cells = [
+                    (0.0, 0.6, 0.45, 1.0, Color32::from_rgb(79, 143, 247)),
+                    (0.0, 0.4, 0.0, 0.45, Color32::from_rgb(78, 201, 176)),
+                    (0.6, 1.0, 0.7, 1.0, Color32::from_rgb(206, 145, 120)),
+                    (0.4, 1.0, 0.0, 0.7, Color32::from_rgb(197, 134, 192)),
+                ];
+                for (x0, x1, y0, y1, color) in cells {
+                    ui.polygon(
+                        Polygon::new(vec![
+                            PlotPoint::new(x0, y0),
+                            PlotPoint::new(x1, y0),
+                            PlotPoint::new(x1, y1),
+                            PlotPoint::new(x0, y1),
+                        ])
+                        .fill(color)
+                        .stroke(None),
+                    );
+                }
+            });
+        }
+        GraphType::GroupedRug => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 10.0, 0.0, 1.0));
+                let series = [
+                    vec![1.0, 3.5, 6.0, 8.5],
+                    vec![0.5, 2.0, 4.5, 7.0],
+                    vec![1.5, 5.0, 7.5, 9.5],
+                ];
+                let colors = [
+                    Color32::from_rgb(79, 143, 247),
+                    Color32::from_rgb(78, 201, 176),
+                    Color32::from_rgb(206, 145, 120),
+                ];
+                for (index, (values, color)) in series.into_iter().zip(colors).enumerate() {
+                    ui.rug(
+                        Rug::new(values)
+                            .axis(RugAxis::Bottom)
+                            .offset(index as f32 * 8.0)
+                            .color(color)
+                            .name(format!("series {}", index + 1)),
+                    );
+                }
+            });
+        }
+        GraphType::BumpChart => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 6.0, 0.0, 4.0));
+                let series = [
+                    ("A", vec![1.0, 2.0, 3.0, 1.0, 2.0]),
+                    ("B", vec![2.0, 1.0, 2.0, 3.0, 1.0]),
+                    ("C", vec![3.0, 3.0, 1.0, 2.0, 3.0]),
+                ];
+                for (name, ranks) in series {
+                    let points = ranks
+                        .into_iter()
+                        .enumerate()
+                        .map(|(category, rank)| PlotPoint::new(category as f64 + 0.5, rank))
+                        .collect::<Vec<_>>();
+                    ui.line(Line::new(points).markers(3.0).name(name));
+                }
+            });
+        }
+        GraphType::GroupedArea
+        | GraphType::GroupedAreaLine
+        | GraphType::GroupedAreaLineSymbol
+        | GraphType::GroupedAreaScatter
+        | GraphType::GroupedAreaScatterLine => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-0.5, 7.5, 0.0, 8.0));
+                let series = (0..3)
+                    .map(|row| {
+                        (0..7)
+                            .map(|column| {
+                                1.0 + ((column as f64 + row as f64) * 0.7).sin().abs() * 2.0
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                for (series_index, values) in series.iter().enumerate() {
+                    let points = values
+                        .iter()
+                        .enumerate()
+                        .map(|(category, value)| PlotPoint::new(category as f64 + 0.5, *value))
+                        .collect::<Vec<_>>();
+                    ui.area(Area::new(points.clone()).name(format!("series {}", series_index + 1)));
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedAreaScatter | GraphType::GroupedAreaScatterLine
+                    ) {
+                        ui.points(
+                            Points::new(points.clone())
+                                .name(format!("series {} points", series_index + 1)),
+                        );
+                    }
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedAreaLine
+                            | GraphType::GroupedAreaLineSymbol
+                            | GraphType::GroupedAreaScatterLine
+                    ) {
+                        let mut line =
+                            Line::new(points).name(format!("series {} line", series_index + 1));
+                        if graph_type == GraphType::GroupedAreaLineSymbol {
+                            line = line.markers(3.0);
+                        }
+                        ui.line(line);
+                    }
+                }
+            });
+        }
+        GraphType::StackedBarLine | GraphType::StackedBarLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 12.0, -0.5, 7.5));
                 let series = (0..3)
@@ -1416,10 +1886,19 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     .enumerate()
                     .map(|(index, value)| PlotPoint::new(value, index as f64))
                     .collect::<Vec<_>>();
-                ui.line(Line::new(line).name("total"));
+                let mut line = Line::new(line).name("total");
+                if graph_type == GraphType::StackedBarLineSymbol {
+                    line = line.markers(3.0);
+                }
+                ui.line(line);
             });
         }
-        GraphType::GroupedBarScatter => {
+        GraphType::GroupedBarScatter
+        | GraphType::GroupedBarScatterLine
+        | GraphType::GroupedBarScatterLineSymbol
+        | GraphType::GroupedBarErrorScatter
+        | GraphType::GroupedBarErrorScatterLine
+        | GraphType::GroupedBarErrorScatterLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 8.0, -0.5, 7.5));
                 let series = (0..3)
@@ -1443,15 +1922,49 @@ fn build_plot(graph_type: GraphType) -> Plot {
                         })
                     })
                     .collect::<Vec<_>>();
-                ui.grouped_bar_chart(
-                    GroupedBarChart::new(series)
-                        .horizontal(true)
-                        .name("grouped bars"),
-                );
+                let totals = (0..7)
+                    .map(|index| series.iter().map(|values| values[index]).sum::<f64>())
+                    .collect::<Vec<_>>();
+                let mut chart = GroupedBarChart::new(series)
+                    .horizontal(true)
+                    .name("grouped bars");
+                if matches!(
+                    graph_type,
+                    GraphType::GroupedBarErrorScatter
+                        | GraphType::GroupedBarErrorScatterLine
+                        | GraphType::GroupedBarErrorScatterLineSymbol
+                ) {
+                    chart = chart.errors(vec![vec![0.5, 0.4, 0.3, 0.4, 0.35]; 3]);
+                }
+                ui.grouped_bar_chart(chart);
                 ui.points(Points::new(points).name("points"));
+                if matches!(
+                    graph_type,
+                    GraphType::GroupedBarScatterLine
+                        | GraphType::GroupedBarScatterLineSymbol
+                        | GraphType::GroupedBarErrorScatterLine
+                        | GraphType::GroupedBarErrorScatterLineSymbol
+                ) {
+                    let line = totals
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, value)| PlotPoint::new(value, index as f64 + 0.5))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("total");
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedBarScatterLineSymbol
+                            | GraphType::GroupedBarErrorScatterLineSymbol
+                    ) {
+                        line = line.markers(3.0);
+                    }
+                    ui.line(line);
+                }
             });
         }
-        GraphType::StackedBarScatter => {
+        GraphType::StackedBarScatter
+        | GraphType::StackedBarScatterLine
+        | GraphType::StackedBarScatterLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 12.0, -0.5, 7.5));
                 let series = (0..3)
@@ -1464,12 +1977,14 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     })
                     .collect::<Vec<_>>();
                 let mut points = Vec::new();
+                let mut totals = vec![0.0_f64; 7];
                 for category in 0..7 {
                     let mut total = 0.0;
                     for values in &series {
                         total += values[category];
                         points.push(PlotPoint::new(total, category as f64));
                     }
+                    totals[category] = total;
                 }
                 ui.stacked_bar_chart(
                     StackedBarChart::new(series)
@@ -1477,9 +1992,29 @@ fn build_plot(graph_type: GraphType) -> Plot {
                         .name("stacked bars"),
                 );
                 ui.points(Points::new(points).name("points"));
+                if matches!(
+                    graph_type,
+                    GraphType::StackedBarScatterLine | GraphType::StackedBarScatterLineSymbol
+                ) {
+                    let line = totals
+                        .into_iter()
+                        .enumerate()
+                        .map(|(category, total)| PlotPoint::new(total, category as f64 + 0.5))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("total");
+                    if graph_type == GraphType::StackedBarScatterLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    ui.line(line);
+                }
             });
         }
-        GraphType::GroupedColumnScatter => {
+        GraphType::GroupedColumnScatter
+        | GraphType::GroupedColumnScatterLine
+        | GraphType::GroupedColumnScatterLineSymbol
+        | GraphType::GroupedColumnErrorScatter
+        | GraphType::GroupedColumnErrorScatterLine
+        | GraphType::GroupedColumnErrorScatterLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(-0.5, 7.5, 0.0, 8.0));
                 let series = (0..3)
@@ -1503,11 +2038,47 @@ fn build_plot(graph_type: GraphType) -> Plot {
                         })
                     })
                     .collect::<Vec<_>>();
-                ui.grouped_bar_chart(GroupedBarChart::new(series).name("grouped columns"));
+                let totals = (0..7)
+                    .map(|index| series.iter().map(|values| values[index]).sum::<f64>())
+                    .collect::<Vec<_>>();
+                let mut chart = GroupedBarChart::new(series).name("grouped columns");
+                if matches!(
+                    graph_type,
+                    GraphType::GroupedColumnErrorScatter
+                        | GraphType::GroupedColumnErrorScatterLine
+                        | GraphType::GroupedColumnErrorScatterLineSymbol
+                ) {
+                    chart = chart.errors(vec![vec![0.5, 0.4, 0.3, 0.4, 0.35]; 3]);
+                }
+                ui.grouped_bar_chart(chart);
                 ui.points(Points::new(points).name("points"));
+                if matches!(
+                    graph_type,
+                    GraphType::GroupedColumnScatterLine
+                        | GraphType::GroupedColumnScatterLineSymbol
+                        | GraphType::GroupedColumnErrorScatterLine
+                        | GraphType::GroupedColumnErrorScatterLineSymbol
+                ) {
+                    let line = totals
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, value)| PlotPoint::new(index as f64, value))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("total");
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedColumnScatterLineSymbol
+                            | GraphType::GroupedColumnErrorScatterLineSymbol
+                    ) {
+                        line = line.markers(3.0);
+                    }
+                    ui.line(line);
+                }
             });
         }
-        GraphType::StackedColumnScatter => {
+        GraphType::StackedColumnScatter
+        | GraphType::StackedColumnScatterLine
+        | GraphType::StackedColumnScatterLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(-0.5, 7.5, 0.0, 12.0));
                 let series = (0..3)
@@ -1521,6 +2092,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     .collect::<Vec<_>>();
                 let categories = 7;
                 let mut points = Vec::new();
+                let mut totals = vec![0.0_f64; categories];
                 for category in 0..categories {
                     let mut top = 0.0;
                     for values in &series {
@@ -1528,9 +2100,25 @@ fn build_plot(graph_type: GraphType) -> Plot {
                         top += value;
                         points.push(PlotPoint::new(category as f64, top));
                     }
+                    totals[category] = top;
                 }
                 ui.stacked_bar_chart(StackedBarChart::new(series).name("stacked columns"));
                 ui.points(Points::new(points).name("points"));
+                if matches!(
+                    graph_type,
+                    GraphType::StackedColumnScatterLine | GraphType::StackedColumnScatterLineSymbol
+                ) {
+                    let line = totals
+                        .into_iter()
+                        .enumerate()
+                        .map(|(category, total)| PlotPoint::new(category as f64, total))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("total");
+                    if graph_type == GraphType::StackedColumnScatterLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    ui.line(line);
+                }
             });
         }
         GraphType::DoubleY => {
@@ -1559,7 +2147,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 );
             });
         }
-        GraphType::Bar | GraphType::BarError | GraphType::BarLine => {
+        GraphType::Bar | GraphType::BarError | GraphType::BarLine | GraphType::BarLineSymbol => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 10.0, 0.0, 8.0));
                 let bars = (0..7).map(|index| {
@@ -1576,7 +2164,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     chart = chart.error_y(errors);
                 }
                 ui.bar_chart(chart);
-                if graph_type == GraphType::BarLine {
+                if matches!(graph_type, GraphType::BarLine | GraphType::BarLineSymbol) {
                     let line = (0..7)
                         .map(|index| {
                             PlotPoint::new(
@@ -1585,7 +2173,11 @@ fn build_plot(graph_type: GraphType) -> Plot {
                             )
                         })
                         .collect::<Vec<_>>();
-                    ui.line(Line::new(line).name("line"));
+                    let mut line = Line::new(line).name("line");
+                    if graph_type == GraphType::BarLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    ui.line(line);
                 }
             });
         }
@@ -1656,7 +2248,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 );
             });
         }
-        GraphType::GroupedColumn => {
+        GraphType::GroupedColumn | GraphType::GroupedColumnError => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 7.0, 0.0, 10.0));
                 let series = vec![
@@ -1664,10 +2256,14 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     vec![3.0, 2.5, 4.0, 3.5, 2.0],
                     vec![1.5, 3.5, 2.5, 2.0, 4.0],
                 ];
-                ui.grouped_bar_chart(GroupedBarChart::new(series).name("grouped columns"));
+                let mut chart = GroupedBarChart::new(series).name("grouped columns");
+                if graph_type == GraphType::GroupedColumnError {
+                    chart = chart.errors(vec![vec![0.5, 0.4, 0.3, 0.4, 0.35]; 3]);
+                }
+                ui.grouped_bar_chart(chart);
             });
         }
-        GraphType::GroupedBar => {
+        GraphType::GroupedBar | GraphType::GroupedBarError => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 10.0, 0.0, 7.0));
                 let series = vec![
@@ -1675,11 +2271,13 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     vec![3.0, 2.5, 4.0, 3.5, 2.0],
                     vec![1.5, 3.5, 2.5, 2.0, 4.0],
                 ];
-                ui.grouped_bar_chart(
-                    GroupedBarChart::new(series)
-                        .horizontal(true)
-                        .name("grouped bars"),
-                );
+                let mut chart = GroupedBarChart::new(series)
+                    .horizontal(true)
+                    .name("grouped bars");
+                if graph_type == GraphType::GroupedBarError {
+                    chart = chart.errors(vec![vec![0.5, 0.4, 0.3, 0.4, 0.35]; 3]);
+                }
+                ui.grouped_bar_chart(chart);
             });
         }
         GraphType::StackedColumn100 => {
@@ -1767,11 +2365,178 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 );
             });
         }
-        GraphType::Histogram => {
+        GraphType::Histogram
+        | GraphType::HistogramBox
+        | GraphType::HistogramBoxMean
+        | GraphType::HistogramBoxOutliers
+        | GraphType::HistogramBoxMeanOutliers
+        | GraphType::HistogramBoxViolin
+        | GraphType::HistogramBoxMeanViolin
+        | GraphType::HistogramBoxViolinOutliers
+        | GraphType::HistogramBoxMeanViolinOutliers
+        | GraphType::HistogramBoxScatter
+        | GraphType::HistogramBoxMeanScatter
+        | GraphType::HistogramBoxScatterOutliers
+        | GraphType::HistogramBoxMeanScatterOutliers
+        | GraphType::HistogramBoxViolinScatter
+        | GraphType::HistogramBoxMeanViolinScatter
+        | GraphType::HistogramBoxViolinScatterOutliers
+        | GraphType::HistogramBoxMeanViolinScatterOutliers => {
             plot = plot.build(|ui| {
                 let values = histogram_values();
                 ui.histogram(Histogram::new(values.clone()).bins(16).name("histogram"));
                 ui.set_bounds(PlotBounds::new(-2.5, 2.5, 0.0, 50.0));
+                if matches!(
+                    graph_type,
+                    GraphType::HistogramBox
+                        | GraphType::HistogramBoxMean
+                        | GraphType::HistogramBoxOutliers
+                        | GraphType::HistogramBoxMeanOutliers
+                        | GraphType::HistogramBoxViolin
+                        | GraphType::HistogramBoxMeanViolin
+                        | GraphType::HistogramBoxViolinOutliers
+                        | GraphType::HistogramBoxMeanViolinOutliers
+                        | GraphType::HistogramBoxScatter
+                        | GraphType::HistogramBoxMeanScatter
+                        | GraphType::HistogramBoxScatterOutliers
+                        | GraphType::HistogramBoxMeanScatterOutliers
+                        | GraphType::HistogramBoxViolinScatter
+                        | GraphType::HistogramBoxMeanViolinScatter
+                        | GraphType::HistogramBoxViolinScatterOutliers
+                        | GraphType::HistogramBoxMeanViolinScatterOutliers
+                ) {
+                    let mut sorted = values.to_vec();
+                    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let len = sorted.len();
+                    let mut box_plot = BoxPlot::new([BoxElem::new(
+                        0.0,
+                        sorted[0],
+                        sorted[len / 4],
+                        sorted[len / 2],
+                        sorted[len * 3 / 4],
+                        sorted[len - 1],
+                        0.6,
+                    )])
+                    .name("box");
+                    if matches!(
+                        graph_type,
+                        GraphType::HistogramBoxMean
+                            | GraphType::HistogramBoxMeanOutliers
+                            | GraphType::HistogramBoxMeanViolin
+                            | GraphType::HistogramBoxMeanViolinOutliers
+                            | GraphType::HistogramBoxMeanScatter
+                            | GraphType::HistogramBoxMeanScatterOutliers
+                            | GraphType::HistogramBoxMeanViolinScatter
+                            | GraphType::HistogramBoxMeanViolinScatterOutliers
+                    ) {
+                        box_plot =
+                            box_plot.means([values.iter().sum::<f64>() / values.len() as f64]);
+                    }
+                    if matches!(
+                        graph_type,
+                        GraphType::HistogramBoxOutliers
+                            | GraphType::HistogramBoxMeanOutliers
+                            | GraphType::HistogramBoxViolinOutliers
+                            | GraphType::HistogramBoxMeanViolinOutliers
+                            | GraphType::HistogramBoxScatterOutliers
+                            | GraphType::HistogramBoxMeanScatterOutliers
+                            | GraphType::HistogramBoxViolinScatterOutliers
+                            | GraphType::HistogramBoxMeanViolinScatterOutliers
+                    ) {
+                        let q1 = sorted[len / 4];
+                        let q3 = sorted[len * 3 / 4];
+                        let iqr = q3 - q1;
+                        let outliers = values
+                            .iter()
+                            .copied()
+                            .filter(|value| *value < q1 - 1.5 * iqr || *value > q3 + 1.5 * iqr)
+                            .collect::<Vec<_>>();
+                        box_plot = box_plot.outliers([outliers]);
+                    }
+                    ui.item_on_right(box_plot);
+                    if matches!(
+                        graph_type,
+                        GraphType::HistogramBoxViolin
+                            | GraphType::HistogramBoxMeanViolin
+                            | GraphType::HistogramBoxViolinOutliers
+                            | GraphType::HistogramBoxMeanViolinOutliers
+                            | GraphType::HistogramBoxViolinScatter
+                            | GraphType::HistogramBoxMeanViolinScatter
+                            | GraphType::HistogramBoxViolinScatterOutliers
+                            | GraphType::HistogramBoxMeanViolinScatterOutliers
+                    ) {
+                        ui.item_on_right(
+                            Violin::new(values.to_vec())
+                                .at(0.0)
+                                .width(0.5)
+                                .name("violin"),
+                        );
+                    }
+                    if matches!(
+                        graph_type,
+                        GraphType::HistogramBoxScatter
+                            | GraphType::HistogramBoxMeanScatter
+                            | GraphType::HistogramBoxScatterOutliers
+                            | GraphType::HistogramBoxMeanScatterOutliers
+                            | GraphType::HistogramBoxViolinScatter
+                            | GraphType::HistogramBoxMeanViolinScatter
+                            | GraphType::HistogramBoxViolinScatterOutliers
+                            | GraphType::HistogramBoxMeanViolinScatterOutliers
+                    ) {
+                        let points = values
+                            .iter()
+                            .map(|value| PlotPoint::new(0.0, *value))
+                            .collect::<Vec<_>>();
+                        ui.item_on_right(Points::new(points).name("scatter"));
+                    }
+                }
+            });
+        }
+        GraphType::GroupedHistogram => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 20.0, 0.0, 18.0));
+                let groups = (0..3)
+                    .map(|group| {
+                        (0..80)
+                            .map(|index| {
+                                let x = index as f64 * 0.37 + group as f64 * 0.9;
+                                x.sin() * 1.1 + ((index % 7) as f64 - 3.0) * 0.12
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                let min = groups
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min);
+                let max = groups
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let bins = 20;
+                let range = (max - min).max(1e-12);
+                let bin_width = range / bins as f64;
+                let bar_width = 0.8 / groups.len() as f64;
+                let mut bars = Vec::new();
+                for (group_index, values) in groups.iter().enumerate() {
+                    let mut counts = vec![0_usize; bins];
+                    for value in values {
+                        let index = (((value - min) / bin_width).floor() as isize)
+                            .clamp(0, bins as isize - 1)
+                            as usize;
+                        counts[index] += 1;
+                    }
+                    let offset =
+                        (group_index as f64 - (groups.len() as f64 - 1.0) / 2.0) * bar_width;
+                    for (bin, count) in counts.into_iter().enumerate() {
+                        if count > 0 {
+                            bars.push(Bar::new(bin as f64 + 0.5 + offset, count as f64, bar_width));
+                        }
+                    }
+                }
+                ui.bar_chart(BarChart::new(bars).name("grouped histogram"));
             });
         }
         GraphType::HistogramDistribution => {
@@ -1909,6 +2674,40 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 ui.violin(Violin::new(values).at(0.0).width(0.6).name("violin"));
             });
         }
+        GraphType::GroupedViolin | GraphType::GroupedViolinScatter => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-1.0, 3.0, -2.5, 2.5));
+                let groups = (0..3)
+                    .map(|group| {
+                        (0..80)
+                            .map(|index| {
+                                let x = index as f64 * 0.37 + group as f64 * 0.9;
+                                x.sin() * 1.1 + ((index % 7) as f64 - 3.0) * 0.12
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>();
+                let mut all_points = Vec::new();
+                for (group_index, values) in groups.iter().enumerate() {
+                    let x = group_index as f64;
+                    ui.violin(
+                        Violin::new(values.clone())
+                            .at(x)
+                            .width(0.6)
+                            .name(format!("violin {group_index}")),
+                    );
+                    if graph_type == GraphType::GroupedViolinScatter {
+                        for (sample_index, value) in values.iter().copied().enumerate() {
+                            let jitter = ((sample_index * 7 % 13) as f64 / 13.0 - 0.5) * 0.5;
+                            all_points.push(PlotPoint::new(x + jitter, value));
+                        }
+                    }
+                }
+                if graph_type == GraphType::GroupedViolinScatter {
+                    ui.points(Points::new(all_points).name("points"));
+                }
+            });
+        }
         GraphType::Beeswarm => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 7.0, -2.5, 2.5));
@@ -1921,6 +2720,21 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     }
                 }
                 ui.points(Points::new(points).name("beeswarm"));
+            });
+        }
+        GraphType::GroupedBeeswarm => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-1.0, 3.0, -2.5, 2.5));
+                let mut points = Vec::new();
+                for group in 0..3 {
+                    for sample in 0..80 {
+                        let x = sample as f64 * 0.37 + group as f64 * 0.9;
+                        let y = x.sin() * 1.1 + ((sample % 7) as f64 - 3.0) * 0.12;
+                        let jitter = ((sample * 7 % 13) as f64 / 13.0 - 0.5) * 0.5;
+                        points.push(PlotPoint::new(group as f64 + jitter, y));
+                    }
+                }
+                ui.points(Points::new(points).name("grouped beeswarm"));
             });
         }
         GraphType::Cdf => {
@@ -1937,6 +2751,27 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     .collect::<Vec<_>>();
                 ui.set_bounds(PlotBounds::new(-2.5, 2.5, 0.0, 1.0));
                 ui.line(Line::new(points).name("CDF"));
+            });
+        }
+        GraphType::GroupedCdf => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-2.5, 2.5, 0.0, 1.0));
+                for group in 0..3 {
+                    let mut values = (0..60)
+                        .map(|index| {
+                            let x = index as f64 * 0.37 + group as f64 * 0.9;
+                            x.sin() * 1.1 + ((index % 7) as f64 - 3.0) * 0.12
+                        })
+                        .collect::<Vec<_>>();
+                    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let count = values.len() as f64;
+                    let points = values
+                        .iter()
+                        .enumerate()
+                        .map(|(index, value)| PlotPoint::new(*value, (index + 1) as f64 / count))
+                        .collect::<Vec<_>>();
+                    ui.line(Line::new(points).name(format!("cdf {group}")));
+                }
             });
         }
         GraphType::SymmetryPlot => {
@@ -1966,6 +2801,54 @@ fn build_plot(graph_type: GraphType) -> Plot {
                         .name("symmetry reference"),
                 );
                 ui.points(Points::new(points).name("symmetry"));
+            });
+        }
+        GraphType::GroupedSymmetryPlot => {
+            plot = plot.build(|ui| {
+                let groups = (0..3)
+                    .map(|group| {
+                        let mut values = (0..80)
+                            .map(|index| {
+                                let x = index as f64 * 0.37 + group as f64 * 0.9;
+                                x.sin() * 1.1 + ((index % 7) as f64 - 3.0) * 0.12
+                            })
+                            .collect::<Vec<_>>();
+                        values
+                            .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        values
+                    })
+                    .collect::<Vec<_>>();
+                let mut max = 0.0_f64;
+                let mut series = Vec::new();
+                for values in &groups {
+                    let median = if values.len() % 2 == 0 {
+                        (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0
+                    } else {
+                        values[values.len() / 2]
+                    };
+                    let half = values.len() / 2;
+                    let points = (0..half)
+                        .map(|index| {
+                            let lower = median - values[index];
+                            let upper = values[values.len() - 1 - index] - median;
+                            PlotPoint::new(upper, lower)
+                        })
+                        .collect::<Vec<_>>();
+                    max = points
+                        .iter()
+                        .map(|point| point.x.max(point.y))
+                        .fold(max, f64::max);
+                    series.push(points);
+                }
+                let max = max.max(1e-12);
+                ui.set_bounds(PlotBounds::new(0.0, max * 1.05, 0.0, max * 1.05));
+                ui.line(
+                    Line::new(vec![PlotPoint::new(0.0, 0.0), PlotPoint::new(max, max)])
+                        .name("symmetry reference"),
+                );
+                for (group_index, points) in series.into_iter().enumerate() {
+                    ui.points(Points::new(points).name(format!("symmetry {group_index}")));
+                }
             });
         }
         GraphType::Treemap => {
@@ -2203,6 +3086,48 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 ui.line(Line::new(line).name("cumulative"));
             });
         }
+        GraphType::GroupedPareto => {
+            plot = plot.build(|ui| {
+                let series = (0..3)
+                    .map(|group| {
+                        let mut values = (0..8)
+                            .map(|index| {
+                                let x = index as f64 * 0.37 + group as f64 * 0.9;
+                                (x.sin().abs() + 0.2) * 20.0
+                            })
+                            .collect::<Vec<_>>();
+                        values
+                            .sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+                        values
+                    })
+                    .collect::<Vec<_>>();
+                let max = series
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .fold(0.0_f64, f64::max)
+                    .max(1e-12);
+                let max_len = series.iter().map(Vec::len).max().unwrap_or(1);
+                let bar_width = 0.8 / series.len() as f64;
+                let mut bars = Vec::new();
+                for (series_index, values) in series.iter().enumerate() {
+                    let total = values.iter().sum::<f64>().max(1e-12);
+                    let offset =
+                        (series_index as f64 - (series.len() as f64 - 1.0) / 2.0) * bar_width;
+                    let mut cumulative = 0.0;
+                    let mut line = Vec::new();
+                    for (index, value) in values.iter().copied().enumerate() {
+                        let x = index as f64 + 0.5 + offset;
+                        bars.push(Bar::new(x, value, bar_width));
+                        cumulative += value;
+                        line.push(PlotPoint::new(x, cumulative / total * max));
+                    }
+                    ui.line(Line::new(line).name(format!("cumulative {series_index}")));
+                }
+                ui.set_bounds(PlotBounds::new(0.0, max_len as f64, 0.0, max * 1.05));
+                ui.bar_chart(BarChart::new(bars).name("grouped pareto"));
+            });
+        }
         GraphType::QQPlot => {
             plot = plot.build(|ui| {
                 let values = (0..120)
@@ -2216,6 +3141,184 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 ui.qq_plot(QQPlot::new(values).name("normal Q-Q"));
             });
         }
+        GraphType::KaplanMeier
+        | GraphType::KaplanMeierCensored
+        | GraphType::KaplanMeierConfidence
+        | GraphType::KaplanMeierConfidenceCensored => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 8.0, 0.0, 1.05));
+                let points = vec![
+                    PlotPoint::new(0.0, 1.0),
+                    PlotPoint::new(1.0, 0.875),
+                    PlotPoint::new(2.0, 0.75),
+                    PlotPoint::new(4.0, 0.6),
+                    PlotPoint::new(5.0, 0.45),
+                    PlotPoint::new(7.0, 0.225),
+                ];
+                ui.line(
+                    Line::new(points)
+                        .mode(LineMode::HorizontalStep)
+                        .name("survival"),
+                );
+                if matches!(
+                    graph_type,
+                    GraphType::KaplanMeierCensored | GraphType::KaplanMeierConfidenceCensored
+                ) {
+                    ui.points(
+                        Points::new(vec![
+                            PlotPoint::new(3.0, 0.75),
+                            PlotPoint::new(6.0, 0.45),
+                            PlotPoint::new(8.0, 0.225),
+                        ])
+                        .name("censored"),
+                    );
+                }
+                if matches!(
+                    graph_type,
+                    GraphType::KaplanMeierConfidence | GraphType::KaplanMeierConfidenceCensored
+                ) {
+                    ui.line(
+                        Line::new(vec![
+                            PlotPoint::new(0.0, 1.0),
+                            PlotPoint::new(1.0, 0.7),
+                            PlotPoint::new(2.0, 0.5),
+                            PlotPoint::new(4.0, 0.3),
+                            PlotPoint::new(5.0, 0.1),
+                            PlotPoint::new(7.0, 0.0),
+                        ])
+                        .mode(LineMode::HorizontalStep)
+                        .name("lower"),
+                    );
+                    ui.line(
+                        Line::new(vec![
+                            PlotPoint::new(0.0, 1.0),
+                            PlotPoint::new(1.0, 1.0),
+                            PlotPoint::new(2.0, 1.0),
+                            PlotPoint::new(4.0, 0.95),
+                            PlotPoint::new(5.0, 0.8),
+                            PlotPoint::new(7.0, 0.55),
+                        ])
+                        .mode(LineMode::HorizontalStep)
+                        .name("upper"),
+                    );
+                }
+            });
+        }
+        GraphType::KaplanMeierGrouped
+        | GraphType::KaplanMeierGroupedCensored
+        | GraphType::KaplanMeierGroupedConfidence
+        | GraphType::KaplanMeierGroupedConfidenceCensored => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 8.0, 0.0, 1.05));
+                ui.line(
+                    Line::new(vec![
+                        PlotPoint::new(0.0, 1.0),
+                        PlotPoint::new(1.0, 0.875),
+                        PlotPoint::new(2.0, 0.75),
+                        PlotPoint::new(4.0, 0.6),
+                        PlotPoint::new(5.0, 0.45),
+                        PlotPoint::new(7.0, 0.225),
+                    ])
+                    .mode(LineMode::HorizontalStep)
+                    .name("A"),
+                );
+                ui.line(
+                    Line::new(vec![
+                        PlotPoint::new(0.0, 1.0),
+                        PlotPoint::new(1.0, 0.9),
+                        PlotPoint::new(3.0, 0.8),
+                        PlotPoint::new(6.0, 0.6),
+                    ])
+                    .mode(LineMode::HorizontalStep)
+                    .name("B"),
+                );
+                if matches!(
+                    graph_type,
+                    GraphType::KaplanMeierGroupedCensored
+                        | GraphType::KaplanMeierGroupedConfidenceCensored
+                ) {
+                    ui.points(
+                        Points::new(vec![
+                            PlotPoint::new(3.0, 0.75),
+                            PlotPoint::new(6.0, 0.45),
+                            PlotPoint::new(8.0, 0.225),
+                        ])
+                        .name("censored A"),
+                    );
+                    ui.points(
+                        Points::new(vec![
+                            PlotPoint::new(2.0, 0.9),
+                            PlotPoint::new(4.0, 0.8),
+                            PlotPoint::new(7.0, 0.6),
+                        ])
+                        .name("censored B"),
+                    );
+                }
+                if matches!(
+                    graph_type,
+                    GraphType::KaplanMeierGroupedConfidence
+                        | GraphType::KaplanMeierGroupedConfidenceCensored
+                ) {
+                    ui.line(
+                        Line::new(vec![
+                            PlotPoint::new(0.0, 1.0),
+                            PlotPoint::new(1.0, 0.7),
+                            PlotPoint::new(2.0, 0.5),
+                            PlotPoint::new(4.0, 0.3),
+                            PlotPoint::new(5.0, 0.1),
+                            PlotPoint::new(7.0, 0.0),
+                        ])
+                        .mode(LineMode::HorizontalStep)
+                        .name("lower A"),
+                    );
+                    ui.line(
+                        Line::new(vec![
+                            PlotPoint::new(0.0, 1.0),
+                            PlotPoint::new(1.0, 1.0),
+                            PlotPoint::new(2.0, 1.0),
+                            PlotPoint::new(4.0, 0.95),
+                            PlotPoint::new(5.0, 0.8),
+                            PlotPoint::new(7.0, 0.55),
+                        ])
+                        .mode(LineMode::HorizontalStep)
+                        .name("upper A"),
+                    );
+                    ui.line(
+                        Line::new(vec![
+                            PlotPoint::new(0.0, 1.0),
+                            PlotPoint::new(1.0, 0.75),
+                            PlotPoint::new(3.0, 0.6),
+                            PlotPoint::new(6.0, 0.35),
+                        ])
+                        .mode(LineMode::HorizontalStep)
+                        .name("lower B"),
+                    );
+                    ui.line(
+                        Line::new(vec![
+                            PlotPoint::new(0.0, 1.0),
+                            PlotPoint::new(1.0, 1.0),
+                            PlotPoint::new(3.0, 0.95),
+                            PlotPoint::new(6.0, 0.8),
+                        ])
+                        .mode(LineMode::HorizontalStep)
+                        .name("upper B"),
+                    );
+                }
+            });
+        }
+        GraphType::GroupedQQPlot => {
+            plot = plot.build(|ui| {
+                for group in 0..3 {
+                    let values = (0..80)
+                        .map(|index| {
+                            let x = index as f64 * 0.37 + group as f64 * 0.9;
+                            x.sin() * 1.1 + ((index % 7) as f64 - 3.0) * 0.12
+                        })
+                        .collect::<Vec<_>>();
+                    ui.qq_plot(QQPlot::new(values).name(format!("qq {group}")));
+                }
+            });
+        }
         GraphType::ProbabilityPlot => {
             plot = plot.build(|ui| {
                 let values = (0..120)
@@ -2225,6 +3328,19 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     })
                     .collect::<Vec<_>>();
                 ui.qq_plot(QQPlot::new(values).name("probability"));
+            });
+        }
+        GraphType::GroupedProbabilityPlot => {
+            plot = plot.build(|ui| {
+                for group in 0..3 {
+                    let values = (0..80)
+                        .map(|index| {
+                            let x = index as f64 * 0.37 + group as f64 * 0.9;
+                            x.sin() * 1.1 + ((index % 7) as f64 - 3.0) * 0.12
+                        })
+                        .collect::<Vec<_>>();
+                    ui.qq_plot(QQPlot::new(values).name(format!("probability {group}")));
+                }
             });
         }
         GraphType::Ridgeline => {
@@ -2306,6 +3422,20 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 ui.density_dots(DensityDots::new(points).name("density dots"));
             });
         }
+        GraphType::GroupedDensityDots => {
+            plot = plot.build(|ui| {
+                ui.set_bounds(PlotBounds::new(-1.0, 3.0, -2.5, 2.5));
+                let mut points = Vec::new();
+                for group in 0..3 {
+                    for sample in 0..80 {
+                        let x = sample as f64 * 0.37 + group as f64 * 0.9;
+                        let y = x.sin() * 1.1 + ((sample % 7) as f64 - 3.0) * 0.12;
+                        points.push(PlotPoint::new(group as f64, y));
+                    }
+                }
+                ui.density_dots(DensityDots::new(points).name("grouped density dots"));
+            });
+        }
         GraphType::Rug => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 10.0, -2.5, 2.5));
@@ -2367,7 +3497,10 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 ui.points(Points::new(points).name("scatter"));
             });
         }
-        GraphType::Raincloud => {
+        GraphType::Raincloud
+        | GraphType::RaincloudMean
+        | GraphType::RaincloudOutliers
+        | GraphType::RaincloudMeanOutliers => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(-2.0, 2.0, -2.5, 2.5));
                 let values = (0..120)
@@ -2387,18 +3520,35 @@ fn build_plot(graph_type: GraphType) -> Plot {
                         .width(0.6)
                         .name("violin"),
                 );
-                ui.box_plot(
-                    BoxPlot::new([BoxElem::new(
-                        0.0,
-                        sorted[0],
-                        q1,
-                        median,
-                        q3,
-                        sorted[len - 1],
-                        0.32,
-                    )])
-                    .name("box"),
-                );
+                let mut box_plot = BoxPlot::new([BoxElem::new(
+                    0.0,
+                    sorted[0],
+                    q1,
+                    median,
+                    q3,
+                    sorted[len - 1],
+                    0.32,
+                )])
+                .name("box");
+                if matches!(
+                    graph_type,
+                    GraphType::RaincloudMean | GraphType::RaincloudMeanOutliers
+                ) {
+                    box_plot = box_plot.means([values.iter().sum::<f64>() / values.len() as f64]);
+                }
+                if matches!(
+                    graph_type,
+                    GraphType::RaincloudOutliers | GraphType::RaincloudMeanOutliers
+                ) {
+                    let iqr = q3 - q1;
+                    let outliers = values
+                        .iter()
+                        .copied()
+                        .filter(|value| *value < q1 - 1.5 * iqr || *value > q3 + 1.5 * iqr)
+                        .collect::<Vec<_>>();
+                    box_plot = box_plot.outliers([outliers]);
+                }
+                ui.box_plot(box_plot);
                 let points = values
                     .iter()
                     .enumerate()
@@ -2410,7 +3560,10 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 ui.points(Points::new(points).name("points"));
             });
         }
-        GraphType::GroupedRaincloud => {
+        GraphType::GroupedRaincloud
+        | GraphType::GroupedRaincloudMean
+        | GraphType::GroupedRaincloudOutliers
+        | GraphType::GroupedRaincloudMeanOutliers => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(-1.0, 3.0, -2.5, 2.5));
                 let groups = (0..3)
@@ -2435,18 +3588,39 @@ fn build_plot(graph_type: GraphType) -> Plot {
                             .width(0.6)
                             .name(format!("violin {group_index}")),
                     );
-                    ui.box_plot(
-                        BoxPlot::new([BoxElem::new(
-                            x,
-                            sorted[0],
-                            sorted[len / 4],
-                            sorted[len / 2],
-                            sorted[len * 3 / 4],
-                            sorted[len - 1],
-                            0.32,
-                        )])
-                        .name(format!("box {group_index}")),
-                    );
+                    let q1 = sorted[len / 4];
+                    let q3 = sorted[len * 3 / 4];
+                    let mut box_plot = BoxPlot::new([BoxElem::new(
+                        x,
+                        sorted[0],
+                        q1,
+                        sorted[len / 2],
+                        q3,
+                        sorted[len - 1],
+                        0.32,
+                    )])
+                    .name(format!("box {group_index}"));
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedRaincloudMean | GraphType::GroupedRaincloudMeanOutliers
+                    ) {
+                        box_plot =
+                            box_plot.means([values.iter().sum::<f64>() / values.len() as f64]);
+                    }
+                    if matches!(
+                        graph_type,
+                        GraphType::GroupedRaincloudOutliers
+                            | GraphType::GroupedRaincloudMeanOutliers
+                    ) {
+                        let iqr = q3 - q1;
+                        let outliers = values
+                            .iter()
+                            .copied()
+                            .filter(|value| *value < q1 - 1.5 * iqr || *value > q3 + 1.5 * iqr)
+                            .collect::<Vec<_>>();
+                        box_plot = box_plot.outliers([outliers]);
+                    }
+                    ui.box_plot(box_plot);
                     for (sample_index, value) in values.iter().copied().enumerate() {
                         let jitter = ((sample_index * 7 % 13) as f64 / 13.0 - 0.5) * 0.5;
                         all_points.push(PlotPoint::new(x + jitter, value));
@@ -3888,6 +5062,9 @@ fn build_plot(graph_type: GraphType) -> Plot {
         }
     }
 
+    if std::env::var("ZED_GPUI_PLOT_TEST_TOP_AXIS").is_ok_and(|value| value != "0") {
+        plot = plot.top_axis(TopAxis::new().label("Top X"));
+    }
     plot
 }
 
@@ -3945,7 +5122,10 @@ fn histogram_values() -> Arc<[f64]> {
         .into()
 }
 
-struct GpuiPlotPageView;
+struct GpuiPlotPageView {
+    shared_x: Arc<std::sync::Mutex<PlotBounds>>,
+    shared_y: Arc<std::sync::Mutex<PlotBounds>>,
+}
 
 struct GpuiPlotDoubleYView;
 
@@ -3957,10 +5137,14 @@ impl Render for GpuiPlotPageView {
         GraphPage::new()
             .size(px(600.), px(400.))
             .template(Template::FourPanel)
-            .add_layer(Layer::new(build_plot(GraphType::Line)))
+            .add_layer(Layer::new(
+                build_plot(GraphType::Line).top_axis(TopAxis::new()),
+            ))
             .add_layer(Layer::new(build_plot(GraphType::Scatter)))
             .add_layer(Layer::new(build_plot(GraphType::Column)))
             .add_layer(Layer::new(build_plot(GraphType::Pie)))
+            .link_x_with(self.shared_x.clone())
+            .link_y_with(self.shared_y.clone())
     }
 }
 
@@ -4145,7 +5329,12 @@ pub fn open_page(cx: &mut App) {
         focus: true,
         ..Default::default()
     };
-    if let Err(error) = cx.open_window(options, |_, cx| cx.new(|_| GpuiPlotPageView)) {
+    if let Err(error) = cx.open_window(options, |_, cx| {
+        cx.new(|_| GpuiPlotPageView {
+            shared_x: Plot::shared_x_handle(PlotBounds::new(0.0, 10.0, 0.0, 1.0)),
+            shared_y: Plot::shared_y_handle(PlotBounds::new(0.0, 1.0, 0.0, 2.5)),
+        })
+    }) {
         log::error!("[gpui-plot-test] could not open page window: {error}");
     }
 }
@@ -4289,5 +5478,22 @@ pub fn open_trellis(cx: &mut App) {
     };
     if let Err(error) = cx.open_window(options, |_, cx| cx.new(|_| GpuiPlotTrellisView)) {
         log::error!("[gpui-plot-test] could not open trellis window: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_graph_type_builds_plot_window_preview() {
+        for graph_type in GraphType::ALL {
+            let plot = build_plot(graph_type);
+            let svg = plot.to_svg(320.0, 240.0);
+            assert!(
+                svg.starts_with("<svg") && svg.ends_with("</svg>"),
+                "{graph_type:?} produced invalid preview SVG"
+            );
+        }
     }
 }

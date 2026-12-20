@@ -16,10 +16,26 @@ pub struct PlotHit {
     pub label: String,
 }
 
+/// 图元所属的额外坐标轴。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AxisSide {
+    /// 左侧主 Y 轴。
+    Left,
+    /// 右侧独立 Y 轴。
+    Right,
+    /// 顶部独立 X 轴。
+    Top,
+}
+
 /// 绘图中的一个图元。
 ///
 /// 对应 `egui_plot::PlotItem`，但输出使用本库的 `PlotShape`，不依赖 egui。
 pub trait PlotItem: 'static {
+    /// 图元所属的额外坐标轴，默认左侧主 Y 轴。
+    fn axis_side(&self) -> AxisSide {
+        AxisSide::Left
+    }
+
     /// 是否使用 3D 相机投影。
     fn is_3d(&self) -> bool {
         false

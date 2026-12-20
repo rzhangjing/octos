@@ -4,7 +4,7 @@ use ecolor::Color32;
 
 use crate::{
     bounds::PlotBounds,
-    item::PlotItem,
+    item::{PlotHit, PlotItem},
     shape::{PlotShape, PlotStroke, TextAlign},
     transform::PlotTransform,
 };
@@ -15,6 +15,7 @@ pub struct RightAxis {
     color: Color32,
     text_color: Color32,
     size: f32,
+    label: Option<String>,
 }
 
 impl RightAxis {
@@ -25,6 +26,7 @@ impl RightAxis {
             color: Color32::from_rgb(74, 74, 74),
             text_color: Color32::from_rgb(212, 212, 212),
             size: 11.0,
+            label: None,
         }
     }
 
@@ -46,6 +48,12 @@ impl RightAxis {
         self.size = size;
         self
     }
+
+    /// 设置轴标题。
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
 }
 
 impl Default for RightAxis {
@@ -65,6 +73,34 @@ impl PlotItem for RightAxis {
 
     fn bounds(&self) -> Option<PlotBounds> {
         None
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let rect = transform.rect();
+        let x = rect.max.x;
+        let bounds = transform.bounds();
+        ticks(bounds.min_y, bounds.max_y, self.tick_count)
+            .into_iter()
+            .filter_map(|tick| {
+                let screen = emath::pos2(x, transform.screen_y(tick));
+                let distance = cursor.distance(screen);
+                (distance <= radius).then_some((distance, tick, screen))
+            })
+            .min_by(|left, right| {
+                left.0
+                    .partial_cmp(&right.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(_, tick, screen)| PlotHit {
+                point: crate::PlotPoint::new(bounds.max_x, tick),
+                screen,
+                label: format!("y {tick:.1}"),
+            })
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
@@ -90,6 +126,15 @@ impl PlotItem for RightAxis {
                 align: TextAlign::Right,
             });
         }
+        if let Some(label) = &self.label {
+            shapes.push(PlotShape::Text {
+                position: emath::pos2(x + 34.0, rect.min.y - 8.0),
+                text: label.clone(),
+                color: self.text_color,
+                size: self.size,
+                align: TextAlign::Left,
+            });
+        }
     }
 }
 
@@ -100,4 +145,60 @@ fn ticks(min: f64, max: f64, count: usize) -> Vec<f64> {
     (0..=count)
         .map(|index| min + (max - min) * index as f64 / count as f64)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use emath::{Rect, pos2};
+
+    use super::*;
+
+    #[test]
+    fn right_axis_hit_tests_tick() {
+        let axis = RightAxis::new();
+        let transform = PlotTransform::new(
+            PlotBounds::new(0.0, 1.0, 0.0, 10.0),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)),
+        );
+        let hit = axis
+            .find_closest(pos2(100.0, 100.0), &transform, 5.0)
+            .expect("tick hit");
+        assert!(hit.label.contains("y"));
+    }
+
+    #[test]
+    fn right_axis_renders_line_and_ticks() {
+        let axis = RightAxis::new();
+        let transform = PlotTransform::new(
+            PlotBounds::new(0.0, 1.0, 0.0, 10.0),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)),
+        );
+        let mut shapes = Vec::new();
+        PlotItem::shapes(&axis, &transform, &mut shapes);
+        assert!(
+            shapes
+                .iter()
+                .any(|shape| matches!(shape, PlotShape::Text { .. }))
+        );
+        assert!(
+            shapes
+                .iter()
+                .any(|shape| matches!(shape, PlotShape::Line { .. }))
+        );
+    }
+
+    #[test]
+    fn right_axis_renders_label() {
+        let axis = RightAxis::new().label("Right Y");
+        let transform = PlotTransform::new(
+            PlotBounds::new(0.0, 1.0, 0.0, 10.0),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)),
+        );
+        let mut shapes = Vec::new();
+        PlotItem::shapes(&axis, &transform, &mut shapes);
+        assert!(shapes.iter().any(|shape| matches!(
+            shape,
+            PlotShape::Text { text, .. } if text == "Right Y"
+        )));
+    }
 }

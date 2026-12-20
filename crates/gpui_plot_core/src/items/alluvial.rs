@@ -6,7 +6,7 @@ use ecolor::Color32;
 
 use crate::{
     bounds::PlotBounds,
-    item::PlotItem,
+    item::{PlotHit, PlotItem},
     shape::{PlotShape, PlotStroke, TextAlign},
     transform::PlotTransform,
 };
@@ -75,6 +75,74 @@ impl PlotItem for Alluvial {
 
     fn bounds(&self) -> Option<PlotBounds> {
         None
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let total = self.total();
+        if total <= 0.0 || self.stages.is_empty() {
+            return None;
+        }
+        let count = self
+            .values
+            .len()
+            .min(self.stages.iter().map(Vec::len).min().unwrap_or(0));
+        if count == 0 {
+            return None;
+        }
+        let rect = transform.rect();
+        let margin = 12.0_f32;
+        let top = rect.min.y + margin;
+        let height = (rect.max.y - rect.min.y - margin * 2.0).max(1.0);
+        let stage_count = self.stages.len();
+        let left = rect.min.x + margin + 4.0;
+        let right = rect.max.x - margin - 4.0;
+        let stage_x = |stage: usize| {
+            if stage_count <= 1 {
+                (left + right) * 0.5
+            } else {
+                left + (right - left) * stage as f32 / (stage_count - 1) as f32
+            }
+        };
+        let mut candidates = Vec::new();
+        for (stage, _) in self.stages.iter().enumerate() {
+            let mut totals = BTreeMap::<String, f64>::new();
+            for row in 0..count {
+                let label = self.stages[stage].get(row).cloned().unwrap_or_default();
+                *totals.entry(label).or_default() += self.values[row].max(0.0);
+            }
+            let mut y = top;
+            for (label, flow) in totals {
+                let node_height = height * (flow / total) as f32;
+                let screen = emath::pos2(stage_x(stage), y + node_height * 0.5);
+                candidates.push((
+                    screen,
+                    flow,
+                    format!("stage {}: {} ({:.2})", stage + 1, label, flow),
+                ));
+                y += node_height;
+            }
+        }
+        candidates
+            .into_iter()
+            .filter_map(|(screen, flow, label)| {
+                let distance = cursor.distance(screen);
+                (distance <= radius).then_some((distance, flow, label, screen))
+            })
+            .min_by(|left, right| {
+                left.0
+                    .partial_cmp(&right.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(_, flow, label, screen)| PlotHit {
+                point: crate::PlotPoint::new(flow, 0.0),
+                screen,
+                label,
+            })
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {

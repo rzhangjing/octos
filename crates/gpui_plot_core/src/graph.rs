@@ -23,6 +23,17 @@ pub enum GraphCategory {
 }
 
 impl GraphCategory {
+    /// 全部分类。
+    pub const ALL: [Self; 7] = [
+        Self::Basic2D,
+        Self::BarPieArea,
+        Self::Statistical,
+        Self::Contour,
+        Self::Specialized,
+        Self::ThreeD,
+        Self::Annotation,
+    ];
+
     /// 分类名称。
     pub const fn name(self) -> &'static str {
         match self {
@@ -191,14 +202,22 @@ pub enum GraphType {
     BarError,
     /// 水平柱状图 + 折线组合。
     BarLine,
+    /// 水平柱状图 + 折线 + 符号。
+    BarLineSymbol,
     /// 柱状图 + 折线组合。
     ColumnLine,
+    /// 柱状图 + 折线 + 符号。
+    ColumnLineSymbol,
     /// 双 Y 轴折线图。
     DoubleY,
     /// 堆叠柱状图 + 折线。
     StackedColumnLine,
+    /// 堆叠柱状图 + 折线 + 符号。
+    StackedColumnLineSymbol,
     /// 分组柱状图 + 折线。
     GroupedColumnLine,
+    /// 分组柱状图 + 折线 + 符号。
+    GroupedColumnLineSymbol,
     /// 区间图。
     Interval,
     /// 甘特图 + 进度。
@@ -215,20 +234,48 @@ pub enum GraphType {
     FloatingColumnLabel,
     /// 分组条形图 + 折线。
     GroupedBarLine,
+    /// 分组条形图 + 折线 + 符号。
+    GroupedBarLineSymbol,
     /// 堆叠条形图 + 折线。
     StackedBarLine,
+    /// 堆叠条形图 + 折线 + 符号。
+    StackedBarLineSymbol,
     /// 分组条形图 + 散点。
     GroupedBarScatter,
+    /// 分组条形图 + 散点 + 折线。
+    GroupedBarScatterLine,
+    /// 分组条形图 + 散点 + 折线 + 符号。
+    GroupedBarScatterLineSymbol,
     /// 堆叠条形图 + 散点。
     StackedBarScatter,
+    /// 堆叠条形图 + 散点 + 折线。
+    StackedBarScatterLine,
+    /// 堆叠条形图 + 散点 + 折线 + 符号。
+    StackedBarScatterLineSymbol,
     /// 分组柱状图 + 散点。
     GroupedColumnScatter,
+    /// 分组柱状图 + 散点 + 折线。
+    GroupedColumnScatterLine,
+    /// 分组柱状图 + 散点 + 折线 + 符号。
+    GroupedColumnScatterLineSymbol,
     /// 堆叠柱状图 + 散点。
     StackedColumnScatter,
+    /// 堆叠柱状图 + 散点 + 折线。
+    StackedColumnScatterLine,
+    /// 堆叠柱状图 + 散点 + 折线 + 符号。
+    StackedColumnScatterLineSymbol,
     /// 柱状图 + 散点。
     ColumnScatter,
+    /// 柱状图 + 散点 + 折线。
+    ColumnScatterLine,
+    /// 柱状图 + 散点 + 折线 + 符号。
+    ColumnScatterLineSymbol,
     /// 条形图 + 散点。
     BarScatter,
+    /// 条形图 + 散点 + 折线。
+    BarScatterLine,
+    /// 条形图 + 散点 + 折线 + 符号。
+    BarScatterLineSymbol,
     /// 柱状图 + 误差棒。
     ColumnError,
     /// 条形图 + 数据标签。
@@ -237,8 +284,20 @@ pub enum GraphType {
     PolarBubble,
     /// 雨云图。
     Raincloud,
+    /// 雨云图 + 均值。
+    RaincloudMean,
+    /// 雨云图 + 离群值。
+    RaincloudOutliers,
+    /// 雨云图 + 均值 + 离群值。
+    RaincloudMeanOutliers,
     /// 分组雨云图。
     GroupedRaincloud,
+    /// 分组雨云图 + 均值。
+    GroupedRaincloudMean,
+    /// 分组雨云图 + 离群值。
+    GroupedRaincloudOutliers,
+    /// 分组雨云图 + 均值 + 离群值。
+    GroupedRaincloudMeanOutliers,
     /// 3D 百分比堆叠柱状图。
     StackedBars3D100,
     /// 3D 堆叠面积图。
@@ -321,6 +380,8 @@ pub enum GraphType {
     BoxMeanOutliersViolinScatter,
     /// 正态概率图。
     ProbabilityPlot,
+    /// 分组正态概率图。
+    GroupedProbabilityPlot,
     /// 平行坐标图。
     Parallel,
     /// 行式折线图。
@@ -463,20 +524,66 @@ pub enum GraphType {
     FilledArea,
     /// 直方图。
     Histogram,
+    /// 分组直方图。
+    GroupedHistogram,
+    /// 直方图 + 右侧箱线图。
+    HistogramBox,
+    /// 直方图 + 右侧箱线图 + 均值。
+    HistogramBoxMean,
+    /// 直方图 + 右侧箱线图 + 离群值。
+    HistogramBoxOutliers,
+    /// 直方图 + 右侧箱线图 + 均值 + 离群值。
+    HistogramBoxMeanOutliers,
+    /// 直方图 + 右侧箱线图 + 小提琴。
+    HistogramBoxViolin,
+    /// 直方图 + 右侧箱线图 + 均值 + 小提琴。
+    HistogramBoxMeanViolin,
+    /// 直方图 + 右侧箱线图 + 小提琴 + 离群值。
+    HistogramBoxViolinOutliers,
+    /// 直方图 + 右侧箱线图 + 均值 + 小提琴 + 离群值。
+    HistogramBoxMeanViolinOutliers,
+    /// 直方图 + 右侧箱线图 + 散点。
+    HistogramBoxScatter,
+    /// 直方图 + 右侧箱线图 + 均值 + 散点。
+    HistogramBoxMeanScatter,
+    /// 直方图 + 右侧箱线图 + 散点 + 离群值。
+    HistogramBoxScatterOutliers,
+    /// 直方图 + 右侧箱线图 + 均值 + 散点 + 离群值。
+    HistogramBoxMeanScatterOutliers,
+    /// 直方图 + 右侧箱线图 + 小提琴 + 散点。
+    HistogramBoxViolinScatter,
+    /// 直方图 + 右侧箱线图 + 均值 + 小提琴 + 散点。
+    HistogramBoxMeanViolinScatter,
+    /// 直方图 + 右侧箱线图 + 小提琴 + 散点 + 离群值。
+    HistogramBoxViolinScatterOutliers,
+    /// 直方图 + 右侧箱线图 + 均值 + 小提琴 + 散点 + 离群值。
+    HistogramBoxMeanViolinScatterOutliers,
     /// 直方图 + 正态分布。
     HistogramDistribution,
     /// 误差带。
     ErrorBand,
     /// 小提琴图。
     Violin,
+    /// 分组小提琴图。
+    GroupedViolin,
+    /// 分组小提琴图 + 散点。
+    GroupedViolinScatter,
     /// 蜂群图。
     Beeswarm,
+    /// 分组蜂群图。
+    GroupedBeeswarm,
     /// 帕累托图。
     Pareto,
+    /// 分组帕累托图。
+    GroupedPareto,
     /// 累积分布图。
     Cdf,
+    /// 分组累积分布图。
+    GroupedCdf,
     /// 对称性图。
     SymmetryPlot,
+    /// 分组对称性图。
+    GroupedSymmetryPlot,
     /// 矩形树图。
     Treemap,
     /// 旭日图。
@@ -507,10 +614,30 @@ pub enum GraphType {
     Durov,
     /// 正态 Q-Q 图。
     QQPlot,
+    /// 分组正态 Q-Q 图。
+    GroupedQQPlot,
+    /// Kaplan-Meier 生存曲线。
+    KaplanMeier,
+    /// Kaplan-Meier 生存曲线 + 删失标记。
+    KaplanMeierCensored,
+    /// Kaplan-Meier 生存曲线 + 置信区间。
+    KaplanMeierConfidence,
+    /// Kaplan-Meier 生存曲线 + 置信区间 + 删失标记。
+    KaplanMeierConfidenceCensored,
+    /// 分组 Kaplan-Meier 生存曲线。
+    KaplanMeierGrouped,
+    /// 分组 Kaplan-Meier 生存曲线 + 删失标记。
+    KaplanMeierGroupedCensored,
+    /// 分组 Kaplan-Meier 生存曲线 + 置信区间。
+    KaplanMeierGroupedConfidence,
+    /// 分组 Kaplan-Meier 生存曲线 + 置信区间 + 删失标记。
+    KaplanMeierGroupedConfidenceCensored,
     /// 山脊图。
     Ridgeline,
     /// 密度点图。
     DensityDots,
+    /// 分组密度点图。
+    GroupedDensityDots,
     /// 饼图。
     Pie,
     /// 3D 饼图。
@@ -529,13 +656,99 @@ pub enum GraphType {
     GroupedColumn,
     /// 分组条形图。
     GroupedBar,
+    /// 分组柱状图 + 误差。
+    GroupedColumnError,
+    /// 分组条形图 + 误差。
+    GroupedBarError,
+    /// 分组柱状图 + 误差 + 散点。
+    GroupedColumnErrorScatter,
+    /// 分组条形图 + 误差 + 散点。
+    GroupedBarErrorScatter,
+    /// 分组柱状图 + 误差 + 折线。
+    GroupedColumnErrorLine,
+    /// 分组柱状图 + 误差 + 折线 + 符号。
+    GroupedColumnErrorLineSymbol,
+    /// 分组条形图 + 误差 + 折线。
+    GroupedBarErrorLine,
+    /// 分组条形图 + 误差 + 折线 + 符号。
+    GroupedBarErrorLineSymbol,
+    /// 分组柱状图 + 误差 + 散点 + 折线。
+    GroupedColumnErrorScatterLine,
+    /// 分组柱状图 + 误差 + 散点 + 折线 + 符号。
+    GroupedColumnErrorScatterLineSymbol,
+    /// 分组条形图 + 误差 + 散点 + 折线。
+    GroupedBarErrorScatterLine,
+    /// 分组条形图 + 误差 + 散点 + 折线 + 符号。
+    GroupedBarErrorScatterLineSymbol,
+    /// 分组折线图。
+    GroupedLine,
+    /// 分组折线图 + 符号。
+    GroupedLineSymbol,
+    /// 分组折线图 + Y 误差。
+    GroupedLineErrorY,
+    /// 分组折线图 + X 误差。
+    GroupedLineErrorX,
+    /// 分组折线图 + XY 误差。
+    GroupedLineErrorXY,
+    /// 分组水平阶跃图。
+    GroupedHorizontalStep,
+    /// 分组垂直阶跃图。
+    GroupedVerticalStep,
+    /// 分组样条图。
+    GroupedSpline,
+    /// 分组水平阶跃图 + 符号。
+    GroupedHorizontalStepSymbol,
+    /// 分组垂直阶跃图 + 符号。
+    GroupedVerticalStepSymbol,
+    /// 分组样条图 + 符号。
+    GroupedSplineSymbol,
+    /// 分组散点图。
+    GroupedScatter,
+    /// 分组散点图 + Y 误差。
+    GroupedScatterErrorY,
+    /// 分组散点图 + X 误差。
+    GroupedScatterErrorX,
+    /// 分组散点图 + XY 误差。
+    GroupedScatterErrorXY,
+    /// 分组散点图 + 折线。
+    GroupedScatterLine,
+    /// 分组散点图 + Y 误差 + 折线。
+    GroupedScatterErrorYLine,
+    /// 分组散点图 + X 误差 + 折线。
+    GroupedScatterErrorXLine,
+    /// 分组散点图 + XY 误差 + 折线。
+    GroupedScatterErrorXYLine,
+    /// 分组 Rug 图。
+    GroupedRug,
+    /// 排名变化图。
+    BumpChart,
+    /// 马赛克图。
+    MosaicPlot,
+    /// 河流图。
+    Streamgraph,
+    /// 漏斗图。
+    FunnelChart,
+    /// 金字塔图。
+    PyramidChart,
+    /// 仪表盘图。
+    GaugeChart,
+    /// 分组面积图。
+    GroupedArea,
+    /// 分组面积图 + 折线。
+    GroupedAreaLine,
+    /// 分组面积图 + 折线 + 符号。
+    GroupedAreaLineSymbol,
+    /// 分组面积图 + 散点。
+    GroupedAreaScatter,
+    /// 分组面积图 + 散点 + 折线。
+    GroupedAreaScatterLine,
     /// 边缘刻度图。
     Rug,
 }
 
 impl GraphType {
     /// 全部已支持图型。
-    pub const ALL: [Self; 244] = [
+    pub const ALL: [Self; 345] = [
         Self::Line,
         Self::LineSymbol,
         Self::LineErrorY,
@@ -565,10 +778,14 @@ impl GraphType {
         Self::Bar,
         Self::BarError,
         Self::BarLine,
+        Self::BarLineSymbol,
         Self::ColumnLine,
+        Self::ColumnLineSymbol,
         Self::DoubleY,
         Self::StackedColumnLine,
+        Self::StackedColumnLineSymbol,
         Self::GroupedColumnLine,
+        Self::GroupedColumnLineSymbol,
         Self::Interval,
         Self::GanttProgress,
         Self::FloatingColumnScatter,
@@ -577,18 +794,38 @@ impl GraphType {
         Self::FloatingColumnError,
         Self::FloatingColumnLabel,
         Self::GroupedBarLine,
+        Self::GroupedBarLineSymbol,
         Self::StackedBarLine,
+        Self::StackedBarLineSymbol,
         Self::GroupedBarScatter,
+        Self::GroupedBarScatterLine,
+        Self::GroupedBarScatterLineSymbol,
         Self::StackedBarScatter,
+        Self::StackedBarScatterLine,
+        Self::StackedBarScatterLineSymbol,
         Self::GroupedColumnScatter,
+        Self::GroupedColumnScatterLine,
+        Self::GroupedColumnScatterLineSymbol,
         Self::StackedColumnScatter,
+        Self::StackedColumnScatterLine,
+        Self::StackedColumnScatterLineSymbol,
         Self::ColumnScatter,
+        Self::ColumnScatterLine,
+        Self::ColumnScatterLineSymbol,
         Self::BarScatter,
+        Self::BarScatterLine,
+        Self::BarScatterLineSymbol,
         Self::ColumnError,
         Self::BarLabel,
         Self::PolarBubble,
         Self::Raincloud,
+        Self::RaincloudMean,
+        Self::RaincloudOutliers,
+        Self::RaincloudMeanOutliers,
         Self::GroupedRaincloud,
+        Self::GroupedRaincloudMean,
+        Self::GroupedRaincloudOutliers,
+        Self::GroupedRaincloudMeanOutliers,
         Self::StackedBars3D100,
         Self::StackedArea3D,
         Self::StackedArea3D100,
@@ -603,13 +840,36 @@ impl GraphType {
         Self::Donut3D,
         Self::Doughnut,
         Self::Histogram,
+        Self::GroupedHistogram,
+        Self::HistogramBox,
+        Self::HistogramBoxMean,
+        Self::HistogramBoxOutliers,
+        Self::HistogramBoxMeanOutliers,
+        Self::HistogramBoxViolin,
+        Self::HistogramBoxMeanViolin,
+        Self::HistogramBoxViolinOutliers,
+        Self::HistogramBoxMeanViolinOutliers,
+        Self::HistogramBoxScatter,
+        Self::HistogramBoxMeanScatter,
+        Self::HistogramBoxScatterOutliers,
+        Self::HistogramBoxMeanScatterOutliers,
+        Self::HistogramBoxViolinScatter,
+        Self::HistogramBoxMeanViolinScatter,
+        Self::HistogramBoxViolinScatterOutliers,
+        Self::HistogramBoxMeanViolinScatterOutliers,
         Self::HistogramDistribution,
         Self::ErrorBand,
         Self::Violin,
+        Self::GroupedViolin,
+        Self::GroupedViolinScatter,
         Self::Beeswarm,
+        Self::GroupedBeeswarm,
         Self::Pareto,
+        Self::GroupedPareto,
         Self::Cdf,
+        Self::GroupedCdf,
         Self::SymmetryPlot,
+        Self::GroupedSymmetryPlot,
         Self::Treemap,
         Self::Sunburst,
         Self::Sankey,
@@ -625,8 +885,18 @@ impl GraphType {
         Self::SmithChart,
         Self::Durov,
         Self::QQPlot,
+        Self::GroupedQQPlot,
+        Self::KaplanMeier,
+        Self::KaplanMeierCensored,
+        Self::KaplanMeierConfidence,
+        Self::KaplanMeierConfidenceCensored,
+        Self::KaplanMeierGrouped,
+        Self::KaplanMeierGroupedCensored,
+        Self::KaplanMeierGroupedConfidence,
+        Self::KaplanMeierGroupedConfidenceCensored,
         Self::Ridgeline,
         Self::DensityDots,
+        Self::GroupedDensityDots,
         Self::BoxChart,
         Self::BoxScatter,
         Self::BoxMean,
@@ -659,6 +929,7 @@ impl GraphType {
         Self::BoxOutliersViolinScatter,
         Self::BoxMeanOutliersViolinScatter,
         Self::ProbabilityPlot,
+        Self::GroupedProbabilityPlot,
         Self::Parallel,
         Self::RowLine,
         Self::Andrews,
@@ -779,6 +1050,49 @@ impl GraphType {
         Self::Span,
         Self::GroupedColumn,
         Self::GroupedBar,
+        Self::GroupedColumnError,
+        Self::GroupedBarError,
+        Self::GroupedColumnErrorScatter,
+        Self::GroupedBarErrorScatter,
+        Self::GroupedColumnErrorLine,
+        Self::GroupedColumnErrorLineSymbol,
+        Self::GroupedBarErrorLine,
+        Self::GroupedBarErrorLineSymbol,
+        Self::GroupedColumnErrorScatterLine,
+        Self::GroupedColumnErrorScatterLineSymbol,
+        Self::GroupedBarErrorScatterLine,
+        Self::GroupedBarErrorScatterLineSymbol,
+        Self::GroupedLine,
+        Self::GroupedLineSymbol,
+        Self::GroupedLineErrorY,
+        Self::GroupedLineErrorX,
+        Self::GroupedLineErrorXY,
+        Self::GroupedHorizontalStep,
+        Self::GroupedVerticalStep,
+        Self::GroupedSpline,
+        Self::GroupedHorizontalStepSymbol,
+        Self::GroupedVerticalStepSymbol,
+        Self::GroupedSplineSymbol,
+        Self::GroupedScatter,
+        Self::GroupedScatterErrorY,
+        Self::GroupedScatterErrorX,
+        Self::GroupedScatterErrorXY,
+        Self::GroupedScatterLine,
+        Self::GroupedScatterErrorYLine,
+        Self::GroupedScatterErrorXLine,
+        Self::GroupedScatterErrorXYLine,
+        Self::GroupedRug,
+        Self::BumpChart,
+        Self::MosaicPlot,
+        Self::Streamgraph,
+        Self::FunnelChart,
+        Self::PyramidChart,
+        Self::GaugeChart,
+        Self::GroupedArea,
+        Self::GroupedAreaLine,
+        Self::GroupedAreaLineSymbol,
+        Self::GroupedAreaScatter,
+        Self::GroupedAreaScatterLine,
         Self::Rug,
     ];
 
@@ -787,6 +1101,25 @@ impl GraphType {
         match self {
             Self::Line
             | Self::LineSymbol
+            | Self::GroupedLine
+            | Self::GroupedLineSymbol
+            | Self::GroupedLineErrorY
+            | Self::GroupedLineErrorX
+            | Self::GroupedLineErrorXY
+            | Self::GroupedHorizontalStep
+            | Self::GroupedVerticalStep
+            | Self::GroupedSpline
+            | Self::GroupedHorizontalStepSymbol
+            | Self::GroupedVerticalStepSymbol
+            | Self::GroupedSplineSymbol
+            | Self::GroupedScatter
+            | Self::GroupedScatterErrorY
+            | Self::GroupedScatterErrorX
+            | Self::GroupedScatterErrorXY
+            | Self::GroupedScatterLine
+            | Self::GroupedScatterErrorYLine
+            | Self::GroupedScatterErrorXLine
+            | Self::GroupedScatterErrorXYLine
             | Self::LineErrorY
             | Self::LineErrorX
             | Self::LineErrorXY
@@ -815,10 +1148,14 @@ impl GraphType {
             | Self::Bar
             | Self::BarError
             | Self::BarLine
+            | Self::BarLineSymbol
             | Self::ColumnLine
+            | Self::ColumnLineSymbol
             | Self::DoubleY
             | Self::StackedColumnLine
+            | Self::StackedColumnLineSymbol
             | Self::GroupedColumnLine
+            | Self::GroupedColumnLineSymbol
             | Self::Interval
             | Self::GanttProgress
             | Self::FloatingColumnScatter
@@ -827,18 +1164,38 @@ impl GraphType {
             | Self::FloatingColumnError
             | Self::FloatingColumnLabel
             | Self::GroupedBarLine
+            | Self::GroupedBarLineSymbol
             | Self::StackedBarLine
+            | Self::StackedBarLineSymbol
             | Self::GroupedBarScatter
+            | Self::GroupedBarScatterLine
+            | Self::GroupedBarScatterLineSymbol
             | Self::StackedBarScatter
+            | Self::StackedBarScatterLine
+            | Self::StackedBarScatterLineSymbol
             | Self::GroupedColumnScatter
+            | Self::GroupedColumnScatterLine
+            | Self::GroupedColumnScatterLineSymbol
             | Self::StackedColumnScatter
+            | Self::StackedColumnScatterLine
+            | Self::StackedColumnScatterLineSymbol
             | Self::ColumnScatter
+            | Self::ColumnScatterLine
+            | Self::ColumnScatterLineSymbol
             | Self::BarScatter
+            | Self::BarScatterLine
+            | Self::BarScatterLineSymbol
             | Self::ColumnError
             | Self::BarLabel
             | Self::PolarBubble
             | Self::Raincloud
+            | Self::RaincloudMean
+            | Self::RaincloudOutliers
+            | Self::RaincloudMeanOutliers
             | Self::GroupedRaincloud
+            | Self::GroupedRaincloudMean
+            | Self::GroupedRaincloudOutliers
+            | Self::GroupedRaincloudMeanOutliers
             | Self::StackedBars3D100
             | Self::StackedArea3D
             | Self::StackedArea3D100
@@ -859,17 +1216,57 @@ impl GraphType {
             | Self::RangeBar
             | Self::GroupedColumn
             | Self::GroupedBar
+            | Self::GroupedColumnError
+            | Self::GroupedBarError
+            | Self::GroupedColumnErrorScatter
+            | Self::GroupedBarErrorScatter
+            | Self::GroupedColumnErrorLine
+            | Self::GroupedColumnErrorLineSymbol
+            | Self::GroupedBarErrorLine
+            | Self::GroupedBarErrorLineSymbol
+            | Self::GroupedColumnErrorScatterLine
+            | Self::GroupedColumnErrorScatterLineSymbol
+            | Self::GroupedBarErrorScatterLine
+            | Self::GroupedBarErrorScatterLineSymbol
+            | Self::GroupedArea
+            | Self::GroupedAreaLine
+            | Self::GroupedAreaLineSymbol
+            | Self::GroupedAreaScatter
+            | Self::GroupedAreaScatterLine
             | Self::Pie
             | Self::Pie3D
             | Self::Donut3D
             | Self::Doughnut => GraphCategory::BarPieArea,
             Self::Histogram
+            | Self::GroupedHistogram
+            | Self::HistogramBox
+            | Self::HistogramBoxMean
+            | Self::HistogramBoxOutliers
+            | Self::HistogramBoxMeanOutliers
+            | Self::HistogramBoxViolin
+            | Self::HistogramBoxMeanViolin
+            | Self::HistogramBoxViolinOutliers
+            | Self::HistogramBoxMeanViolinOutliers
+            | Self::HistogramBoxScatter
+            | Self::HistogramBoxMeanScatter
+            | Self::HistogramBoxScatterOutliers
+            | Self::HistogramBoxMeanScatterOutliers
+            | Self::HistogramBoxViolinScatter
+            | Self::HistogramBoxMeanViolinScatter
+            | Self::HistogramBoxViolinScatterOutliers
+            | Self::HistogramBoxMeanViolinScatterOutliers
             | Self::HistogramDistribution
             | Self::Violin
+            | Self::GroupedViolin
+            | Self::GroupedViolinScatter
             | Self::Beeswarm
+            | Self::GroupedBeeswarm
             | Self::Pareto
+            | Self::GroupedPareto
             | Self::Cdf
+            | Self::GroupedCdf
             | Self::SymmetryPlot
+            | Self::GroupedSymmetryPlot
             | Self::Treemap
             | Self::Sunburst
             | Self::Sankey
@@ -885,8 +1282,18 @@ impl GraphType {
             | Self::SmithChart
             | Self::Durov
             | Self::QQPlot
+            | Self::GroupedQQPlot
+            | Self::KaplanMeier
+            | Self::KaplanMeierCensored
+            | Self::KaplanMeierConfidence
+            | Self::KaplanMeierConfidenceCensored
+            | Self::KaplanMeierGrouped
+            | Self::KaplanMeierGroupedCensored
+            | Self::KaplanMeierGroupedConfidence
+            | Self::KaplanMeierGroupedConfidenceCensored
             | Self::Ridgeline
             | Self::DensityDots
+            | Self::GroupedDensityDots
             | Self::BoxChart
             | Self::BoxScatter
             | Self::BoxMean
@@ -919,6 +1326,7 @@ impl GraphType {
             | Self::BoxOutliersViolinScatter
             | Self::BoxMeanOutliersViolinScatter
             | Self::ProbabilityPlot
+            | Self::GroupedProbabilityPlot
             | Self::Parallel
             | Self::RowLine
             | Self::Andrews
@@ -1025,7 +1433,14 @@ impl GraphType {
             | Self::PlotImage
             | Self::Polygon => GraphCategory::Specialized,
             Self::Text | Self::HLine | Self::VLine | Self::Span => GraphCategory::Annotation,
-            Self::Rug => GraphCategory::Specialized,
+            Self::BumpChart
+            | Self::MosaicPlot
+            | Self::Streamgraph
+            | Self::FunnelChart
+            | Self::PyramidChart
+            | Self::GaugeChart
+            | Self::GroupedRug
+            | Self::Rug => GraphCategory::Specialized,
         }
     }
 
@@ -1106,10 +1521,14 @@ impl GraphType {
             Self::Bar => "Bar",
             Self::BarError => "Bar + Error",
             Self::BarLine => "Bar + Line",
+            Self::BarLineSymbol => "Bar + Line + Symbol",
             Self::ColumnLine => "Column + Line",
+            Self::ColumnLineSymbol => "Column + Line + Symbol",
             Self::DoubleY => "Double-Y",
             Self::StackedColumnLine => "Stacked Column + Line",
+            Self::StackedColumnLineSymbol => "Stacked Column + Line + Symbol",
             Self::GroupedColumnLine => "Grouped Column + Line",
+            Self::GroupedColumnLineSymbol => "Grouped Column + Line + Symbol",
             Self::Interval => "Interval",
             Self::GanttProgress => "Gantt + Progress",
             Self::FloatingColumnScatter => "Floating Column + Scatter",
@@ -1118,18 +1537,38 @@ impl GraphType {
             Self::FloatingColumnError => "Floating Column + Error",
             Self::FloatingColumnLabel => "Floating Column + Label",
             Self::GroupedBarLine => "Grouped Bar + Line",
+            Self::GroupedBarLineSymbol => "Grouped Bar + Line + Symbol",
             Self::StackedBarLine => "Stacked Bar + Line",
+            Self::StackedBarLineSymbol => "Stacked Bar + Line + Symbol",
             Self::GroupedBarScatter => "Grouped Bar + Scatter",
+            Self::GroupedBarScatterLine => "Grouped Bar + Scatter + Line",
+            Self::GroupedBarScatterLineSymbol => "Grouped Bar + Scatter + Line + Symbol",
             Self::StackedBarScatter => "Stacked Bar + Scatter",
+            Self::StackedBarScatterLine => "Stacked Bar + Scatter + Line",
+            Self::StackedBarScatterLineSymbol => "Stacked Bar + Scatter + Line + Symbol",
             Self::GroupedColumnScatter => "Grouped Column + Scatter",
+            Self::GroupedColumnScatterLine => "Grouped Column + Scatter + Line",
+            Self::GroupedColumnScatterLineSymbol => "Grouped Column + Scatter + Line + Symbol",
             Self::StackedColumnScatter => "Stacked Column + Scatter",
+            Self::StackedColumnScatterLine => "Stacked Column + Scatter + Line",
+            Self::StackedColumnScatterLineSymbol => "Stacked Column + Scatter + Line + Symbol",
             Self::ColumnScatter => "Column + Scatter",
+            Self::ColumnScatterLine => "Column + Scatter + Line",
+            Self::ColumnScatterLineSymbol => "Column + Scatter + Line + Symbol",
             Self::BarScatter => "Bar + Scatter",
+            Self::BarScatterLine => "Bar + Scatter + Line",
+            Self::BarScatterLineSymbol => "Bar + Scatter + Line + Symbol",
             Self::ColumnError => "Column + Error",
             Self::BarLabel => "Bar + Label",
             Self::PolarBubble => "Polar Bubble",
             Self::Raincloud => "Raincloud",
+            Self::RaincloudMean => "Raincloud + Mean",
+            Self::RaincloudOutliers => "Raincloud + Outliers",
+            Self::RaincloudMeanOutliers => "Raincloud + Mean + Outliers",
             Self::GroupedRaincloud => "Grouped Raincloud",
+            Self::GroupedRaincloudMean => "Grouped Raincloud + Mean",
+            Self::GroupedRaincloudOutliers => "Grouped Raincloud + Outliers",
+            Self::GroupedRaincloudMeanOutliers => "Grouped Raincloud + Mean + Outliers",
             Self::StackedBars3D100 => "100% Stacked 3D Bars",
             Self::StackedArea3D => "3D Stacked Area",
             Self::StackedArea3D100 => "100% Stacked 3D Area",
@@ -1173,6 +1612,7 @@ impl GraphType {
             Self::BoxOutliersViolinScatter => "Box Chart + Outliers + Violin + Scatter",
             Self::BoxMeanOutliersViolinScatter => "Box Chart + Mean + Outliers + Violin + Scatter",
             Self::ProbabilityPlot => "Probability Plot",
+            Self::GroupedProbabilityPlot => "Grouped Probability Plot",
             Self::Parallel => "Parallel Coordinates",
             Self::RowLine => "Row-wise Line Series",
             Self::Andrews => "Andrews Plot",
@@ -1244,13 +1684,40 @@ impl GraphType {
             Self::Area => "Area",
             Self::FilledArea => "FilledArea",
             Self::Histogram => "Histogram",
+            Self::GroupedHistogram => "Grouped Histogram",
+            Self::HistogramBox => "Histogram + Box",
+            Self::HistogramBoxMean => "Histogram + Box + Mean",
+            Self::HistogramBoxOutliers => "Histogram + Box + Outliers",
+            Self::HistogramBoxMeanOutliers => "Histogram + Box + Mean + Outliers",
+            Self::HistogramBoxViolin => "Histogram + Box + Violin",
+            Self::HistogramBoxMeanViolin => "Histogram + Box + Mean + Violin",
+            Self::HistogramBoxViolinOutliers => "Histogram + Box + Violin + Outliers",
+            Self::HistogramBoxMeanViolinOutliers => "Histogram + Box + Mean + Violin + Outliers",
+            Self::HistogramBoxScatter => "Histogram + Box + Scatter",
+            Self::HistogramBoxMeanScatter => "Histogram + Box + Mean + Scatter",
+            Self::HistogramBoxScatterOutliers => "Histogram + Box + Scatter + Outliers",
+            Self::HistogramBoxMeanScatterOutliers => "Histogram + Box + Mean + Scatter + Outliers",
+            Self::HistogramBoxViolinScatter => "Histogram + Box + Violin + Scatter",
+            Self::HistogramBoxMeanViolinScatter => "Histogram + Box + Mean + Violin + Scatter",
+            Self::HistogramBoxViolinScatterOutliers => {
+                "Histogram + Box + Violin + Scatter + Outliers"
+            }
+            Self::HistogramBoxMeanViolinScatterOutliers => {
+                "Histogram + Box + Mean + Violin + Scatter + Outliers"
+            }
             Self::HistogramDistribution => "Histogram + Distribution",
             Self::ErrorBand => "Error Band",
             Self::Violin => "Violin",
+            Self::GroupedViolin => "Grouped Violin",
+            Self::GroupedViolinScatter => "Grouped Violin + Scatter",
             Self::Beeswarm => "Beeswarm",
+            Self::GroupedBeeswarm => "Grouped Beeswarm",
             Self::Pareto => "Pareto",
+            Self::GroupedPareto => "Grouped Pareto",
             Self::Cdf => "CDF",
+            Self::GroupedCdf => "Grouped CDF",
             Self::SymmetryPlot => "Symmetry Plot",
+            Self::GroupedSymmetryPlot => "Grouped Symmetry Plot",
             Self::Treemap => "Treemap",
             Self::Sunburst => "Sunburst",
             Self::Sankey => "Sankey",
@@ -1266,8 +1733,18 @@ impl GraphType {
             Self::SmithChart => "Smith Chart",
             Self::Durov => "Durov",
             Self::QQPlot => "Q-Q Plot",
+            Self::GroupedQQPlot => "Grouped Q-Q Plot",
+            Self::KaplanMeier => "Kaplan-Meier",
+            Self::KaplanMeierCensored => "Kaplan-Meier + Censored",
+            Self::KaplanMeierConfidence => "Kaplan-Meier + CI",
+            Self::KaplanMeierConfidenceCensored => "Kaplan-Meier + CI + Censored",
+            Self::KaplanMeierGrouped => "Kaplan-Meier Grouped",
+            Self::KaplanMeierGroupedCensored => "Kaplan-Meier Grouped + Censored",
+            Self::KaplanMeierGroupedConfidence => "Kaplan-Meier Grouped + CI",
+            Self::KaplanMeierGroupedConfidenceCensored => "Kaplan-Meier Grouped + CI + Censored",
             Self::Ridgeline => "Ridgeline",
             Self::DensityDots => "Density Dots",
+            Self::GroupedDensityDots => "Grouped Density Dots",
             Self::Pie => "Pie",
             Self::Pie3D => "3D Pie",
             Self::Donut3D => "3D Doughnut",
@@ -1277,6 +1754,53 @@ impl GraphType {
             Self::Span => "Span",
             Self::GroupedColumn => "Grouped Column",
             Self::GroupedBar => "Grouped Bar",
+            Self::GroupedColumnError => "Grouped Column + Error",
+            Self::GroupedBarError => "Grouped Bar + Error",
+            Self::GroupedColumnErrorScatter => "Grouped Column + Error + Scatter",
+            Self::GroupedBarErrorScatter => "Grouped Bar + Error + Scatter",
+            Self::GroupedColumnErrorLine => "Grouped Column + Error + Line",
+            Self::GroupedColumnErrorLineSymbol => "Grouped Column + Error + Line + Symbol",
+            Self::GroupedBarErrorLine => "Grouped Bar + Error + Line",
+            Self::GroupedBarErrorLineSymbol => "Grouped Bar + Error + Line + Symbol",
+            Self::GroupedColumnErrorScatterLine => "Grouped Column + Error + Scatter + Line",
+            Self::GroupedColumnErrorScatterLineSymbol => {
+                "Grouped Column + Error + Scatter + Line + Symbol"
+            }
+            Self::GroupedBarErrorScatterLine => "Grouped Bar + Error + Scatter + Line",
+            Self::GroupedBarErrorScatterLineSymbol => {
+                "Grouped Bar + Error + Scatter + Line + Symbol"
+            }
+            Self::GroupedLine => "Grouped Line",
+            Self::GroupedLineSymbol => "Grouped Line + Symbol",
+            Self::GroupedLineErrorY => "Grouped Line + Y Error",
+            Self::GroupedLineErrorX => "Grouped Line + X Error",
+            Self::GroupedLineErrorXY => "Grouped Line + XY Error",
+            Self::GroupedHorizontalStep => "Grouped Horizontal Step",
+            Self::GroupedVerticalStep => "Grouped Vertical Step",
+            Self::GroupedSpline => "Grouped Spline",
+            Self::GroupedHorizontalStepSymbol => "Grouped Horizontal Step + Symbol",
+            Self::GroupedVerticalStepSymbol => "Grouped Vertical Step + Symbol",
+            Self::GroupedSplineSymbol => "Grouped Spline + Symbol",
+            Self::GroupedScatter => "Grouped Scatter",
+            Self::GroupedScatterErrorY => "Grouped Scatter + Y Error",
+            Self::GroupedScatterErrorX => "Grouped Scatter + X Error",
+            Self::GroupedScatterErrorXY => "Grouped Scatter + XY Error",
+            Self::GroupedScatterLine => "Grouped Scatter + Line",
+            Self::GroupedScatterErrorYLine => "Grouped Scatter + Y Error + Line",
+            Self::GroupedScatterErrorXLine => "Grouped Scatter + X Error + Line",
+            Self::GroupedScatterErrorXYLine => "Grouped Scatter + XY Error + Line",
+            Self::GroupedRug => "Grouped Rug",
+            Self::BumpChart => "Bump Chart",
+            Self::MosaicPlot => "Mosaic Plot",
+            Self::Streamgraph => "Streamgraph",
+            Self::FunnelChart => "Funnel Chart",
+            Self::PyramidChart => "Pyramid Chart",
+            Self::GaugeChart => "Gauge Chart",
+            Self::GroupedArea => "Grouped Area",
+            Self::GroupedAreaLine => "Grouped Area + Line",
+            Self::GroupedAreaLineSymbol => "Grouped Area + Line + Symbol",
+            Self::GroupedAreaScatter => "Grouped Area + Scatter",
+            Self::GroupedAreaScatterLine => "Grouped Area + Scatter + Line",
             Self::Rug => "Rug",
         }
     }
@@ -1358,10 +1882,14 @@ impl GraphType {
             Self::Bar => "水平柱状图",
             Self::BarError => "带误差水平柱状图",
             Self::BarLine => "水平柱状图叠加折线",
+            Self::BarLineSymbol => "水平柱状图叠加折线 + 符号",
             Self::ColumnLine => "柱状图叠加折线",
+            Self::ColumnLineSymbol => "柱状图叠加折线 + 符号",
             Self::DoubleY => "双 Y 轴折线图",
             Self::StackedColumnLine => "堆叠柱状图叠加折线",
+            Self::StackedColumnLineSymbol => "堆叠柱状图叠加折线 + 符号",
             Self::GroupedColumnLine => "分组柱状图叠加折线",
+            Self::GroupedColumnLineSymbol => "分组柱状图叠加折线 + 符号",
             Self::Interval => "区间图",
             Self::GanttProgress => "甘特图 + 进度",
             Self::FloatingColumnScatter => "浮动柱状图叠加散点",
@@ -1370,18 +1898,38 @@ impl GraphType {
             Self::FloatingColumnError => "浮动柱状图叠加误差棒",
             Self::FloatingColumnLabel => "浮动柱状图叠加标签",
             Self::GroupedBarLine => "分组条形图叠加折线",
+            Self::GroupedBarLineSymbol => "分组条形图叠加折线 + 符号",
             Self::StackedBarLine => "堆叠条形图叠加折线",
+            Self::StackedBarLineSymbol => "堆叠条形图叠加折线 + 符号",
             Self::GroupedBarScatter => "分组条形图叠加散点",
+            Self::GroupedBarScatterLine => "分组条形图叠加散点 + 折线",
+            Self::GroupedBarScatterLineSymbol => "分组条形图叠加散点 + 折线 + 符号",
             Self::StackedBarScatter => "堆叠条形图叠加散点",
+            Self::StackedBarScatterLine => "堆叠条形图叠加散点 + 折线",
+            Self::StackedBarScatterLineSymbol => "堆叠条形图叠加散点 + 折线 + 符号",
             Self::GroupedColumnScatter => "分组柱状图叠加散点",
+            Self::GroupedColumnScatterLine => "分组柱状图叠加散点 + 折线",
+            Self::GroupedColumnScatterLineSymbol => "分组柱状图叠加散点 + 折线 + 符号",
             Self::StackedColumnScatter => "堆叠柱状图叠加散点",
+            Self::StackedColumnScatterLine => "堆叠柱状图叠加散点 + 折线",
+            Self::StackedColumnScatterLineSymbol => "堆叠柱状图叠加散点 + 折线 + 符号",
             Self::ColumnScatter => "柱状图叠加散点",
+            Self::ColumnScatterLine => "柱状图叠加散点 + 折线",
+            Self::ColumnScatterLineSymbol => "柱状图叠加散点 + 折线 + 符号",
             Self::BarScatter => "条形图叠加散点",
+            Self::BarScatterLine => "条形图叠加散点 + 折线",
+            Self::BarScatterLineSymbol => "条形图叠加散点 + 折线 + 符号",
             Self::ColumnError => "柱状图叠加误差棒",
             Self::BarLabel => "条形图叠加数据标签",
             Self::PolarBubble => "极坐标气泡图",
             Self::Raincloud => "雨云图",
+            Self::RaincloudMean => "雨云图 + 均值",
+            Self::RaincloudOutliers => "雨云图 + 离群值",
+            Self::RaincloudMeanOutliers => "雨云图 + 均值 + 离群值",
             Self::GroupedRaincloud => "分组雨云图",
+            Self::GroupedRaincloudMean => "分组雨云图 + 均值",
+            Self::GroupedRaincloudOutliers => "分组雨云图 + 离群值",
+            Self::GroupedRaincloudMeanOutliers => "分组雨云图 + 均值 + 离群值",
             Self::StackedBars3D100 => "100% 堆叠 3D 柱状图",
             Self::StackedArea3D => "3D 堆叠面积图",
             Self::StackedArea3D100 => "100% 堆叠 3D 面积图",
@@ -1425,6 +1973,7 @@ impl GraphType {
             Self::BoxOutliersViolinScatter => "箱线图叠加离群值、小提琴与散点",
             Self::BoxMeanOutliersViolinScatter => "箱线图叠加均值、离群值、小提琴与散点",
             Self::ProbabilityPlot => "正态概率图",
+            Self::GroupedProbabilityPlot => "分组正态概率图",
             Self::Parallel => "平行坐标图",
             Self::RowLine => "行式折线图",
             Self::Andrews => "Andrews 曲线图",
@@ -1490,19 +2039,44 @@ impl GraphType {
             Self::Vector3D => "3D 向量图",
             Self::Ribbon3D => "3D 缎带图",
             Self::Walls3D => "3D 墙面图",
-            Self::PlotImage => "坐标域图像占位",
+            Self::PlotImage => "坐标域图像",
             Self::Text => "图内文字",
             Self::Polygon => "多边形",
             Self::Area => "折线到基线的面积",
             Self::FilledArea => "两条曲线之间的填充",
             Self::Histogram => "自动分箱的直方图",
+            Self::GroupedHistogram => "分组直方图",
+            Self::HistogramBox => "直方图叠加右侧箱线图",
+            Self::HistogramBoxMean => "直方图叠加右侧箱线图与均值",
+            Self::HistogramBoxOutliers => "直方图叠加右侧箱线图与离群值",
+            Self::HistogramBoxMeanOutliers => "直方图叠加右侧箱线图、均值与离群值",
+            Self::HistogramBoxViolin => "直方图叠加右侧箱线图与小提琴",
+            Self::HistogramBoxMeanViolin => "直方图叠加右侧箱线图、均值与小提琴",
+            Self::HistogramBoxViolinOutliers => "直方图叠加右侧箱线图、小提琴与离群值",
+            Self::HistogramBoxMeanViolinOutliers => "直方图叠加右侧箱线图、均值、小提琴与离群值",
+            Self::HistogramBoxScatter => "直方图叠加右侧箱线图与散点",
+            Self::HistogramBoxMeanScatter => "直方图叠加右侧箱线图、均值与散点",
+            Self::HistogramBoxScatterOutliers => "直方图叠加右侧箱线图、散点与离群值",
+            Self::HistogramBoxMeanScatterOutliers => "直方图叠加右侧箱线图、均值、散点与离群值",
+            Self::HistogramBoxViolinScatter => "直方图叠加右侧箱线图、小提琴与散点",
+            Self::HistogramBoxMeanViolinScatter => "直方图叠加右侧箱线图、均值、小提琴与散点",
+            Self::HistogramBoxViolinScatterOutliers => "直方图叠加右侧箱线图、小提琴、散点与离群值",
+            Self::HistogramBoxMeanViolinScatterOutliers => {
+                "直方图叠加右侧箱线图、均值、小提琴、散点与离群值"
+            }
             Self::HistogramDistribution => "直方图叠加正态分布曲线",
             Self::ErrorBand => "上下误差带",
             Self::Violin => "核密度小提琴图",
+            Self::GroupedViolin => "分组小提琴图",
+            Self::GroupedViolinScatter => "分组小提琴图 + 散点",
             Self::Beeswarm => "蜂群散点图",
+            Self::GroupedBeeswarm => "分组蜂群散点图",
             Self::Pareto => "帕累托图",
+            Self::GroupedPareto => "分组帕累托图",
             Self::Cdf => "累积分布图",
+            Self::GroupedCdf => "分组累积分布图",
             Self::SymmetryPlot => "对称性图",
+            Self::GroupedSymmetryPlot => "分组对称性图",
             Self::Treemap => "矩形树图",
             Self::Sunburst => "旭日图",
             Self::Sankey => "桑基图",
@@ -1518,8 +2092,20 @@ impl GraphType {
             Self::SmithChart => "Smith 圆图",
             Self::Durov => "Durov 图",
             Self::QQPlot => "正态 Q-Q 图",
+            Self::GroupedQQPlot => "分组正态 Q-Q 图",
+            Self::KaplanMeier => "Kaplan-Meier 生存曲线",
+            Self::KaplanMeierCensored => "Kaplan-Meier 生存曲线 + 删失标记",
+            Self::KaplanMeierConfidence => "Kaplan-Meier 生存曲线 + 置信区间",
+            Self::KaplanMeierConfidenceCensored => "Kaplan-Meier 生存曲线 + 置信区间 + 删失标记",
+            Self::KaplanMeierGrouped => "分组 Kaplan-Meier 生存曲线",
+            Self::KaplanMeierGroupedCensored => "分组 Kaplan-Meier 生存曲线 + 删失标记",
+            Self::KaplanMeierGroupedConfidence => "分组 Kaplan-Meier 生存曲线 + 置信区间",
+            Self::KaplanMeierGroupedConfidenceCensored => {
+                "分组 Kaplan-Meier 生存曲线 + 置信区间 + 删失标记"
+            }
             Self::Ridgeline => "多分布山脊图",
             Self::DensityDots => "密度点图",
+            Self::GroupedDensityDots => "分组密度点图",
             Self::Pie => "饼图",
             Self::Pie3D => "3D 饼图",
             Self::Donut3D => "3D 环形图",
@@ -1529,6 +2115,53 @@ impl GraphType {
             Self::Span => "区间高亮",
             Self::GroupedColumn => "多系列分组柱状图",
             Self::GroupedBar => "多系列分组条形图",
+            Self::GroupedColumnError => "多系列分组柱状图 + 误差",
+            Self::GroupedBarError => "多系列分组条形图 + 误差",
+            Self::GroupedColumnErrorScatter => "多系列分组柱状图 + 误差 + 散点",
+            Self::GroupedBarErrorScatter => "多系列分组条形图 + 误差 + 散点",
+            Self::GroupedColumnErrorLine => "多系列分组柱状图 + 误差 + 折线",
+            Self::GroupedColumnErrorLineSymbol => "多系列分组柱状图 + 误差 + 折线 + 符号",
+            Self::GroupedBarErrorLine => "多系列分组条形图 + 误差 + 折线",
+            Self::GroupedBarErrorLineSymbol => "多系列分组条形图 + 误差 + 折线 + 符号",
+            Self::GroupedColumnErrorScatterLine => "多系列分组柱状图 + 误差 + 散点 + 折线",
+            Self::GroupedColumnErrorScatterLineSymbol => {
+                "多系列分组柱状图 + 误差 + 散点 + 折线 + 符号"
+            }
+            Self::GroupedBarErrorScatterLine => "多系列分组条形图 + 误差 + 散点 + 折线",
+            Self::GroupedBarErrorScatterLineSymbol => {
+                "多系列分组条形图 + 误差 + 散点 + 折线 + 符号"
+            }
+            Self::GroupedLine => "多系列分组折线图",
+            Self::GroupedLineSymbol => "多系列分组折线图 + 符号",
+            Self::GroupedLineErrorY => "多系列分组折线图 + Y 误差",
+            Self::GroupedLineErrorX => "多系列分组折线图 + X 误差",
+            Self::GroupedLineErrorXY => "多系列分组折线图 + XY 误差",
+            Self::GroupedHorizontalStep => "多系列分组水平阶跃图",
+            Self::GroupedVerticalStep => "多系列分组垂直阶跃图",
+            Self::GroupedSpline => "多系列分组样条图",
+            Self::GroupedHorizontalStepSymbol => "多系列分组水平阶跃图 + 符号",
+            Self::GroupedVerticalStepSymbol => "多系列分组垂直阶跃图 + 符号",
+            Self::GroupedSplineSymbol => "多系列分组样条图 + 符号",
+            Self::GroupedScatter => "多系列分组散点图",
+            Self::GroupedScatterErrorY => "多系列分组散点图 + Y 误差",
+            Self::GroupedScatterErrorX => "多系列分组散点图 + X 误差",
+            Self::GroupedScatterErrorXY => "多系列分组散点图 + XY 误差",
+            Self::GroupedScatterLine => "多系列分组散点图 + 折线",
+            Self::GroupedScatterErrorYLine => "多系列分组散点图 + Y 误差 + 折线",
+            Self::GroupedScatterErrorXLine => "多系列分组散点图 + X 误差 + 折线",
+            Self::GroupedScatterErrorXYLine => "多系列分组散点图 + XY 误差 + 折线",
+            Self::GroupedRug => "多系列分组 Rug 图",
+            Self::BumpChart => "排名变化图",
+            Self::MosaicPlot => "马赛克图",
+            Self::Streamgraph => "河流图",
+            Self::FunnelChart => "漏斗图",
+            Self::PyramidChart => "金字塔图",
+            Self::GaugeChart => "仪表盘图",
+            Self::GroupedArea => "多系列分组面积图",
+            Self::GroupedAreaLine => "多系列分组面积图 + 折线",
+            Self::GroupedAreaLineSymbol => "多系列分组面积图 + 折线 + 符号",
+            Self::GroupedAreaScatter => "多系列分组面积图 + 散点",
+            Self::GroupedAreaScatterLine => "多系列分组面积图 + 散点 + 折线",
             Self::Rug => "边缘刻度图",
         }
     }
@@ -1610,10 +2243,14 @@ impl GraphType {
             Self::Bar => "gpui-plot-test-bar",
             Self::BarError => "gpui-plot-test-bar-error",
             Self::BarLine => "gpui-plot-test-bar-line",
+            Self::BarLineSymbol => "gpui-plot-test-bar-line-symbol",
             Self::ColumnLine => "gpui-plot-test-column-line",
+            Self::ColumnLineSymbol => "gpui-plot-test-column-line-symbol",
             Self::DoubleY => "gpui-plot-test-double-y",
             Self::StackedColumnLine => "gpui-plot-test-stacked-column-line",
+            Self::StackedColumnLineSymbol => "gpui-plot-test-stacked-column-line-symbol",
             Self::GroupedColumnLine => "gpui-plot-test-grouped-column-line",
+            Self::GroupedColumnLineSymbol => "gpui-plot-test-grouped-column-line-symbol",
             Self::Interval => "gpui-plot-test-interval",
             Self::GanttProgress => "gpui-plot-test-gantt-progress",
             Self::FloatingColumnScatter => "gpui-plot-test-floating-column-scatter",
@@ -1622,18 +2259,42 @@ impl GraphType {
             Self::FloatingColumnError => "gpui-plot-test-floating-column-error",
             Self::FloatingColumnLabel => "gpui-plot-test-floating-column-label",
             Self::GroupedBarLine => "gpui-plot-test-grouped-bar-line",
+            Self::GroupedBarLineSymbol => "gpui-plot-test-grouped-bar-line-symbol",
             Self::StackedBarLine => "gpui-plot-test-stacked-bar-line",
+            Self::StackedBarLineSymbol => "gpui-plot-test-stacked-bar-line-symbol",
             Self::GroupedBarScatter => "gpui-plot-test-grouped-bar-scatter",
+            Self::GroupedBarScatterLine => "gpui-plot-test-grouped-bar-scatter-line",
+            Self::GroupedBarScatterLineSymbol => "gpui-plot-test-grouped-bar-scatter-line-symbol",
             Self::StackedBarScatter => "gpui-plot-test-stacked-bar-scatter",
+            Self::StackedBarScatterLine => "gpui-plot-test-stacked-bar-scatter-line",
+            Self::StackedBarScatterLineSymbol => "gpui-plot-test-stacked-bar-scatter-line-symbol",
             Self::GroupedColumnScatter => "gpui-plot-test-grouped-column-scatter",
+            Self::GroupedColumnScatterLine => "gpui-plot-test-grouped-column-scatter-line",
+            Self::GroupedColumnScatterLineSymbol => {
+                "gpui-plot-test-grouped-column-scatter-line-symbol"
+            }
             Self::StackedColumnScatter => "gpui-plot-test-stacked-column-scatter",
+            Self::StackedColumnScatterLine => "gpui-plot-test-stacked-column-scatter-line",
+            Self::StackedColumnScatterLineSymbol => {
+                "gpui-plot-test-stacked-column-scatter-line-symbol"
+            }
             Self::ColumnScatter => "gpui-plot-test-column-scatter",
+            Self::ColumnScatterLine => "gpui-plot-test-column-scatter-line",
+            Self::ColumnScatterLineSymbol => "gpui-plot-test-column-scatter-line-symbol",
             Self::BarScatter => "gpui-plot-test-bar-scatter",
+            Self::BarScatterLine => "gpui-plot-test-bar-scatter-line",
+            Self::BarScatterLineSymbol => "gpui-plot-test-bar-scatter-line-symbol",
             Self::ColumnError => "gpui-plot-test-column-error",
             Self::BarLabel => "gpui-plot-test-bar-label",
             Self::PolarBubble => "gpui-plot-test-polar-bubble",
             Self::Raincloud => "gpui-plot-test-raincloud",
+            Self::RaincloudMean => "gpui-plot-test-raincloud-mean",
+            Self::RaincloudOutliers => "gpui-plot-test-raincloud-outliers",
+            Self::RaincloudMeanOutliers => "gpui-plot-test-raincloud-mean-outliers",
             Self::GroupedRaincloud => "gpui-plot-test-grouped-raincloud",
+            Self::GroupedRaincloudMean => "gpui-plot-test-grouped-raincloud-mean",
+            Self::GroupedRaincloudOutliers => "gpui-plot-test-grouped-raincloud-outliers",
+            Self::GroupedRaincloudMeanOutliers => "gpui-plot-test-grouped-raincloud-mean-outliers",
             Self::StackedBars3D100 => "gpui-plot-test-stacked-bars-3d-100",
             Self::StackedArea3D => "gpui-plot-test-stacked-area-3d",
             Self::StackedArea3D100 => "gpui-plot-test-stacked-area-3d-100",
@@ -1681,6 +2342,7 @@ impl GraphType {
             Self::BoxOutliersViolinScatter => "gpui-plot-test-box-outliers-violin-scatter",
             Self::BoxMeanOutliersViolinScatter => "gpui-plot-test-box-mean-outliers-violin-scatter",
             Self::ProbabilityPlot => "gpui-plot-test-probability-plot",
+            Self::GroupedProbabilityPlot => "gpui-plot-test-grouped-probability-plot",
             Self::Parallel => "gpui-plot-test-parallel",
             Self::RowLine => "gpui-plot-test-row-line",
             Self::Andrews => "gpui-plot-test-andrews",
@@ -1752,13 +2414,46 @@ impl GraphType {
             Self::Area => "gpui-plot-test-area",
             Self::FilledArea => "gpui-plot-test-filled-area",
             Self::Histogram => "gpui-plot-test-histogram",
+            Self::GroupedHistogram => "gpui-plot-test-grouped-histogram",
+            Self::HistogramBox => "gpui-plot-test-histogram-box",
+            Self::HistogramBoxMean => "gpui-plot-test-histogram-box-mean",
+            Self::HistogramBoxOutliers => "gpui-plot-test-histogram-box-outliers",
+            Self::HistogramBoxMeanOutliers => "gpui-plot-test-histogram-box-mean-outliers",
+            Self::HistogramBoxViolin => "gpui-plot-test-histogram-box-violin",
+            Self::HistogramBoxMeanViolin => "gpui-plot-test-histogram-box-mean-violin",
+            Self::HistogramBoxViolinOutliers => "gpui-plot-test-histogram-box-violin-outliers",
+            Self::HistogramBoxMeanViolinOutliers => {
+                "gpui-plot-test-histogram-box-mean-violin-outliers"
+            }
+            Self::HistogramBoxScatter => "gpui-plot-test-histogram-box-scatter",
+            Self::HistogramBoxMeanScatter => "gpui-plot-test-histogram-box-mean-scatter",
+            Self::HistogramBoxScatterOutliers => "gpui-plot-test-histogram-box-scatter-outliers",
+            Self::HistogramBoxMeanScatterOutliers => {
+                "gpui-plot-test-histogram-box-mean-scatter-outliers"
+            }
+            Self::HistogramBoxViolinScatter => "gpui-plot-test-histogram-box-violin-scatter",
+            Self::HistogramBoxMeanViolinScatter => {
+                "gpui-plot-test-histogram-box-mean-violin-scatter"
+            }
+            Self::HistogramBoxViolinScatterOutliers => {
+                "gpui-plot-test-histogram-box-violin-scatter-outliers"
+            }
+            Self::HistogramBoxMeanViolinScatterOutliers => {
+                "gpui-plot-test-histogram-box-mean-violin-scatter-outliers"
+            }
             Self::HistogramDistribution => "gpui-plot-test-histogram-distribution",
             Self::ErrorBand => "gpui-plot-test-error-band",
             Self::Violin => "gpui-plot-test-violin",
+            Self::GroupedViolin => "gpui-plot-test-grouped-violin",
+            Self::GroupedViolinScatter => "gpui-plot-test-grouped-violin-scatter",
             Self::Beeswarm => "gpui-plot-test-beeswarm",
+            Self::GroupedBeeswarm => "gpui-plot-test-grouped-beeswarm",
             Self::Pareto => "gpui-plot-test-pareto",
+            Self::GroupedPareto => "gpui-plot-test-grouped-pareto",
             Self::Cdf => "gpui-plot-test-cdf",
+            Self::GroupedCdf => "gpui-plot-test-grouped-cdf",
             Self::SymmetryPlot => "gpui-plot-test-symmetry",
+            Self::GroupedSymmetryPlot => "gpui-plot-test-grouped-symmetry",
             Self::Treemap => "gpui-plot-test-treemap",
             Self::Sunburst => "gpui-plot-test-sunburst",
             Self::Sankey => "gpui-plot-test-sankey",
@@ -1774,8 +2469,22 @@ impl GraphType {
             Self::SmithChart => "gpui-plot-test-smith",
             Self::Durov => "gpui-plot-test-durov",
             Self::QQPlot => "gpui-plot-test-qq-plot",
+            Self::GroupedQQPlot => "gpui-plot-test-grouped-qq-plot",
+            Self::KaplanMeier => "gpui-plot-test-kaplan-meier",
+            Self::KaplanMeierCensored => "gpui-plot-test-kaplan-meier-censored",
+            Self::KaplanMeierConfidence => "gpui-plot-test-kaplan-meier-confidence",
+            Self::KaplanMeierConfidenceCensored => {
+                "gpui-plot-test-kaplan-meier-confidence-censored"
+            }
+            Self::KaplanMeierGrouped => "gpui-plot-test-kaplan-meier-grouped",
+            Self::KaplanMeierGroupedCensored => "gpui-plot-test-kaplan-meier-grouped-censored",
+            Self::KaplanMeierGroupedConfidence => "gpui-plot-test-kaplan-meier-grouped-confidence",
+            Self::KaplanMeierGroupedConfidenceCensored => {
+                "gpui-plot-test-kaplan-meier-grouped-confidence-censored"
+            }
             Self::Ridgeline => "gpui-plot-test-ridgeline",
             Self::DensityDots => "gpui-plot-test-density-dots",
+            Self::GroupedDensityDots => "gpui-plot-test-grouped-density-dots",
             Self::Pie => "gpui-plot-test-pie",
             Self::Pie3D => "gpui-plot-test-pie-3d",
             Self::Donut3D => "gpui-plot-test-donut-3d",
@@ -1785,6 +2494,55 @@ impl GraphType {
             Self::Span => "gpui-plot-test-span",
             Self::GroupedColumn => "gpui-plot-test-grouped-column",
             Self::GroupedBar => "gpui-plot-test-grouped-bar",
+            Self::GroupedColumnError => "gpui-plot-test-grouped-column-error",
+            Self::GroupedBarError => "gpui-plot-test-grouped-bar-error",
+            Self::GroupedColumnErrorScatter => "gpui-plot-test-grouped-column-error-scatter",
+            Self::GroupedBarErrorScatter => "gpui-plot-test-grouped-bar-error-scatter",
+            Self::GroupedColumnErrorLine => "gpui-plot-test-grouped-column-error-line",
+            Self::GroupedColumnErrorLineSymbol => "gpui-plot-test-grouped-column-error-line-symbol",
+            Self::GroupedBarErrorLine => "gpui-plot-test-grouped-bar-error-line",
+            Self::GroupedBarErrorLineSymbol => "gpui-plot-test-grouped-bar-error-line-symbol",
+            Self::GroupedColumnErrorScatterLine => {
+                "gpui-plot-test-grouped-column-error-scatter-line"
+            }
+            Self::GroupedColumnErrorScatterLineSymbol => {
+                "gpui-plot-test-grouped-column-error-scatter-line-symbol"
+            }
+            Self::GroupedBarErrorScatterLine => "gpui-plot-test-grouped-bar-error-scatter-line",
+            Self::GroupedBarErrorScatterLineSymbol => {
+                "gpui-plot-test-grouped-bar-error-scatter-line-symbol"
+            }
+            Self::GroupedLine => "gpui-plot-test-grouped-line",
+            Self::GroupedLineSymbol => "gpui-plot-test-grouped-line-symbol",
+            Self::GroupedLineErrorY => "gpui-plot-test-grouped-line-error-y",
+            Self::GroupedLineErrorX => "gpui-plot-test-grouped-line-error-x",
+            Self::GroupedLineErrorXY => "gpui-plot-test-grouped-line-error-xy",
+            Self::GroupedHorizontalStep => "gpui-plot-test-grouped-horizontal-step",
+            Self::GroupedVerticalStep => "gpui-plot-test-grouped-vertical-step",
+            Self::GroupedSpline => "gpui-plot-test-grouped-spline",
+            Self::GroupedHorizontalStepSymbol => "gpui-plot-test-grouped-horizontal-step-symbol",
+            Self::GroupedVerticalStepSymbol => "gpui-plot-test-grouped-vertical-step-symbol",
+            Self::GroupedSplineSymbol => "gpui-plot-test-grouped-spline-symbol",
+            Self::GroupedScatter => "gpui-plot-test-grouped-scatter",
+            Self::GroupedScatterErrorY => "gpui-plot-test-grouped-scatter-error-y",
+            Self::GroupedScatterErrorX => "gpui-plot-test-grouped-scatter-error-x",
+            Self::GroupedScatterErrorXY => "gpui-plot-test-grouped-scatter-error-xy",
+            Self::GroupedScatterLine => "gpui-plot-test-grouped-scatter-line",
+            Self::GroupedScatterErrorYLine => "gpui-plot-test-grouped-scatter-error-y-line",
+            Self::GroupedScatterErrorXLine => "gpui-plot-test-grouped-scatter-error-x-line",
+            Self::GroupedScatterErrorXYLine => "gpui-plot-test-grouped-scatter-error-xy-line",
+            Self::GroupedRug => "gpui-plot-test-grouped-rug",
+            Self::BumpChart => "gpui-plot-test-bump-chart",
+            Self::MosaicPlot => "gpui-plot-test-mosaic-plot",
+            Self::Streamgraph => "gpui-plot-test-streamgraph",
+            Self::FunnelChart => "gpui-plot-test-funnel-chart",
+            Self::PyramidChart => "gpui-plot-test-pyramid-chart",
+            Self::GaugeChart => "gpui-plot-test-gauge-chart",
+            Self::GroupedArea => "gpui-plot-test-grouped-area",
+            Self::GroupedAreaLine => "gpui-plot-test-grouped-area-line",
+            Self::GroupedAreaLineSymbol => "gpui-plot-test-grouped-area-line-symbol",
+            Self::GroupedAreaScatter => "gpui-plot-test-grouped-area-scatter",
+            Self::GroupedAreaScatterLine => "gpui-plot-test-grouped-area-scatter-line",
             Self::Rug => "gpui-plot-test-rug",
         }
     }
@@ -1802,11 +2560,27 @@ mod tests {
     #[test]
     fn catalog_is_stable_and_unique() {
         let mut ids = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
         for graph_type in GraphType::ALL {
             assert!(ids.insert(graph_type.element_id()));
+            assert!(names.insert(graph_type.name()));
             assert!(!graph_type.name().is_empty());
             assert!(!graph_type.description().is_empty());
         }
-        assert_eq!(GraphType::ALL.len(), 244);
+        assert_eq!(GraphType::ALL.len(), 345);
+    }
+
+    #[test]
+    fn catalog_covers_all_categories() {
+        let mut total = 0;
+        for category in GraphCategory::ALL {
+            let count = GraphType::ALL
+                .iter()
+                .filter(|graph_type| graph_type.category() == category)
+                .count();
+            assert!(count > 0, "category {} is empty", category.name());
+            total += count;
+        }
+        assert_eq!(total, GraphType::ALL.len());
     }
 }

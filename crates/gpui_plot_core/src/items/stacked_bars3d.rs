@@ -5,7 +5,7 @@ use emath::pos2;
 
 use crate::{
     bounds::PlotBounds,
-    item::PlotItem,
+    item::{PlotHit, PlotItem},
     matrix::Matrix,
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
@@ -84,6 +84,74 @@ impl PlotItem for StackedBars3D {
 
     fn bounds(&self) -> Option<PlotBounds> {
         None
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let rows = self.matrix.rows();
+        let columns = self.matrix.columns();
+        if rows == 0 || columns == 0 {
+            return None;
+        }
+        let rect = transform.rect();
+        let scale = rect.width().min(rect.height()) * 0.34;
+        let (camera_yaw, camera_pitch) = transform.camera();
+        let yaw = self.yaw + camera_yaw;
+        let pitch = self.pitch + camera_pitch;
+        let mut closest: Option<(f32, usize, usize, f64, crate::PlotPoint, emath::Pos2)> = None;
+        for column in 0..columns {
+            let x = self.matrix.x.get(column).copied().unwrap_or(column as f64);
+            let mut base = 0.0;
+            for row in 0..rows {
+                let Some(value) = self
+                    .matrix
+                    .z
+                    .get(row)
+                    .and_then(|values| values.get(column))
+                    .copied()
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                else {
+                    continue;
+                };
+                let top = base + value;
+                let Some((sx, sy, _)) = project_xyz(
+                    &self.matrix,
+                    x,
+                    0.0,
+                    (base + top) * 0.5,
+                    rect,
+                    scale,
+                    yaw,
+                    pitch,
+                ) else {
+                    base = top;
+                    continue;
+                };
+                let screen = emath::pos2(sx, sy);
+                let distance = cursor.distance(screen);
+                if distance <= radius && closest.as_ref().is_none_or(|current| distance < current.0)
+                {
+                    closest = Some((
+                        distance,
+                        row,
+                        column,
+                        value,
+                        crate::PlotPoint::new(x, row as f64),
+                        screen,
+                    ));
+                }
+                base = top;
+            }
+        }
+        closest.map(|(_, row, column, value, point, screen)| PlotHit {
+            point,
+            screen,
+            label: format!("row {} col {}: {:.2}", row + 1, column + 1, value),
+        })
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {

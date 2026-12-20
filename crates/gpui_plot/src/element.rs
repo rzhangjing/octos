@@ -119,14 +119,18 @@ impl Element for PlotElement {
             return;
         };
         let view = window.current_view();
-        let plot_rect = paint::plot_area(bounds);
+        let plot_rect = paint::plot_area(bounds, paint::heading_extra_top(&self.plot));
         let interactions = self.plot.interactions;
         let has_3d = self.plot.items.iter().any(|item| item.is_3d());
         let on_selection = self.plot.on_selection.clone();
+        let on_legend_toggle = self.plot.on_legend_toggle.clone();
+        let on_bounds_change = self.plot.on_bounds_change.clone();
 
         window.on_mouse_event({
             let memory = memory.clone();
             let hitbox = hitbox.clone();
+            let on_legend_toggle = on_legend_toggle.clone();
+            let on_bounds_change = on_bounds_change.clone();
             move |event: &MouseDownEvent, _phase, window, cx| {
                 if !hitbox.is_hovered(window) {
                     return;
@@ -145,21 +149,32 @@ impl Element for PlotElement {
                         })
                         .map(|(_, index)| *index);
                     if let Some(index) = legend_hit {
+                        if !state.should_toggle_legend(screen) {
+                            return;
+                        }
                         state.toggle_hidden(index);
+                        let hidden = state.is_hidden(index);
                         state.drag = None;
                         drop(state);
+                        if let Some(callback) = &on_legend_toggle {
+                            callback(index, hidden);
+                        }
                         cx.notify(view);
                         return;
                     }
                 }
                 if event.button == MouseButton::Left {
                     if event.click_count >= 2 && interactions.reset {
-                        state.bounds = state.initial_bounds;
+                        let reset = state.initial_bounds;
+                        state.bounds = reset;
                         state.camera_yaw = 0.0;
                         state.camera_pitch = 0.0;
                         state.selection = None;
                         state.drag = None;
                         drop(state);
+                        if let Some(callback) = &on_bounds_change {
+                            callback(reset);
+                        }
                         cx.notify(view);
                         return;
                     }
@@ -273,6 +288,7 @@ impl Element for PlotElement {
         window.on_mouse_event({
             let memory = memory.clone();
             let on_selection = on_selection.clone();
+            let on_bounds_change = on_bounds_change.clone();
             move |_event: &MouseUpEvent, _phase, _window, cx| {
                 let drag = {
                     let mut state = memory.borrow_mut();
@@ -286,7 +302,11 @@ impl Element for PlotElement {
                         let transform = PlotTransform::new(state_bounds, plot_rect);
                         let a = transform.plot_from_screen(start);
                         let b = transform.plot_from_screen(current);
-                        memory.borrow_mut().bounds = PlotBounds::new(a.x, b.x, a.y, b.y);
+                        let zoomed = PlotBounds::new(a.x, b.x, a.y, b.y);
+                        memory.borrow_mut().bounds = zoomed;
+                        if let Some(callback) = &on_bounds_change {
+                            callback(zoomed);
+                        }
                     }
                     cx.notify(view);
                 } else if let Some(DragState::Select { start, current }) = drag {
@@ -306,6 +326,18 @@ impl Element for PlotElement {
                     }
                     cx.notify(view);
                 } else if drag.is_some() {
+                    if let Some(DragState::Pan { start_bounds, .. }) = drag {
+                        let current = memory.borrow().bounds;
+                        if (current.min_x - start_bounds.min_x).abs() > f64::EPSILON
+                            || (current.max_x - start_bounds.max_x).abs() > f64::EPSILON
+                            || (current.min_y - start_bounds.min_y).abs() > f64::EPSILON
+                            || (current.max_y - start_bounds.max_y).abs() > f64::EPSILON
+                        {
+                            if let Some(callback) = &on_bounds_change {
+                                callback(current);
+                            }
+                        }
+                    }
                     cx.notify(view);
                 }
             }
@@ -313,6 +345,7 @@ impl Element for PlotElement {
 
         window.on_mouse_event({
             let memory = memory.clone();
+            let on_bounds_change = on_bounds_change.clone();
             move |event: &ScrollEvent, _phase, window, cx| {
                 if !interactions.scroll_zoom || !hitbox.is_hovered(window) {
                     return;
@@ -336,7 +369,11 @@ impl Element for PlotElement {
                     anchor.y - (anchor.y - old.min_y) / factor,
                     anchor.y + (old.max_y - anchor.y) / factor,
                 );
+                let zoomed = state.bounds;
                 drop(state);
+                if let Some(callback) = &on_bounds_change {
+                    callback(zoomed);
+                }
                 cx.notify(view);
             }
         });

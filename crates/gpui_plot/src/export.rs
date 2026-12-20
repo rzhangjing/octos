@@ -6,7 +6,12 @@ use ecolor::Color32;
 use emath::{Rect, pos2};
 use gpui_plot_core::{PlotShape, PlotStroke, PlotTransform, TextAlign};
 
-use crate::{Plot, axis::ticks, legend::LegendPosition, theme::PlotTheme};
+use crate::{
+    Plot,
+    axis::ticks,
+    legend::{LegendOrientation, LegendPosition},
+    theme::PlotTheme,
+};
 
 /// 将 Plot 导出为 SVG。
 pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
@@ -14,7 +19,9 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
     let height = height.max(64.0);
     let left = 58.0;
     let right = 20.0;
-    let top = 26.0;
+    let top = 26.0
+        + if plot.title.is_some() { 18.0 } else { 0.0 }
+        + if plot.subtitle.is_some() { 16.0 } else { 0.0 };
     let bottom = 44.0;
     let area = Rect::from_min_max(
         pos2(left, top),
@@ -23,7 +30,19 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
             (height - bottom).max(top + 1.0),
         ),
     );
-    let bounds = plot.initial_bounds();
+    let mut bounds = plot.initial_bounds();
+    if let Some(shared_x) = &plot.shared_x {
+        if let Ok(shared) = shared_x.lock() {
+            bounds.min_x = shared.min_x;
+            bounds.max_x = shared.max_x;
+        }
+    }
+    if let Some(shared_y) = &plot.shared_y {
+        if let Ok(shared) = shared_y.lock() {
+            bounds.min_y = shared.min_y;
+            bounds.max_y = shared.max_y;
+        }
+    }
     let transform = PlotTransform::new(bounds, area);
     let theme = plot.theme;
     let mut output = String::new();
@@ -36,6 +55,25 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
         "<rect width=\"100%\" height=\"100%\" fill=\"{}\"/>",
         hex(theme.background)
     );
+    if let Some(title) = plot.title.as_deref() {
+        let _ = write!(
+            output,
+            "<text x=\"{:.2}\" y=\"18\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"14\" fill=\"{}\">{}</text>",
+            width * 0.5,
+            hex(theme.foreground),
+            escape(title)
+        );
+    }
+    if let Some(subtitle) = plot.subtitle.as_deref() {
+        let _ = write!(
+            output,
+            "<text x=\"{:.2}\" y=\"{}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"{}\">{}</text>",
+            width * 0.5,
+            if plot.title.is_some() { 35.0 } else { 18.0 },
+            hex(theme.foreground),
+            escape(subtitle)
+        );
+    }
     let _ = write!(
         output,
         "<clipPath id=\"gpui-plot-area\"><rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\"/></clipPath>",
@@ -141,7 +179,19 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
         output.push_str(&shape_to_svg(shape));
     }
     for overlay in &plot.overlays {
-        let overlay_bounds = overlay.initial_bounds();
+        let mut overlay_bounds = overlay.initial_bounds();
+        if let Some(shared_x) = &overlay.shared_x {
+            if let Ok(shared) = shared_x.lock() {
+                overlay_bounds.min_x = shared.min_x;
+                overlay_bounds.max_x = shared.max_x;
+            }
+        }
+        if let Some(shared_y) = &overlay.shared_y {
+            if let Ok(shared) = shared_y.lock() {
+                overlay_bounds.min_y = shared.min_y;
+                overlay_bounds.max_y = shared.max_y;
+            }
+        }
         let overlay_transform = PlotTransform::new(overlay_bounds, area);
         let mut overlay_shapes = Vec::new();
         for item in &overlay.items {
@@ -295,14 +345,30 @@ fn legend_to_svg(plot: &Plot, area: Rect, theme: PlotTheme) -> String {
     let row = 17.0;
     let padding = 7.0;
     let swatch = 10.0;
-    let width = entries
+    let entry_gap = 12.0;
+    let title = plot.legend.title.as_deref();
+    let title_width = title.map(|title| title.len() as f32 * 6.5).unwrap_or(0.0);
+    let text_width = entries
         .iter()
         .map(|(name, _)| name.len() as f32 * 6.5)
-        .fold(0.0_f32, f32::max)
-        + padding * 2.0
-        + swatch
-        + 6.0;
-    let height = padding * 2.0 + row * entries.len() as f32;
+        .fold(0.0_f32, f32::max);
+    let horizontal = plot.legend.orientation == LegendOrientation::Horizontal;
+    let content_width = if horizontal {
+        padding * 2.0
+            + entries.len() as f32 * (swatch + 6.0 + text_width)
+            + entries.len().saturating_sub(1) as f32 * entry_gap
+    } else {
+        padding * 2.0 + swatch + 6.0 + text_width
+    };
+    let width = content_width.max(padding * 2.0 + title_width);
+    let title_height = if title.is_some() { row + 2.0 } else { 0.0 };
+    let height = padding * 2.0
+        + title_height
+        + if horizontal {
+            row
+        } else {
+            row * entries.len() as f32
+        };
     let margin = 8.0;
     let (x, y) = match plot.legend.position {
         LegendPosition::TopLeft => (area.min.x + margin, area.min.y + margin),
@@ -319,19 +385,38 @@ fn legend_to_svg(plot: &Plot, area: Rect, theme: PlotTheme) -> String {
         hex(theme.background),
         hex(theme.axis)
     );
+    if let Some(title) = title {
+        let _ = write!(
+            output,
+            "<text x=\"{:.2}\" y=\"{:.2}\" dominant-baseline=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"{}\">{}</text>",
+            x + padding,
+            y + padding + row * 0.5,
+            hex(theme.foreground),
+            escape(title)
+        );
+    }
     for (index, (name, color)) in entries.iter().enumerate() {
-        let cy = y + padding + row * index as f32 + row * 0.5;
+        let entry_x = if horizontal {
+            x + padding + index as f32 * (swatch + 6.0 + text_width + entry_gap)
+        } else {
+            x + padding
+        };
+        let cy = if horizontal {
+            y + padding + title_height + row * 0.5
+        } else {
+            y + padding + title_height + row * index as f32 + row * 0.5
+        };
         let _ = write!(
             output,
             "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{swatch:.2}\" height=\"{swatch:.2}\" fill=\"{}\"/>",
-            x + padding,
+            entry_x,
             cy - swatch * 0.5,
             hex(*color)
         );
         let _ = write!(
             output,
             "<text x=\"{:.2}\" y=\"{cy:.2}\" dominant-baseline=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"{}\">{}</text>",
-            x + padding + swatch + 6.0,
+            entry_x + swatch + 6.0,
             hex(theme.foreground),
             escape(name)
         );
@@ -362,7 +447,7 @@ fn stroke_opacity(stroke: PlotStroke) -> String {
     }
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -372,7 +457,7 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Line, Plot, PlotBounds, PlotPoint, PlotPoints};
+    use crate::{Legend, Line, Plot, PlotBounds, PlotPoint, PlotPoints};
 
     #[test]
     fn exports_shapes_and_axes() {
@@ -392,5 +477,27 @@ mod tests {
         assert!(output.contains("<polyline"));
         assert!(output.contains("line"));
         assert!(output.ends_with("</svg>"));
+    }
+
+    #[test]
+    fn exports_plot_and_legend_titles() {
+        let plot = Plot::new("titles")
+            .title("Main Title")
+            .subtitle("Plot Subtitle")
+            .legend(Legend::top_left().title("Legend Title"))
+            .build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 1.0, 0.0, 1.0));
+                ui.line(
+                    Line::new(PlotPoints::from(vec![
+                        PlotPoint::new(0.0, 0.0),
+                        PlotPoint::new(1.0, 1.0),
+                    ]))
+                    .name("line"),
+                );
+            });
+        let output = svg(&plot, 640.0, 480.0);
+        assert!(output.contains("Main Title"));
+        assert!(output.contains("Plot Subtitle"));
+        assert!(output.contains("Legend Title"));
     }
 }

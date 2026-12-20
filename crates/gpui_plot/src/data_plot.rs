@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use ecolor::Color32;
 use gpui_plot_core::{
-    ColumnRef, ColumnRole, DataTable, GraphType, Mapping, Matrix, PlotBounds, PlotPoint,
-    PlotPoints,
+    ColumnRef, ColumnRole, DataTable, GraphType, ImageData, Mapping, Matrix, PlotBounds, PlotPoint,
+    PlotPoints, TextAlign,
     items::{
         alluvial::Alluvial,
         andrews::Andrews,
@@ -42,19 +42,22 @@ use gpui_plot_core::{
         pie::Pie,
         pie3d::Pie3D,
         piper::Piper,
+        plot_image::PlotImage,
         points::Points,
         polar::PolarLine,
         polar_bar::PolarBar,
         polar_bubble::PolarBubble,
         polar_contour::PolarContour,
         polar_heatmap::PolarHeatmap,
+        polygon::Polygon,
         qq_plot::QQPlot,
         radar::Radar,
+        reference::{HLine, Span, VLine},
         ribbon3d::Ribbon3D,
         ridgeline::Ridgeline,
         right_axis::RightAxis,
         row_line::RowLine,
-        rug::Rug,
+        rug::{Rug, RugAxis},
         sankey::Sankey,
         scatter3d::Scatter3D,
         smith::SmithChart,
@@ -69,6 +72,7 @@ use gpui_plot_core::{
         surface3d::Surface3D,
         ternary::Ternary,
         ternary3d::Ternary3D,
+        text::Text,
         treemap::Treemap,
         vector3d::{Vector3, Vector3D},
         violin::Violin,
@@ -78,7 +82,7 @@ use gpui_plot_core::{
     },
 };
 
-use crate::{Plot, PlotElement, PlotUi};
+use crate::{Plot, PlotElement, PlotTheme, PlotUi};
 
 /// 从表格构建数据图。
 pub struct DataPlot {
@@ -86,6 +90,7 @@ pub struct DataPlot {
     graph_type: GraphType,
     table: Option<Arc<DataTable>>,
     matrix: Option<Arc<Matrix>>,
+    image: Option<Arc<ImageData>>,
     mapping: Mapping,
     lower: Option<ColumnRef>,
     upper: Option<ColumnRef>,
@@ -102,6 +107,7 @@ impl DataPlot {
             graph_type,
             table: None,
             matrix: None,
+            image: None,
             mapping: Mapping::new(),
             lower: None,
             upper: None,
@@ -126,6 +132,12 @@ impl DataPlot {
     /// 设置矩阵数据。
     pub fn from_matrix(mut self, matrix: impl Into<Arc<Matrix>>) -> Self {
         self.matrix = Some(matrix.into());
+        self
+    }
+
+    /// 设置图像数据。
+    pub fn from_image(mut self, image: impl Into<Arc<ImageData>>) -> Self {
+        self.image = Some(image.into());
         self
     }
 
@@ -253,6 +265,52 @@ impl DataPlot {
         (0..len).map(|index| index as f64).collect()
     }
 
+    fn grouped_error_columns(
+        &self,
+        table: &DataTable,
+        series_count: usize,
+    ) -> Result<Vec<Vec<f64>>, String> {
+        let error_columns = table
+            .columns
+            .iter()
+            .filter(|column| column.role == ColumnRole::ErrorY && !column.values.is_empty())
+            .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+            .collect::<Vec<_>>();
+        if error_columns.is_empty() {
+            return Err("grouped error bars require an ErrorY column".into());
+        }
+        if error_columns.len() == series_count {
+            Ok(error_columns)
+        } else if error_columns.len() == 1 {
+            Ok(vec![error_columns[0].clone(); series_count])
+        } else {
+            Err("grouped error bars require one ErrorY column or one per Y series".into())
+        }
+    }
+
+    fn grouped_error_x_columns(
+        &self,
+        table: &DataTable,
+        series_count: usize,
+    ) -> Result<Vec<Vec<f64>>, String> {
+        let error_columns = table
+            .columns
+            .iter()
+            .filter(|column| column.role == ColumnRole::ErrorX && !column.values.is_empty())
+            .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+            .collect::<Vec<_>>();
+        if error_columns.is_empty() {
+            return Err("grouped error bars require an ErrorX column".into());
+        }
+        if error_columns.len() == series_count {
+            Ok(error_columns)
+        } else if error_columns.len() == 1 {
+            Ok(vec![error_columns[0].clone(); series_count])
+        } else {
+            Err("grouped error bars require one ErrorX column or one per Y series".into())
+        }
+    }
+
     fn points(&self, table: &DataTable) -> Option<PlotPoints> {
         let y = self.y_column(table)?;
         let x = self.x_column(table, y.len());
@@ -366,6 +424,23 @@ impl DataPlot {
                 })
                 .resolution(40)
                 .name(self.graph_type.name()),
+            );
+            return Ok(());
+        }
+        if self.graph_type == GraphType::PlotImage {
+            let image = self
+                .image
+                .clone()
+                .map(|image| (*image).clone())
+                .or_else(|| matrix.map(Matrix::to_image))
+                .ok_or("PlotImage requires image or matrix data")?;
+            plot.image(
+                PlotImage::new(
+                    PlotPoint::new(0.0, 0.0),
+                    image.width as f64,
+                    image.height as f64,
+                )
+                .image(image),
             );
             return Ok(());
         }
@@ -895,7 +970,7 @@ impl DataPlot {
                 }
                 plot.bar_chart(chart);
             }
-            GraphType::ColumnLine => {
+            GraphType::ColumnLine | GraphType::ColumnLineSymbol => {
                 let y_columns = table
                     .columns
                     .iter()
@@ -914,9 +989,15 @@ impl DataPlot {
                     .enumerate()
                     .map(|(index, value)| PlotPoint::new(index as f64 + 0.5, *value))
                     .collect::<Vec<_>>();
-                plot.line(Line::new(line).name("line"));
+                let mut line = Line::new(line).name("line");
+                if self.graph_type == GraphType::ColumnLineSymbol {
+                    line = line.markers(3.0);
+                }
+                plot.line(line);
             }
-            GraphType::ColumnScatter => {
+            GraphType::ColumnScatter
+            | GraphType::ColumnScatterLine
+            | GraphType::ColumnScatterLineSymbol => {
                 let y = self
                     .y_column(table)
                     .ok_or("ColumnScatter requires a Y column")?;
@@ -934,8 +1015,24 @@ impl DataPlot {
                     .map(|(x, y)| PlotPoint::new(x, y))
                     .collect::<Vec<_>>();
                 plot.points(Points::new(points).name("points"));
+                if matches!(
+                    self.graph_type,
+                    GraphType::ColumnScatterLine | GraphType::ColumnScatterLineSymbol
+                ) {
+                    let line = x
+                        .iter()
+                        .copied()
+                        .zip(y.iter().copied())
+                        .map(|(x, y)| PlotPoint::new(x, y))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("line");
+                    if self.graph_type == GraphType::ColumnScatterLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    plot.line(line);
+                }
             }
-            GraphType::BarScatter => {
+            GraphType::BarScatter | GraphType::BarScatterLine | GraphType::BarScatterLineSymbol => {
                 let y = self
                     .y_column(table)
                     .ok_or("BarScatter requires a Y column")?;
@@ -953,6 +1050,22 @@ impl DataPlot {
                     .map(|(x, y)| PlotPoint::new(y, x))
                     .collect::<Vec<_>>();
                 plot.points(Points::new(points).name("points"));
+                if matches!(
+                    self.graph_type,
+                    GraphType::BarScatterLine | GraphType::BarScatterLineSymbol
+                ) {
+                    let line = x
+                        .iter()
+                        .copied()
+                        .zip(y.iter().copied())
+                        .map(|(x, y)| PlotPoint::new(y, x))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("line");
+                    if self.graph_type == GraphType::BarScatterLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    plot.line(line);
+                }
             }
             GraphType::ColumnError => {
                 let y = self
@@ -1026,7 +1139,7 @@ impl DataPlot {
                     });
                 plot.overlay(overlay);
             }
-            GraphType::StackedColumnLine => {
+            GraphType::StackedColumnLine | GraphType::StackedColumnLineSymbol => {
                 let series = table
                     .columns
                     .iter()
@@ -1051,9 +1164,16 @@ impl DataPlot {
                     .enumerate()
                     .map(|(index, value)| PlotPoint::new(index as f64, value))
                     .collect::<Vec<_>>();
-                plot.line(Line::new(line).name("total"));
+                let mut line = Line::new(line).name("total");
+                if self.graph_type == GraphType::StackedColumnLineSymbol {
+                    line = line.markers(3.0);
+                }
+                plot.line(line);
             }
-            GraphType::GroupedColumnLine => {
+            GraphType::GroupedColumnLine
+            | GraphType::GroupedColumnLineSymbol
+            | GraphType::GroupedColumnErrorLine
+            | GraphType::GroupedColumnErrorLineSymbol => {
                 let series = table
                     .columns
                     .iter()
@@ -1072,15 +1192,37 @@ impl DataPlot {
                             .sum::<f64>()
                     })
                     .collect::<Vec<_>>();
-                plot.grouped_bar_chart(GroupedBarChart::new(series).name(self.graph_type.name()));
+                let errors = if matches!(
+                    self.graph_type,
+                    GraphType::GroupedColumnErrorLine | GraphType::GroupedColumnErrorLineSymbol
+                ) {
+                    self.grouped_error_columns(table, series.len())?
+                } else {
+                    Vec::new()
+                };
+                plot.grouped_bar_chart(
+                    GroupedBarChart::new(series)
+                        .errors(errors)
+                        .name(self.graph_type.name()),
+                );
                 let line = totals
                     .into_iter()
                     .enumerate()
                     .map(|(index, value)| PlotPoint::new(index as f64, value))
                     .collect::<Vec<_>>();
-                plot.line(Line::new(line).name("total"));
+                let mut line = Line::new(line).name("total");
+                if matches!(
+                    self.graph_type,
+                    GraphType::GroupedColumnLineSymbol | GraphType::GroupedColumnErrorLineSymbol
+                ) {
+                    line = line.markers(3.0);
+                }
+                plot.line(line);
             }
-            GraphType::GroupedBarLine => {
+            GraphType::GroupedBarLine
+            | GraphType::GroupedBarLineSymbol
+            | GraphType::GroupedBarErrorLine
+            | GraphType::GroupedBarErrorLineSymbol => {
                 let series = table
                     .columns
                     .iter()
@@ -1099,9 +1241,18 @@ impl DataPlot {
                             .sum::<f64>()
                     })
                     .collect::<Vec<_>>();
+                let errors = if matches!(
+                    self.graph_type,
+                    GraphType::GroupedBarErrorLine | GraphType::GroupedBarErrorLineSymbol
+                ) {
+                    self.grouped_error_columns(table, series.len())?
+                } else {
+                    Vec::new()
+                };
                 plot.grouped_bar_chart(
                     GroupedBarChart::new(series)
                         .horizontal(true)
+                        .errors(errors)
                         .name(self.graph_type.name()),
                 );
                 let line = totals
@@ -1109,9 +1260,622 @@ impl DataPlot {
                     .enumerate()
                     .map(|(index, value)| PlotPoint::new(value, index as f64 + 0.5))
                     .collect::<Vec<_>>();
-                plot.line(Line::new(line).name("total"));
+                let mut line = Line::new(line).name("total");
+                if matches!(
+                    self.graph_type,
+                    GraphType::GroupedBarLineSymbol | GraphType::GroupedBarErrorLineSymbol
+                ) {
+                    line = line.markers(3.0);
+                }
+                plot.line(line);
             }
-            GraphType::StackedBarLine => {
+            GraphType::GroupedLine
+            | GraphType::GroupedLineSymbol
+            | GraphType::GroupedHorizontalStep
+            | GraphType::GroupedVerticalStep
+            | GraphType::GroupedSpline
+            | GraphType::GroupedHorizontalStepSymbol
+            | GraphType::GroupedVerticalStepSymbol
+            | GraphType::GroupedSplineSymbol
+            | GraphType::GroupedLineErrorY
+            | GraphType::GroupedLineErrorX
+            | GraphType::GroupedLineErrorXY => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedLine requires Y columns".into());
+                }
+                let errors = if matches!(
+                    self.graph_type,
+                    GraphType::GroupedLineErrorY | GraphType::GroupedLineErrorXY
+                ) {
+                    self.grouped_error_columns(table, series.len())?
+                } else {
+                    Vec::new()
+                };
+                let errors_x = if matches!(
+                    self.graph_type,
+                    GraphType::GroupedLineErrorX | GraphType::GroupedLineErrorXY
+                ) {
+                    self.grouped_error_x_columns(table, series.len())?
+                } else {
+                    Vec::new()
+                };
+                for (series_index, values) in series.iter().enumerate() {
+                    let points = values
+                        .iter()
+                        .enumerate()
+                        .map(|(category, value)| PlotPoint::new(category as f64 + 0.5, *value))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(points).name(format!("series {}", series_index + 1));
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedLineSymbol
+                            | GraphType::GroupedHorizontalStepSymbol
+                            | GraphType::GroupedVerticalStepSymbol
+                            | GraphType::GroupedSplineSymbol
+                    ) {
+                        line = line.markers(3.0);
+                    }
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedHorizontalStep | GraphType::GroupedHorizontalStepSymbol
+                    ) {
+                        line = line.mode(LineMode::HorizontalStep);
+                    }
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedVerticalStep | GraphType::GroupedVerticalStepSymbol
+                    ) {
+                        line = line.mode(LineMode::VerticalStep);
+                    }
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedSpline | GraphType::GroupedSplineSymbol
+                    ) {
+                        line = line.mode(LineMode::Spline);
+                    }
+                    if let Some(error_values) = errors.get(series_index) {
+                        line = line.error_y(error_values.clone());
+                    }
+                    if let Some(error_values) = errors_x.get(series_index) {
+                        line = line.error_x(error_values.clone());
+                    }
+                    plot.line(line);
+                }
+            }
+            GraphType::GroupedScatter
+            | GraphType::GroupedScatterErrorY
+            | GraphType::GroupedScatterErrorX
+            | GraphType::GroupedScatterErrorXY
+            | GraphType::GroupedScatterLine
+            | GraphType::GroupedScatterErrorYLine
+            | GraphType::GroupedScatterErrorXLine
+            | GraphType::GroupedScatterErrorXYLine => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedScatter requires Y columns".into());
+                }
+                let errors_y = if matches!(
+                    self.graph_type,
+                    GraphType::GroupedScatterErrorY
+                        | GraphType::GroupedScatterErrorXY
+                        | GraphType::GroupedScatterErrorYLine
+                        | GraphType::GroupedScatterErrorXYLine
+                ) {
+                    self.grouped_error_columns(table, series.len())?
+                } else {
+                    Vec::new()
+                };
+                let errors_x = if matches!(
+                    self.graph_type,
+                    GraphType::GroupedScatterErrorX
+                        | GraphType::GroupedScatterErrorXY
+                        | GraphType::GroupedScatterErrorXLine
+                        | GraphType::GroupedScatterErrorXYLine
+                ) {
+                    self.grouped_error_x_columns(table, series.len())?
+                } else {
+                    Vec::new()
+                };
+                for (series_index, values) in series.iter().enumerate() {
+                    let points = values
+                        .iter()
+                        .enumerate()
+                        .map(|(category, value)| PlotPoint::new(category as f64 + 0.5, *value))
+                        .collect::<Vec<_>>();
+                    let line_points = points.clone();
+                    let mut points =
+                        Points::new(points).name(format!("series {}", series_index + 1));
+                    if let Some(error_values) = errors_y.get(series_index) {
+                        points = points.error_y(error_values.clone());
+                    }
+                    if let Some(error_values) = errors_x.get(series_index) {
+                        points = points.error_x(error_values.clone());
+                    }
+                    plot.points(points);
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedScatterLine
+                            | GraphType::GroupedScatterErrorYLine
+                            | GraphType::GroupedScatterErrorXLine
+                            | GraphType::GroupedScatterErrorXYLine
+                    ) {
+                        plot.line(
+                            Line::new(line_points)
+                                .name(format!("series {} line", series_index + 1)),
+                        );
+                    }
+                }
+            }
+            GraphType::FunnelChart => {
+                let values = self
+                    .y_column(table)
+                    .ok_or("FunnelChart requires a Y column")?;
+                let labels = table
+                    .columns
+                    .iter()
+                    .filter_map(|column| column.values.as_strings())
+                    .next()
+                    .ok_or("FunnelChart requires a text/category column")?;
+                let count = values.len().min(labels.len());
+                let mut items = (0..count)
+                    .filter_map(|index| {
+                        let value = values[index];
+                        value.is_finite().then_some((index, value))
+                    })
+                    .collect::<Vec<_>>();
+                if items.is_empty() {
+                    return Err("FunnelChart requires values".into());
+                }
+                items.sort_by(|left, right| {
+                    right
+                        .1
+                        .partial_cmp(&left.1)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let maximum = items[0].1;
+                if maximum <= 0.0 {
+                    return Err("FunnelChart requires positive values".into());
+                }
+                for (position, (index, value)) in items.iter().enumerate() {
+                    let y_center = (items.len() - position) as f64 - 0.5;
+                    let width = value / maximum * 0.9;
+                    let x0 = -width * 0.5;
+                    let x1 = width * 0.5;
+                    let y0 = y_center - 0.4;
+                    let y1 = y_center + 0.4;
+                    let color = PlotTheme::default().series_color(position);
+                    plot.polygon(
+                        Polygon::new(vec![
+                            PlotPoint::new(x0, y0),
+                            PlotPoint::new(x1, y0),
+                            PlotPoint::new(x1, y1),
+                            PlotPoint::new(x0, y1),
+                        ])
+                        .fill(color)
+                        .stroke(None),
+                    );
+                    plot.text(
+                        Text::new(
+                            PlotPoint::new(0.0, y_center),
+                            format!("{}: {:.2}", labels[*index], value),
+                        )
+                        .size(10.0)
+                        .align(TextAlign::Center),
+                    );
+                }
+                plot.set_bounds(PlotBounds::new(-0.5, 0.5, 0.0, items.len() as f64));
+            }
+            GraphType::PyramidChart => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .take(2)
+                    .collect::<Vec<_>>();
+                if series.len() < 2 {
+                    return Err("PyramidChart requires two Y columns".into());
+                }
+                let labels = table
+                    .columns
+                    .iter()
+                    .filter_map(|column| column.values.as_strings())
+                    .next();
+                let mut count = series[0].len().min(series[1].len());
+                if let Some(labels) = labels {
+                    count = count.min(labels.len());
+                }
+                if count == 0 {
+                    return Err("PyramidChart requires values".into());
+                }
+                let maximum = (0..count)
+                    .flat_map(|index| {
+                        [
+                            series[0].get(index).copied().unwrap_or(0.0),
+                            series[1].get(index).copied().unwrap_or(0.0),
+                        ]
+                    })
+                    .filter(|value| value.is_finite())
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if maximum <= 0.0 {
+                    return Err("PyramidChart requires positive values".into());
+                }
+                for index in 0..count {
+                    let y_center = (count - index) as f64 - 0.5;
+                    let y0 = y_center - 0.4;
+                    let y1 = y_center + 0.4;
+                    let left =
+                        series[0].get(index).copied().unwrap_or(0.0).max(0.0) / maximum * 0.9;
+                    let right =
+                        series[1].get(index).copied().unwrap_or(0.0).max(0.0) / maximum * 0.9;
+                    let left_color = PlotTheme::default().series_color(0);
+                    let right_color = PlotTheme::default().series_color(1);
+                    plot.polygon(
+                        Polygon::new(vec![
+                            PlotPoint::new(-left, y0),
+                            PlotPoint::new(0.0, y0),
+                            PlotPoint::new(0.0, y1),
+                            PlotPoint::new(-left, y1),
+                        ])
+                        .fill(left_color)
+                        .stroke(None),
+                    );
+                    plot.polygon(
+                        Polygon::new(vec![
+                            PlotPoint::new(0.0, y0),
+                            PlotPoint::new(right, y0),
+                            PlotPoint::new(right, y1),
+                            PlotPoint::new(0.0, y1),
+                        ])
+                        .fill(right_color)
+                        .stroke(None),
+                    );
+                    if let Some(label) = labels.and_then(|labels| labels.get(index)) {
+                        plot.text(
+                            Text::new(PlotPoint::new(0.0, y_center), label.clone())
+                                .size(10.0)
+                                .align(TextAlign::Center),
+                        );
+                    }
+                }
+                plot.set_bounds(PlotBounds::new(-1.0, 1.0, 0.0, count as f64));
+            }
+            GraphType::GaugeChart => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                let Some(first) = series.first() else {
+                    return Err("GaugeChart requires a Y column".into());
+                };
+                let value = first
+                    .iter()
+                    .copied()
+                    .find(|value| value.is_finite())
+                    .ok_or("GaugeChart requires a finite value")?;
+                let maximum = series
+                    .get(1)
+                    .and_then(|values| values.first().copied())
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(1.0);
+                let ratio = (value / maximum).clamp(0.0, 1.0);
+                let arc = (0..=60)
+                    .map(|index| {
+                        let angle = std::f64::consts::PI * (1.0 - index as f64 / 60.0);
+                        PlotPoint::new(angle.cos(), angle.sin())
+                    })
+                    .collect::<Vec<_>>();
+                let arc_color = PlotTheme::default().series_color(0);
+                plot.line(Line::new(arc).width(6.0).color(arc_color).name("gauge arc"));
+                let angle = std::f64::consts::PI * (1.0 - ratio);
+                let needle = vec![
+                    PlotPoint::new(0.0, 0.0),
+                    PlotPoint::new(angle.cos(), angle.sin()),
+                ];
+                plot.line(
+                    Line::new(needle)
+                        .width(3.0)
+                        .color(PlotTheme::default().series_color(2))
+                        .name("gauge needle"),
+                );
+                plot.text(
+                    Text::new(PlotPoint::new(0.0, 0.25), format!("{value:.2}"))
+                        .size(16.0)
+                        .align(TextAlign::Center),
+                );
+                plot.set_bounds(PlotBounds::new(-1.1, 1.1, -0.1, 1.15));
+            }
+            GraphType::Streamgraph => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("Streamgraph requires Y columns".into());
+                }
+                let count = series.iter().map(Vec::len).max().unwrap_or(0);
+                if count == 0 {
+                    return Err("Streamgraph requires values".into());
+                }
+                let mut lower = vec![vec![0.0_f64; count]; series.len()];
+                let mut upper = vec![vec![0.0_f64; count]; series.len()];
+                let mut minimum = f64::INFINITY;
+                let mut maximum = f64::NEG_INFINITY;
+                for category in 0..count {
+                    let total = series
+                        .iter()
+                        .map(|values| values.get(category).copied().unwrap_or(0.0))
+                        .sum::<f64>();
+                    let mut baseline = -total * 0.5;
+                    for (index, values) in series.iter().enumerate() {
+                        let value = values.get(category).copied().unwrap_or(0.0);
+                        let start = baseline;
+                        baseline += value;
+                        lower[index][category] = start;
+                        upper[index][category] = baseline;
+                        minimum = minimum.min(start).min(baseline);
+                        maximum = maximum.max(start).max(baseline);
+                    }
+                }
+                for (index, _) in series.iter().enumerate() {
+                    let mut points = Vec::with_capacity(count * 2);
+                    for category in 0..count {
+                        points.push(PlotPoint::new(
+                            category as f64 + 0.5,
+                            upper[index][category],
+                        ));
+                    }
+                    for category in (0..count).rev() {
+                        points.push(PlotPoint::new(
+                            category as f64 + 0.5,
+                            lower[index][category],
+                        ));
+                    }
+                    let color = PlotTheme::default().series_color(index);
+                    plot.polygon(
+                        Polygon::new(points)
+                            .fill(color)
+                            .stroke(None)
+                            .name(format!("series {}", index + 1)),
+                    );
+                }
+                plot.set_bounds(PlotBounds::new(0.0, count as f64, minimum, maximum));
+            }
+            GraphType::MosaicPlot => {
+                let columns = table
+                    .columns
+                    .iter()
+                    .filter(|column| !column.values.is_empty())
+                    .filter_map(|column| column.values.as_strings().map(|values| values.to_vec()))
+                    .take(2)
+                    .collect::<Vec<_>>();
+                if columns.len() < 2 {
+                    return Err("MosaicPlot requires two text/category columns".into());
+                }
+                let count = columns[0].len().min(columns[1].len());
+                let mut first_labels = Vec::new();
+                let mut second_labels = Vec::new();
+                for index in 0..count {
+                    if columns[0][index].is_empty() || columns[1][index].is_empty() {
+                        continue;
+                    }
+                    if !first_labels.contains(&columns[0][index]) {
+                        first_labels.push(columns[0][index].clone());
+                    }
+                    if !second_labels.contains(&columns[1][index]) {
+                        second_labels.push(columns[1][index].clone());
+                    }
+                }
+                if first_labels.is_empty() || second_labels.is_empty() {
+                    return Err("MosaicPlot requires non-empty categories".into());
+                }
+                let mut counts = vec![vec![0usize; second_labels.len()]; first_labels.len()];
+                for index in 0..count {
+                    let Some(row) = first_labels
+                        .iter()
+                        .position(|label| *label == columns[0][index])
+                    else {
+                        continue;
+                    };
+                    let Some(column) = second_labels
+                        .iter()
+                        .position(|label| *label == columns[1][index])
+                    else {
+                        continue;
+                    };
+                    counts[row][column] += 1;
+                }
+                let total = counts.iter().flat_map(|row| row.iter()).sum::<usize>();
+                if total == 0 {
+                    return Err("MosaicPlot requires observations".into());
+                }
+                let mut y = 1.0_f64;
+                for (row_index, row) in counts.iter().enumerate() {
+                    let row_total = row.iter().sum::<usize>();
+                    if row_total == 0 {
+                        continue;
+                    }
+                    let height = row_total as f64 / total as f64;
+                    let mut x = 0.0_f64;
+                    for (column, value) in row.iter().enumerate() {
+                        if *value == 0 {
+                            continue;
+                        }
+                        let width = *value as f64 / row_total as f64;
+                        let x_end = x + width;
+                        let y_end = y - height;
+                        let color = PlotTheme::default().series_color(column);
+                        plot.polygon(
+                            Polygon::new(vec![
+                                PlotPoint::new(x, y),
+                                PlotPoint::new(x_end, y),
+                                PlotPoint::new(x_end, y_end),
+                                PlotPoint::new(x, y_end),
+                            ])
+                            .fill(color)
+                            .stroke(None)
+                            .name(format!(
+                                "{} / {}",
+                                second_labels[column], first_labels[row_index]
+                            )),
+                        );
+                        x = x_end;
+                    }
+                    y -= height;
+                }
+                plot.set_bounds(PlotBounds::new(0.0, 1.0, 0.0, 1.0));
+            }
+            GraphType::GroupedRug => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedRug requires Y columns".into());
+                }
+                let mut minimum = f64::INFINITY;
+                let mut maximum = f64::NEG_INFINITY;
+                for values in &series {
+                    for value in values.iter().copied().filter(|value| value.is_finite()) {
+                        minimum = minimum.min(value);
+                        maximum = maximum.max(value);
+                    }
+                }
+                if !minimum.is_finite() || !maximum.is_finite() {
+                    return Err("GroupedRug requires finite values".into());
+                }
+                for (index, values) in series.iter().enumerate() {
+                    let color = PlotTheme::default().series_color(index);
+                    plot.rug(
+                        Rug::new(values.iter().copied())
+                            .axis(RugAxis::Bottom)
+                            .offset(index as f32 * 8.0)
+                            .color(color)
+                            .name(format!("series {}", index + 1)),
+                    );
+                }
+                plot.set_bounds(PlotBounds::new(minimum, maximum, 0.0, 1.0));
+            }
+            GraphType::BumpChart => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.len() < 2 {
+                    return Err("BumpChart requires at least two Y columns".into());
+                }
+                let count = series.iter().map(Vec::len).max().unwrap_or(0);
+                if count == 0 {
+                    return Err("BumpChart requires values".into());
+                }
+                let mut ranks = vec![vec![0.0_f64; count]; series.len()];
+                for category in 0..count {
+                    let mut order = series
+                        .iter()
+                        .enumerate()
+                        .map(|(index, values)| {
+                            (
+                                index,
+                                values.get(category).copied().unwrap_or(f64::NEG_INFINITY),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    order.sort_by(|left, right| {
+                        right
+                            .1
+                            .partial_cmp(&left.1)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    for (rank, (index, _)) in order.iter().enumerate() {
+                        ranks[*index][category] = (rank + 1) as f64;
+                    }
+                }
+                for (index, values) in ranks.iter().enumerate() {
+                    let points = values
+                        .iter()
+                        .enumerate()
+                        .map(|(category, rank)| PlotPoint::new(category as f64 + 0.5, *rank))
+                        .collect::<Vec<_>>();
+                    plot.line(
+                        Line::new(points)
+                            .markers(3.0)
+                            .name(format!("series {}", index + 1)),
+                    );
+                }
+                plot.set_bounds(PlotBounds::new(
+                    0.0,
+                    count as f64,
+                    0.0,
+                    series.len() as f64 + 1.0,
+                ));
+            }
+            GraphType::GroupedArea
+            | GraphType::GroupedAreaLine
+            | GraphType::GroupedAreaLineSymbol
+            | GraphType::GroupedAreaScatter
+            | GraphType::GroupedAreaScatterLine => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedArea requires Y columns".into());
+                }
+                for (series_index, values) in series.iter().enumerate() {
+                    let points = values
+                        .iter()
+                        .enumerate()
+                        .map(|(category, value)| PlotPoint::new(category as f64 + 0.5, *value))
+                        .collect::<Vec<_>>();
+                    plot.area(
+                        Area::new(points.clone()).name(format!("series {}", series_index + 1)),
+                    );
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedAreaScatter | GraphType::GroupedAreaScatterLine
+                    ) {
+                        plot.points(
+                            Points::new(points.clone())
+                                .name(format!("series {} points", series_index + 1)),
+                        );
+                    }
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedAreaLine
+                            | GraphType::GroupedAreaLineSymbol
+                            | GraphType::GroupedAreaScatterLine
+                    ) {
+                        let mut line =
+                            Line::new(points).name(format!("series {} line", series_index + 1));
+                        if self.graph_type == GraphType::GroupedAreaLineSymbol {
+                            line = line.markers(3.0);
+                        }
+                        plot.line(line);
+                    }
+                }
+            }
+            GraphType::StackedBarLine | GraphType::StackedBarLineSymbol => {
                 let series = table
                     .columns
                     .iter()
@@ -1140,9 +1904,18 @@ impl DataPlot {
                     .enumerate()
                     .map(|(index, value)| PlotPoint::new(value, index as f64))
                     .collect::<Vec<_>>();
-                plot.line(Line::new(line).name("total"));
+                let mut line = Line::new(line).name("total");
+                if self.graph_type == GraphType::StackedBarLineSymbol {
+                    line = line.markers(3.0);
+                }
+                plot.line(line);
             }
-            GraphType::GroupedBarScatter => {
+            GraphType::GroupedBarScatter
+            | GraphType::GroupedBarScatterLine
+            | GraphType::GroupedBarScatterLineSymbol
+            | GraphType::GroupedBarErrorScatter
+            | GraphType::GroupedBarErrorScatterLine
+            | GraphType::GroupedBarErrorScatterLineSymbol => {
                 let series = table
                     .columns
                     .iter()
@@ -1162,14 +1935,57 @@ impl DataPlot {
                         points.push(PlotPoint::new(value, category as f64 + 0.5 + offset));
                     }
                 }
+                let errors = if matches!(
+                    self.graph_type,
+                    GraphType::GroupedBarErrorScatter
+                        | GraphType::GroupedBarErrorScatterLine
+                        | GraphType::GroupedBarErrorScatterLineSymbol
+                ) {
+                    self.grouped_error_columns(table, series.len())?
+                } else {
+                    Vec::new()
+                };
+                let totals = (0..categories)
+                    .map(|index| {
+                        series
+                            .iter()
+                            .map(|values| values.get(index).copied().unwrap_or(0.0))
+                            .sum::<f64>()
+                    })
+                    .collect::<Vec<_>>();
                 plot.grouped_bar_chart(
                     GroupedBarChart::new(series)
                         .horizontal(true)
+                        .errors(errors)
                         .name(self.graph_type.name()),
                 );
                 plot.points(Points::new(points).name("points"));
+                if matches!(
+                    self.graph_type,
+                    GraphType::GroupedBarScatterLine
+                        | GraphType::GroupedBarScatterLineSymbol
+                        | GraphType::GroupedBarErrorScatterLine
+                        | GraphType::GroupedBarErrorScatterLineSymbol
+                ) {
+                    let line = totals
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, value)| PlotPoint::new(value, index as f64 + 0.5))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("total");
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedBarScatterLineSymbol
+                            | GraphType::GroupedBarErrorScatterLineSymbol
+                    ) {
+                        line = line.markers(3.0);
+                    }
+                    plot.line(line);
+                }
             }
-            GraphType::StackedBarScatter => {
+            GraphType::StackedBarScatter
+            | GraphType::StackedBarScatterLine
+            | GraphType::StackedBarScatterLineSymbol => {
                 let series = table
                     .columns
                     .iter()
@@ -1181,12 +1997,14 @@ impl DataPlot {
                 }
                 let categories = series.iter().map(Vec::len).max().unwrap_or(0);
                 let mut points = Vec::new();
+                let mut totals = vec![0.0_f64; categories];
                 for category in 0..categories {
                     let mut total = 0.0;
                     for values in &series {
                         total += values.get(category).copied().unwrap_or(0.0);
                         points.push(PlotPoint::new(total, category as f64));
                     }
+                    totals[category] = total;
                 }
                 plot.stacked_bar_chart(
                     StackedBarChart::new(series)
@@ -1194,8 +2012,28 @@ impl DataPlot {
                         .name(self.graph_type.name()),
                 );
                 plot.points(Points::new(points).name("points"));
+                if matches!(
+                    self.graph_type,
+                    GraphType::StackedBarScatterLine | GraphType::StackedBarScatterLineSymbol
+                ) {
+                    let line = totals
+                        .into_iter()
+                        .enumerate()
+                        .map(|(category, total)| PlotPoint::new(total, category as f64 + 0.5))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("total");
+                    if self.graph_type == GraphType::StackedBarScatterLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    plot.line(line);
+                }
             }
-            GraphType::GroupedColumnScatter => {
+            GraphType::GroupedColumnScatter
+            | GraphType::GroupedColumnScatterLine
+            | GraphType::GroupedColumnScatterLineSymbol
+            | GraphType::GroupedColumnErrorScatter
+            | GraphType::GroupedColumnErrorScatterLine
+            | GraphType::GroupedColumnErrorScatterLineSymbol => {
                 let series = table
                     .columns
                     .iter()
@@ -1215,10 +2053,56 @@ impl DataPlot {
                         points.push(PlotPoint::new(category as f64 + 0.5 + offset, value));
                     }
                 }
-                plot.grouped_bar_chart(GroupedBarChart::new(series).name(self.graph_type.name()));
+                let errors = if matches!(
+                    self.graph_type,
+                    GraphType::GroupedColumnErrorScatter
+                        | GraphType::GroupedColumnErrorScatterLine
+                        | GraphType::GroupedColumnErrorScatterLineSymbol
+                ) {
+                    self.grouped_error_columns(table, series.len())?
+                } else {
+                    Vec::new()
+                };
+                let totals = (0..categories)
+                    .map(|index| {
+                        series
+                            .iter()
+                            .map(|values| values.get(index).copied().unwrap_or(0.0))
+                            .sum::<f64>()
+                    })
+                    .collect::<Vec<_>>();
+                plot.grouped_bar_chart(
+                    GroupedBarChart::new(series)
+                        .errors(errors)
+                        .name(self.graph_type.name()),
+                );
                 plot.points(Points::new(points).name("points"));
+                if matches!(
+                    self.graph_type,
+                    GraphType::GroupedColumnScatterLine
+                        | GraphType::GroupedColumnScatterLineSymbol
+                        | GraphType::GroupedColumnErrorScatterLine
+                        | GraphType::GroupedColumnErrorScatterLineSymbol
+                ) {
+                    let line = totals
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, value)| PlotPoint::new(index as f64, value))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("total");
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedColumnScatterLineSymbol
+                            | GraphType::GroupedColumnErrorScatterLineSymbol
+                    ) {
+                        line = line.markers(3.0);
+                    }
+                    plot.line(line);
+                }
             }
-            GraphType::StackedColumnScatter => {
+            GraphType::StackedColumnScatter
+            | GraphType::StackedColumnScatterLine
+            | GraphType::StackedColumnScatterLineSymbol => {
                 let series = table
                     .columns
                     .iter()
@@ -1230,6 +2114,7 @@ impl DataPlot {
                 }
                 let categories = series.iter().map(Vec::len).max().unwrap_or(0);
                 let mut points = Vec::new();
+                let mut totals = vec![0.0_f64; categories];
                 for category in 0..categories {
                     let mut top = 0.0;
                     for values in &series {
@@ -1242,11 +2127,30 @@ impl DataPlot {
                         }
                         points.push(PlotPoint::new(category as f64, top));
                     }
+                    totals[category] = top;
                 }
                 plot.stacked_bar_chart(StackedBarChart::new(series).name(self.graph_type.name()));
                 plot.points(Points::new(points).name("points"));
+                if matches!(
+                    self.graph_type,
+                    GraphType::StackedColumnScatterLine | GraphType::StackedColumnScatterLineSymbol
+                ) {
+                    let line = totals
+                        .into_iter()
+                        .enumerate()
+                        .map(|(category, total)| PlotPoint::new(category as f64, total))
+                        .collect::<Vec<_>>();
+                    let mut line = Line::new(line).name("total");
+                    if self.graph_type == GraphType::StackedColumnScatterLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    plot.line(line);
+                }
             }
-            GraphType::Bar | GraphType::BarError | GraphType::BarLine => {
+            GraphType::Bar
+            | GraphType::BarError
+            | GraphType::BarLine
+            | GraphType::BarLineSymbol => {
                 let y = self.y_column(table).ok_or("Bar requires a Y column")?;
                 let x = self.x_column(table, y.len());
                 let centers = x.clone();
@@ -1268,7 +2172,10 @@ impl DataPlot {
                     chart = chart.error_y(error.to_vec());
                 }
                 plot.bar_chart(chart);
-                if self.graph_type == GraphType::BarLine {
+                if matches!(
+                    self.graph_type,
+                    GraphType::BarLine | GraphType::BarLineSymbol
+                ) {
                     let second = table
                         .columns
                         .iter()
@@ -1282,7 +2189,11 @@ impl DataPlot {
                         .take(centers.len())
                         .map(|(index, value)| PlotPoint::new(*value, centers[index]))
                         .collect::<Vec<_>>();
-                    plot.line(Line::new(line).name("line"));
+                    let mut line = Line::new(line).name("line");
+                    if self.graph_type == GraphType::BarLineSymbol {
+                        line = line.markers(3.0);
+                    }
+                    plot.line(line);
                 }
             }
             GraphType::FloatingColumn => {
@@ -1603,6 +2514,26 @@ impl DataPlot {
                         PlotPoint::new(x + jitter, y)
                     })
                     .collect::<Vec<_>>();
+                plot.points(Points::new(points).name(self.graph_type.name()));
+            }
+            GraphType::GroupedBeeswarm => {
+                let groups = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if groups.is_empty() {
+                    return Err("GroupedBeeswarm requires Y columns".into());
+                }
+                let mut points = Vec::new();
+                for (group_index, values) in groups.iter().enumerate() {
+                    let x = group_index as f64;
+                    for (sample_index, value) in values.iter().copied().enumerate() {
+                        let jitter = ((sample_index * 7 % 13) as f64 / 13.0 - 0.5) * 0.5;
+                        points.push(PlotPoint::new(x + jitter, value));
+                    }
+                }
                 plot.points(Points::new(points).name(self.graph_type.name()));
             }
             GraphType::Waterfall | GraphType::Bridge | GraphType::HorizontalBridge => {
@@ -2140,6 +3071,59 @@ impl DataPlot {
                 );
                 plot.points(Points::new(points).name(self.graph_type.name()));
             }
+            GraphType::GroupedSymmetryPlot => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedSymmetryPlot requires Y columns".into());
+                }
+                let mut groups = Vec::new();
+                let mut max = 0.0_f64;
+                for values in series {
+                    let mut values = values
+                        .into_iter()
+                        .filter(|value| value.is_finite())
+                        .collect::<Vec<_>>();
+                    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    if values.len() < 2 {
+                        continue;
+                    }
+                    let median = if values.len() % 2 == 0 {
+                        (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0
+                    } else {
+                        values[values.len() / 2]
+                    };
+                    let half = values.len() / 2;
+                    let points = (0..half)
+                        .map(|index| {
+                            let lower = median - values[index];
+                            let upper = values[values.len() - 1 - index] - median;
+                            PlotPoint::new(upper, lower)
+                        })
+                        .collect::<Vec<_>>();
+                    max = points
+                        .iter()
+                        .map(|point| point.x.max(point.y))
+                        .fold(max, f64::max);
+                    groups.push(points);
+                }
+                if groups.is_empty() {
+                    return Err("GroupedSymmetryPlot requires at least two finite values".into());
+                }
+                let max = max.max(1e-12);
+                plot.set_bounds(PlotBounds::new(0.0, max * 1.05, 0.0, max * 1.05));
+                plot.line(
+                    Line::new(vec![PlotPoint::new(0.0, 0.0), PlotPoint::new(max, max)])
+                        .name("symmetry reference"),
+                );
+                for (group_index, points) in groups.into_iter().enumerate() {
+                    plot.points(Points::new(points).name(format!("symmetry {group_index}")));
+                }
+            }
             GraphType::Cdf => {
                 let mut values = self
                     .y_column(table)
@@ -2157,6 +3141,34 @@ impl DataPlot {
                     .map(|(index, value)| PlotPoint::new(*value, (index + 1) as f64 / count))
                     .collect::<Vec<_>>();
                 plot.line(Line::new(points).name(self.graph_type.name()));
+            }
+            GraphType::GroupedCdf => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedCdf requires Y columns".into());
+                }
+                for (series_index, values) in series.into_iter().enumerate() {
+                    let mut values = values
+                        .into_iter()
+                        .filter(|value| value.is_finite())
+                        .collect::<Vec<_>>();
+                    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    if values.is_empty() {
+                        continue;
+                    }
+                    let count = values.len() as f64;
+                    let points = values
+                        .iter()
+                        .enumerate()
+                        .map(|(index, value)| PlotPoint::new(*value, (index + 1) as f64 / count))
+                        .collect::<Vec<_>>();
+                    plot.line(Line::new(points).name(format!("cdf {series_index}")));
+                }
             }
             GraphType::Pareto => {
                 let mut values = self
@@ -2185,6 +3197,50 @@ impl DataPlot {
                     })
                     .collect::<Vec<_>>();
                 plot.line(Line::new(line).name("cumulative"));
+            }
+            GraphType::GroupedPareto => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedPareto requires Y columns".into());
+                }
+                let series = series
+                    .into_iter()
+                    .map(|mut values| {
+                        values
+                            .sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+                        values
+                    })
+                    .collect::<Vec<_>>();
+                let max = series
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .fold(0.0_f64, f64::max)
+                    .max(1e-12);
+                let max_len = series.iter().map(Vec::len).max().unwrap_or(1);
+                let bar_width = 0.8 / series.len() as f64;
+                let mut bars = Vec::new();
+                for (series_index, values) in series.iter().enumerate() {
+                    let total = values.iter().sum::<f64>().max(1e-12);
+                    let offset =
+                        (series_index as f64 - (series.len() as f64 - 1.0) / 2.0) * bar_width;
+                    let mut cumulative = 0.0;
+                    let mut line = Vec::new();
+                    for (index, value) in values.iter().copied().enumerate() {
+                        let x = index as f64 + 0.5 + offset;
+                        bars.push(Bar::new(x, value, bar_width));
+                        cumulative += value;
+                        line.push(PlotPoint::new(x, cumulative / total * max));
+                    }
+                    plot.line(Line::new(line).name(format!("cumulative {series_index}")));
+                }
+                plot.set_bounds(PlotBounds::new(0.0, max_len as f64, 0.0, max * 1.05));
+                plot.bar_chart(BarChart::new(bars).name("grouped pareto"));
             }
             GraphType::Polar
             | GraphType::PolarScatter
@@ -2338,6 +3394,260 @@ impl DataPlot {
             GraphType::QQPlot => {
                 let y = self.y_column(table).ok_or("Q-Q Plot requires a Y column")?;
                 plot.qq_plot(QQPlot::new(y.to_vec()).name(self.graph_type.name()));
+            }
+            GraphType::KaplanMeier
+            | GraphType::KaplanMeierCensored
+            | GraphType::KaplanMeierConfidence
+            | GraphType::KaplanMeierConfidenceCensored => {
+                let events = self
+                    .y_column(table)
+                    .ok_or("KaplanMeier requires a Y column")?;
+                let times = self.x_column(table, events.len());
+                let mut observations = times
+                    .iter()
+                    .zip(events.iter())
+                    .filter(|(time, event)| time.is_finite() && event.is_finite())
+                    .map(|(time, event)| (*time, *event > 0.5))
+                    .collect::<Vec<_>>();
+                if observations.is_empty() {
+                    return Err("KaplanMeier requires observations".into());
+                }
+                observations.sort_by(|left, right| {
+                    left.0
+                        .partial_cmp(&right.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                let mut at_risk = observations.len();
+                let mut survival = 1.0_f64;
+                let mut points = vec![PlotPoint::new(0.0, 1.0)];
+                let mut censored_points = Vec::new();
+                let mut cumulative_variance = 0.0_f64;
+                let mut lower_points = vec![PlotPoint::new(0.0, 1.0)];
+                let mut upper_points = vec![PlotPoint::new(0.0, 1.0)];
+                let mut index = 0;
+                while index < observations.len() {
+                    let time = observations[index].0;
+                    let mut events_here = 0;
+                    let mut censored_here = 0;
+                    while index < observations.len() && (observations[index].0 - time).abs() < 1e-12
+                    {
+                        if observations[index].1 {
+                            events_here += 1;
+                        } else {
+                            censored_here += 1;
+                        }
+                        index += 1;
+                    }
+                    if events_here > 0 {
+                        let n_before = at_risk as f64;
+                        let events_f = events_here as f64;
+                        survival *= 1.0 - events_here as f64 / at_risk as f64;
+                        points.push(PlotPoint::new(time, survival));
+                        if n_before > events_f {
+                            cumulative_variance += events_f / (n_before * (n_before - events_f));
+                        } else {
+                            cumulative_variance = f64::INFINITY;
+                        }
+                        if matches!(
+                            self.graph_type,
+                            GraphType::KaplanMeierConfidence
+                                | GraphType::KaplanMeierConfidenceCensored
+                        ) {
+                            let (lower, upper) = if cumulative_variance.is_finite() {
+                                let margin = 1.96 * survival * cumulative_variance.sqrt();
+                                (
+                                    (survival - margin).clamp(0.0, 1.0),
+                                    (survival + margin).clamp(0.0, 1.0),
+                                )
+                            } else {
+                                (0.0, 0.0)
+                            };
+                            lower_points.push(PlotPoint::new(time, lower));
+                            upper_points.push(PlotPoint::new(time, upper));
+                        }
+                    }
+                    if matches!(
+                        self.graph_type,
+                        GraphType::KaplanMeierCensored | GraphType::KaplanMeierConfidenceCensored
+                    ) && censored_here > 0
+                    {
+                        censored_points.push(PlotPoint::new(time, survival));
+                    }
+                    at_risk -= events_here + censored_here;
+                }
+                plot.line(
+                    Line::new(points)
+                        .mode(LineMode::HorizontalStep)
+                        .name("survival"),
+                );
+                if !censored_points.is_empty() {
+                    plot.points(Points::new(censored_points).name("censored"));
+                }
+                if matches!(
+                    self.graph_type,
+                    GraphType::KaplanMeierConfidence | GraphType::KaplanMeierConfidenceCensored
+                ) {
+                    plot.line(
+                        Line::new(lower_points)
+                            .mode(LineMode::HorizontalStep)
+                            .name("lower"),
+                    );
+                    plot.line(
+                        Line::new(upper_points)
+                            .mode(LineMode::HorizontalStep)
+                            .name("upper"),
+                    );
+                }
+            }
+            GraphType::KaplanMeierGrouped
+            | GraphType::KaplanMeierGroupedCensored
+            | GraphType::KaplanMeierGroupedConfidence
+            | GraphType::KaplanMeierGroupedConfidenceCensored => {
+                let events = self
+                    .y_column(table)
+                    .ok_or("KaplanMeierGrouped requires a Y column")?;
+                let times = self.x_column(table, events.len());
+                let group_name = self
+                    .mapping
+                    .group
+                    .as_ref()
+                    .map(|column| column.0.as_str())
+                    .or_else(|| {
+                        table
+                            .columns
+                            .iter()
+                            .find(|column| column.role == ColumnRole::Group)
+                            .map(|column| column.name.as_str())
+                    })
+                    .ok_or("KaplanMeierGrouped requires a group column")?;
+                let group_values = table
+                    .column(group_name)
+                    .and_then(|column| column.values.as_strings())
+                    .ok_or("KaplanMeierGrouped group column must be text")?;
+                let length = times.len().min(events.len()).min(group_values.len());
+                let mut labels = Vec::new();
+                for label in group_values.iter().take(length) {
+                    if !label.is_empty() && !labels.contains(label) {
+                        labels.push(label.clone());
+                    }
+                }
+                labels.sort();
+                for label in labels {
+                    let mut observations = Vec::new();
+                    for index in 0..length {
+                        if &group_values[index] != &label {
+                            continue;
+                        }
+                        let time = times[index];
+                        let event = events[index];
+                        if time.is_finite() && event.is_finite() {
+                            observations.push((time, event > 0.5));
+                        }
+                    }
+                    if observations.is_empty() {
+                        continue;
+                    }
+                    observations.sort_by(|left, right| {
+                        left.0
+                            .partial_cmp(&right.0)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    let mut at_risk = observations.len();
+                    let mut survival = 1.0_f64;
+                    let mut points = vec![PlotPoint::new(0.0, 1.0)];
+                    let mut censored_points = Vec::new();
+                    let mut cumulative_variance = 0.0_f64;
+                    let mut lower_points = vec![PlotPoint::new(0.0, 1.0)];
+                    let mut upper_points = vec![PlotPoint::new(0.0, 1.0)];
+                    let mut index = 0;
+                    while index < observations.len() {
+                        let time = observations[index].0;
+                        let mut events_here = 0;
+                        let mut censored_here = 0;
+                        while index < observations.len()
+                            && (observations[index].0 - time).abs() < 1e-12
+                        {
+                            if observations[index].1 {
+                                events_here += 1;
+                            } else {
+                                censored_here += 1;
+                            }
+                            index += 1;
+                        }
+                        if events_here > 0 {
+                            let n_before = at_risk as f64;
+                            let events_f = events_here as f64;
+                            survival *= 1.0 - events_here as f64 / at_risk as f64;
+                            points.push(PlotPoint::new(time, survival));
+                            if n_before > events_f {
+                                cumulative_variance +=
+                                    events_f / (n_before * (n_before - events_f));
+                            } else {
+                                cumulative_variance = f64::INFINITY;
+                            }
+                            if self.graph_type == GraphType::KaplanMeierGroupedConfidence {
+                                let (lower, upper) = if cumulative_variance.is_finite() {
+                                    let margin = 1.96 * survival * cumulative_variance.sqrt();
+                                    (
+                                        (survival - margin).clamp(0.0, 1.0),
+                                        (survival + margin).clamp(0.0, 1.0),
+                                    )
+                                } else {
+                                    (0.0, 0.0)
+                                };
+                                lower_points.push(PlotPoint::new(time, lower));
+                                upper_points.push(PlotPoint::new(time, upper));
+                            }
+                        }
+                        if matches!(
+                            self.graph_type,
+                            GraphType::KaplanMeierGroupedCensored
+                                | GraphType::KaplanMeierGroupedConfidenceCensored
+                        ) && censored_here > 0
+                        {
+                            censored_points.push(PlotPoint::new(time, survival));
+                        }
+                        at_risk -= events_here + censored_here;
+                    }
+                    plot.line(
+                        Line::new(points)
+                            .mode(LineMode::HorizontalStep)
+                            .name(label.clone()),
+                    );
+                    if !censored_points.is_empty() {
+                        plot.points(Points::new(censored_points).name(format!("censored {label}")));
+                    }
+                    if matches!(
+                        self.graph_type,
+                        GraphType::KaplanMeierGroupedConfidence
+                            | GraphType::KaplanMeierGroupedConfidenceCensored
+                    ) {
+                        plot.line(
+                            Line::new(lower_points)
+                                .mode(LineMode::HorizontalStep)
+                                .name(format!("lower {label}")),
+                        );
+                        plot.line(
+                            Line::new(upper_points)
+                                .mode(LineMode::HorizontalStep)
+                                .name(format!("upper {label}")),
+                        );
+                    }
+                }
+            }
+            GraphType::GroupedQQPlot => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedQQPlot requires Y columns".into());
+                }
+                for (series_index, values) in series.into_iter().enumerate() {
+                    plot.qq_plot(QQPlot::new(values).name(format!("qq {series_index}")));
+                }
             }
             GraphType::Ridgeline => {
                 let series = table
@@ -2924,6 +4234,24 @@ impl DataPlot {
                     .collect::<Vec<_>>();
                 plot.density_dots(DensityDots::new(points).name(self.graph_type.name()));
             }
+            GraphType::GroupedDensityDots => {
+                let groups = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if groups.is_empty() {
+                    return Err("GroupedDensityDots requires Y columns".into());
+                }
+                let mut points = Vec::new();
+                for (group_index, values) in groups.iter().enumerate() {
+                    for value in values {
+                        points.push(PlotPoint::new(group_index as f64, *value));
+                    }
+                }
+                plot.density_dots(DensityDots::new(points).name(self.graph_type.name()));
+            }
             GraphType::Rug => {
                 let y = self.y_column(table).ok_or("Rug requires a Y column")?;
                 let x = self.x_column(table, y.len());
@@ -2959,7 +4287,10 @@ impl DataPlot {
                         .name(self.graph_type.name()),
                 );
             }
-            GraphType::GroupedColumn | GraphType::GroupedBar => {
+            GraphType::GroupedColumn
+            | GraphType::GroupedBar
+            | GraphType::GroupedColumnError
+            | GraphType::GroupedBarError => {
                 let series = table
                     .columns
                     .iter()
@@ -2969,8 +4300,21 @@ impl DataPlot {
                 if series.is_empty() {
                     return Err("GroupedColumn requires Y columns".into());
                 }
+                let is_error = matches!(
+                    self.graph_type,
+                    GraphType::GroupedColumnError | GraphType::GroupedBarError
+                );
+                let errors = if is_error {
+                    self.grouped_error_columns(table, series.len())?
+                } else {
+                    Vec::new()
+                };
                 let chart = GroupedBarChart::new(series)
-                    .horizontal(self.graph_type == GraphType::GroupedBar)
+                    .horizontal(matches!(
+                        self.graph_type,
+                        GraphType::GroupedBar | GraphType::GroupedBarError
+                    ))
+                    .errors(errors)
                     .name(self.graph_type.name());
                 plot.grouped_bar_chart(chart);
             }
@@ -3013,7 +4357,23 @@ impl DataPlot {
                     .ok_or_else(|| "FilledArea/ErrorBand requires lower column".to_string())?;
                 plot.filled_area(FilledArea::new(upper, PlotPoints::from(lower)));
             }
-            GraphType::Histogram => {
+            GraphType::Histogram
+            | GraphType::HistogramBox
+            | GraphType::HistogramBoxMean
+            | GraphType::HistogramBoxOutliers
+            | GraphType::HistogramBoxMeanOutliers
+            | GraphType::HistogramBoxViolin
+            | GraphType::HistogramBoxMeanViolin
+            | GraphType::HistogramBoxViolinOutliers
+            | GraphType::HistogramBoxMeanViolinOutliers
+            | GraphType::HistogramBoxScatter
+            | GraphType::HistogramBoxMeanScatter
+            | GraphType::HistogramBoxScatterOutliers
+            | GraphType::HistogramBoxMeanScatterOutliers
+            | GraphType::HistogramBoxViolinScatter
+            | GraphType::HistogramBoxMeanViolinScatter
+            | GraphType::HistogramBoxViolinScatterOutliers
+            | GraphType::HistogramBoxMeanViolinScatterOutliers => {
                 let y = self
                     .y_column(table)
                     .ok_or("Histogram requires a Y column")?;
@@ -3022,6 +4382,163 @@ impl DataPlot {
                         .bins(20)
                         .name(self.graph_type.name()),
                 );
+                if matches!(
+                    self.graph_type,
+                    GraphType::HistogramBox
+                        | GraphType::HistogramBoxMean
+                        | GraphType::HistogramBoxOutliers
+                        | GraphType::HistogramBoxMeanOutliers
+                        | GraphType::HistogramBoxViolin
+                        | GraphType::HistogramBoxMeanViolin
+                        | GraphType::HistogramBoxViolinOutliers
+                        | GraphType::HistogramBoxMeanViolinOutliers
+                        | GraphType::HistogramBoxScatter
+                        | GraphType::HistogramBoxMeanScatter
+                        | GraphType::HistogramBoxScatterOutliers
+                        | GraphType::HistogramBoxMeanScatterOutliers
+                        | GraphType::HistogramBoxViolinScatter
+                        | GraphType::HistogramBoxMeanViolinScatter
+                        | GraphType::HistogramBoxViolinScatterOutliers
+                        | GraphType::HistogramBoxMeanViolinScatterOutliers
+                ) {
+                    let mut sorted = y.to_vec();
+                    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    if !sorted.is_empty() {
+                        let len = sorted.len();
+                        let mut box_plot = BoxPlot::new([BoxElem::new(
+                            0.0,
+                            sorted[0],
+                            quantile(&sorted, 0.25),
+                            quantile(&sorted, 0.5),
+                            quantile(&sorted, 0.75),
+                            sorted[len - 1],
+                            0.6,
+                        )])
+                        .name("box");
+                        if matches!(
+                            self.graph_type,
+                            GraphType::HistogramBoxMean
+                                | GraphType::HistogramBoxMeanOutliers
+                                | GraphType::HistogramBoxMeanViolin
+                                | GraphType::HistogramBoxMeanViolinOutliers
+                                | GraphType::HistogramBoxMeanScatter
+                                | GraphType::HistogramBoxMeanScatterOutliers
+                                | GraphType::HistogramBoxMeanViolinScatter
+                                | GraphType::HistogramBoxMeanViolinScatterOutliers
+                        ) {
+                            let mean = y.iter().copied().sum::<f64>() / len as f64;
+                            box_plot = box_plot.means([mean]);
+                        }
+                        if matches!(
+                            self.graph_type,
+                            GraphType::HistogramBoxOutliers
+                                | GraphType::HistogramBoxMeanOutliers
+                                | GraphType::HistogramBoxViolinOutliers
+                                | GraphType::HistogramBoxMeanViolinOutliers
+                                | GraphType::HistogramBoxScatterOutliers
+                                | GraphType::HistogramBoxMeanScatterOutliers
+                                | GraphType::HistogramBoxViolinScatterOutliers
+                                | GraphType::HistogramBoxMeanViolinScatterOutliers
+                        ) {
+                            let q1 = quantile(&sorted, 0.25);
+                            let q3 = quantile(&sorted, 0.75);
+                            let iqr = q3 - q1;
+                            let outliers = y
+                                .iter()
+                                .copied()
+                                .filter(|value| {
+                                    value.is_finite()
+                                        && (*value < q1 - 1.5 * iqr || *value > q3 + 1.5 * iqr)
+                                })
+                                .collect::<Vec<_>>();
+                            box_plot = box_plot.outliers([outliers]);
+                        }
+                        plot.item_on_right(box_plot);
+                        if matches!(
+                            self.graph_type,
+                            GraphType::HistogramBoxViolin
+                                | GraphType::HistogramBoxMeanViolin
+                                | GraphType::HistogramBoxViolinOutliers
+                                | GraphType::HistogramBoxMeanViolinOutliers
+                                | GraphType::HistogramBoxViolinScatter
+                                | GraphType::HistogramBoxMeanViolinScatter
+                                | GraphType::HistogramBoxViolinScatterOutliers
+                                | GraphType::HistogramBoxMeanViolinScatterOutliers
+                        ) {
+                            plot.item_on_right(
+                                Violin::new(y.to_vec()).at(0.0).width(0.5).name("violin"),
+                            );
+                        }
+                        if matches!(
+                            self.graph_type,
+                            GraphType::HistogramBoxScatter
+                                | GraphType::HistogramBoxMeanScatter
+                                | GraphType::HistogramBoxScatterOutliers
+                                | GraphType::HistogramBoxMeanScatterOutliers
+                                | GraphType::HistogramBoxViolinScatter
+                                | GraphType::HistogramBoxMeanViolinScatter
+                                | GraphType::HistogramBoxViolinScatterOutliers
+                                | GraphType::HistogramBoxMeanViolinScatterOutliers
+                        ) {
+                            plot.item_on_right(
+                                Points::new(
+                                    y.iter()
+                                        .map(|value| PlotPoint::new(0.0, *value))
+                                        .collect::<Vec<_>>(),
+                                )
+                                .name("scatter"),
+                            );
+                        }
+                    }
+                }
+            }
+            GraphType::GroupedHistogram => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedHistogram requires Y columns".into());
+                }
+                let min = series
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .filter(|value| value.is_finite())
+                    .fold(f64::INFINITY, f64::min);
+                let max = series
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .filter(|value| value.is_finite())
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if !min.is_finite() || !max.is_finite() {
+                    return Err("GroupedHistogram requires finite data".into());
+                }
+                let bins = 20;
+                let range = (max - min).max(1e-12);
+                let bin_width = range / bins as f64;
+                let bar_width = 0.8 / series.len() as f64;
+                let mut bars = Vec::new();
+                for (series_index, values) in series.iter().enumerate() {
+                    let mut counts = vec![0_usize; bins];
+                    for value in values.iter().copied().filter(|value| value.is_finite()) {
+                        let index = (((value - min) / bin_width).floor() as isize)
+                            .clamp(0, bins as isize - 1)
+                            as usize;
+                        counts[index] += 1;
+                    }
+                    let offset =
+                        (series_index as f64 - (series.len() as f64 - 1.0) / 2.0) * bar_width;
+                    for (bin, count) in counts.into_iter().enumerate() {
+                        if count > 0 {
+                            bars.push(Bar::new(bin as f64 + 0.5 + offset, count as f64, bar_width));
+                        }
+                    }
+                }
+                plot.bar_chart(BarChart::new(bars).name(self.graph_type.name()));
             }
             GraphType::HistogramDistribution => {
                 let y = self
@@ -3176,6 +4693,35 @@ impl DataPlot {
                 let y = self.y_column(table).ok_or("Violin requires a Y column")?;
                 plot.violin(Violin::new(y.to_vec()).name(self.graph_type.name()));
             }
+            GraphType::GroupedViolin | GraphType::GroupedViolinScatter => {
+                let groups = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if groups.is_empty() {
+                    return Err("GroupedViolin requires Y columns".into());
+                }
+                let mut points = Vec::new();
+                for (group_index, values) in groups.iter().enumerate() {
+                    let x = group_index as f64;
+                    plot.violin(
+                        Violin::new(values.clone())
+                            .at(x)
+                            .name(format!("violin {group_index}")),
+                    );
+                    if self.graph_type == GraphType::GroupedViolinScatter {
+                        for (sample_index, value) in values.iter().copied().enumerate() {
+                            let jitter = ((sample_index * 7 % 13) as f64 / 13.0 - 0.5) * 0.5;
+                            points.push(PlotPoint::new(x + jitter, value));
+                        }
+                    }
+                }
+                if self.graph_type == GraphType::GroupedViolinScatter {
+                    plot.points(Points::new(points).name("points"));
+                }
+            }
             GraphType::BoxChart => {
                 let y = self.y_column(table).ok_or("BoxChart requires a Y column")?;
                 let mut sorted = y.to_vec();
@@ -3250,7 +4796,10 @@ impl DataPlot {
                     .collect::<Vec<_>>();
                 plot.points(Points::new(points).name("scatter"));
             }
-            GraphType::Raincloud => {
+            GraphType::Raincloud
+            | GraphType::RaincloudMean
+            | GraphType::RaincloudOutliers
+            | GraphType::RaincloudMeanOutliers => {
                 let y = self
                     .y_column(table)
                     .ok_or("Raincloud requires a Y column")?;
@@ -3270,7 +4819,32 @@ impl DataPlot {
                     0.32,
                 );
                 plot.violin(Violin::new(y.to_vec()).at(0.0).width(0.6).name("violin"));
-                plot.box_plot(BoxPlot::new([box_elem]).name("box"));
+                let mut box_plot = BoxPlot::new([box_elem]).name("box");
+                if matches!(
+                    self.graph_type,
+                    GraphType::RaincloudMean | GraphType::RaincloudMeanOutliers
+                ) {
+                    let mean = y.iter().copied().sum::<f64>() / len as f64;
+                    box_plot = box_plot.means([mean]);
+                }
+                if matches!(
+                    self.graph_type,
+                    GraphType::RaincloudOutliers | GraphType::RaincloudMeanOutliers
+                ) {
+                    let q1 = quantile(&sorted, 0.25);
+                    let q3 = quantile(&sorted, 0.75);
+                    let iqr = q3 - q1;
+                    let outliers = y
+                        .iter()
+                        .copied()
+                        .filter(|value| {
+                            value.is_finite()
+                                && (*value < q1 - 1.5 * iqr || *value > q3 + 1.5 * iqr)
+                        })
+                        .collect::<Vec<_>>();
+                    box_plot = box_plot.outliers([outliers]);
+                }
+                plot.box_plot(box_plot);
                 let points = y
                     .iter()
                     .copied()
@@ -3282,7 +4856,10 @@ impl DataPlot {
                     .collect::<Vec<_>>();
                 plot.points(Points::new(points).name("points"));
             }
-            GraphType::GroupedRaincloud => {
+            GraphType::GroupedRaincloud
+            | GraphType::GroupedRaincloudMean
+            | GraphType::GroupedRaincloudOutliers
+            | GraphType::GroupedRaincloudMeanOutliers => {
                 let groups = table
                     .columns
                     .iter()
@@ -3316,7 +4893,33 @@ impl DataPlot {
                             .width(0.6)
                             .name(format!("violin {group_index}")),
                     );
-                    plot.box_plot(BoxPlot::new([box_elem]).name(format!("box {group_index}")));
+                    let q1 = quantile(&sorted, 0.25);
+                    let q3 = quantile(&sorted, 0.75);
+                    let mut box_plot = BoxPlot::new([box_elem]).name(format!("box {group_index}"));
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedRaincloudMean | GraphType::GroupedRaincloudMeanOutliers
+                    ) {
+                        box_plot =
+                            box_plot.means([values.iter().copied().sum::<f64>() / len as f64]);
+                    }
+                    if matches!(
+                        self.graph_type,
+                        GraphType::GroupedRaincloudOutliers
+                            | GraphType::GroupedRaincloudMeanOutliers
+                    ) {
+                        let iqr = q3 - q1;
+                        let outliers = values
+                            .iter()
+                            .copied()
+                            .filter(|value| {
+                                value.is_finite()
+                                    && (*value < q1 - 1.5 * iqr || *value > q3 + 1.5 * iqr)
+                            })
+                            .collect::<Vec<_>>();
+                        box_plot = box_plot.outliers([outliers]);
+                    }
+                    plot.box_plot(box_plot);
                     for (sample_index, value) in values.iter().copied().enumerate() {
                         let jitter = ((sample_index * 7 % 13) as f64 / 13.0 - 0.5) * 0.5;
                         all_points.push(PlotPoint::new(x + jitter, value));
@@ -3670,6 +5273,20 @@ impl DataPlot {
                     .ok_or("ProbabilityPlot requires a Y column")?;
                 plot.qq_plot(QQPlot::new(y.to_vec()).name(self.graph_type.name()));
             }
+            GraphType::GroupedProbabilityPlot => {
+                let series = table
+                    .columns
+                    .iter()
+                    .filter(|column| column.role == ColumnRole::Y && !column.values.is_empty())
+                    .filter_map(|column| column.values.as_f64().map(|values| values.to_vec()))
+                    .collect::<Vec<_>>();
+                if series.is_empty() {
+                    return Err("GroupedProbabilityPlot requires Y columns".into());
+                }
+                for (series_index, values) in series.into_iter().enumerate() {
+                    plot.qq_plot(QQPlot::new(values).name(format!("probability {series_index}")));
+                }
+            }
             GraphType::Pie | GraphType::Doughnut => {
                 let y = self.y_column(table).ok_or("Pie requires a Y column")?;
                 let mut pie = Pie::new(y.iter().copied()).name(self.graph_type.name());
@@ -3685,6 +5302,55 @@ impl DataPlot {
                     pie = pie.inner_radius(0.5);
                 }
                 plot.pie3d(pie);
+            }
+            GraphType::Polygon => {
+                let points = self
+                    .points(table)
+                    .ok_or("Polygon requires X/Y columns")?
+                    .resolve(0.0..=0.0);
+                plot.polygon(Polygon::new(points).name(self.graph_type.name()));
+            }
+            GraphType::Text => {
+                let points = self
+                    .points(table)
+                    .ok_or("Text requires X/Y columns")?
+                    .resolve(0.0..=0.0);
+                let position = *points.first().ok_or("Text requires at least one point")?;
+                let text = self
+                    .labels(table, points.len())
+                    .and_then(|labels| labels.into_iter().next())
+                    .unwrap_or_else(|| self.graph_type.name().to_string());
+                plot.text(Text::new(position, text).name(self.graph_type.name()));
+            }
+            GraphType::HLine => {
+                let y = self
+                    .y_column(table)
+                    .and_then(|values| values.first().copied())
+                    .ok_or("HLine requires a Y value")?;
+                plot.hline(HLine::new(y).name(self.graph_type.name()));
+            }
+            GraphType::VLine => {
+                let y = self.y_column(table).ok_or("VLine requires a Y column")?;
+                let x = self
+                    .x_column(table, y.len())
+                    .first()
+                    .copied()
+                    .ok_or("VLine requires an X value")?;
+                plot.vline(VLine::new(x).name(self.graph_type.name()));
+            }
+            GraphType::Span => {
+                let y = self.y_column(table).ok_or("Span requires a Y column")?;
+                let x = self.x_column(table, y.len());
+                let minimum = x.iter().copied().fold(f64::INFINITY, f64::min);
+                let maximum = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                if !minimum.is_finite() || !maximum.is_finite() {
+                    return Err("Span requires finite X values".into());
+                }
+                plot.span(
+                    Span::new()
+                        .x_range(minimum, maximum)
+                        .name(self.graph_type.name()),
+                );
             }
             other => {
                 return Err(format!(
@@ -3705,12 +5371,13 @@ impl DataPlot {
         let matrix = self.matrix.clone();
         if table.is_none()
             && matrix.is_none()
+            && self.image.is_none()
             && !matches!(
                 self.graph_type,
                 GraphType::Function3D | GraphType::Parametric3D
             )
         {
-            return Err("DataPlot requires a table or matrix".into());
+            return Err("DataPlot requires a table, matrix, or image".into());
         }
         let id = self.id.clone();
         let graph_type = self.graph_type;
@@ -4459,6 +6126,40 @@ mod tests {
     }
 
     #[test]
+    fn histogram_box_variants_build() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0, 3.0], ColumnRole::X)
+                .add_f64("Y", vec![1.0, 2.0, 3.0, 4.0], ColumnRole::Y),
+        );
+        for graph_type in [
+            GraphType::HistogramBox,
+            GraphType::HistogramBoxMean,
+            GraphType::HistogramBoxOutliers,
+            GraphType::HistogramBoxMeanOutliers,
+            GraphType::HistogramBoxViolin,
+            GraphType::HistogramBoxMeanViolin,
+            GraphType::HistogramBoxViolinOutliers,
+            GraphType::HistogramBoxMeanViolinOutliers,
+            GraphType::HistogramBoxScatter,
+            GraphType::HistogramBoxMeanScatter,
+            GraphType::HistogramBoxScatterOutliers,
+            GraphType::HistogramBoxMeanScatterOutliers,
+            GraphType::HistogramBoxViolinScatter,
+            GraphType::HistogramBoxMeanViolinScatter,
+            GraphType::HistogramBoxViolinScatterOutliers,
+            GraphType::HistogramBoxMeanViolinScatterOutliers,
+        ] {
+            assert!(
+                DataPlot::new(graph_type)
+                    .from_table(table.clone())
+                    .try_into_plot()
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
     fn radar_scatter_builds_from_y_columns() {
         let table = Arc::new(
             DataTable::new("Book1")
@@ -4496,9 +6197,21 @@ mod tests {
                 .add_f64("Y", vec![1.0, 2.0, 3.0], ColumnRole::Y),
         );
         let plot = DataPlot::new(GraphType::Raincloud)
-            .from_table(table)
+            .from_table(table.clone())
             .try_into_plot();
         assert!(plot.is_ok());
+        for graph_type in [
+            GraphType::RaincloudMean,
+            GraphType::RaincloudOutliers,
+            GraphType::RaincloudMeanOutliers,
+        ] {
+            assert!(
+                DataPlot::new(graph_type)
+                    .from_table(table.clone())
+                    .try_into_plot()
+                    .is_ok()
+            );
+        }
     }
 
     #[test]
@@ -4510,9 +6223,167 @@ mod tests {
                 .add_f64("Y2", vec![2.0, 1.0, 1.0], ColumnRole::Y),
         );
         let plot = DataPlot::new(GraphType::GroupedRaincloud)
-            .from_table(table)
+            .from_table(table.clone())
             .try_into_plot();
         assert!(plot.is_ok());
+        for graph_type in [
+            GraphType::GroupedRaincloudMean,
+            GraphType::GroupedRaincloudOutliers,
+            GraphType::GroupedRaincloudMeanOutliers,
+        ] {
+            assert!(
+                DataPlot::new(graph_type)
+                    .from_table(table.clone())
+                    .try_into_plot()
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn grouped_violin_builds_from_y_columns() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0], ColumnRole::X)
+                .add_f64("Y1", vec![1.0, 2.0, 3.0], ColumnRole::Y)
+                .add_f64("Y2", vec![2.0, 1.0, 1.0], ColumnRole::Y),
+        );
+        for graph_type in [GraphType::GroupedViolin, GraphType::GroupedViolinScatter] {
+            assert!(
+                DataPlot::new(graph_type)
+                    .from_table(table.clone())
+                    .try_into_plot()
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn grouped_beeswarm_builds_from_y_columns() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0], ColumnRole::X)
+                .add_f64("Y1", vec![1.0, 2.0, 3.0], ColumnRole::Y)
+                .add_f64("Y2", vec![2.0, 1.0, 1.0], ColumnRole::Y),
+        );
+        assert!(
+            DataPlot::new(GraphType::GroupedBeeswarm)
+                .from_table(table)
+                .try_into_plot()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn grouped_density_dots_builds_from_y_columns() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0], ColumnRole::X)
+                .add_f64("Y1", vec![1.0, 2.0, 3.0], ColumnRole::Y)
+                .add_f64("Y2", vec![2.0, 1.0, 1.0], ColumnRole::Y),
+        );
+        assert!(
+            DataPlot::new(GraphType::GroupedDensityDots)
+                .from_table(table)
+                .try_into_plot()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn grouped_cdf_builds_from_y_columns() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0], ColumnRole::X)
+                .add_f64("Y1", vec![1.0, 2.0, 3.0], ColumnRole::Y)
+                .add_f64("Y2", vec![2.0, 1.0, 1.0], ColumnRole::Y),
+        );
+        assert!(
+            DataPlot::new(GraphType::GroupedCdf)
+                .from_table(table)
+                .try_into_plot()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn grouped_qq_plot_builds_from_y_columns() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0], ColumnRole::X)
+                .add_f64("Y1", vec![1.0, 2.0, 3.0], ColumnRole::Y)
+                .add_f64("Y2", vec![2.0, 1.0, 1.0], ColumnRole::Y),
+        );
+        assert!(
+            DataPlot::new(GraphType::GroupedQQPlot)
+                .from_table(table)
+                .try_into_plot()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn grouped_probability_plot_builds_from_y_columns() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0], ColumnRole::X)
+                .add_f64("Y1", vec![1.0, 2.0, 3.0], ColumnRole::Y)
+                .add_f64("Y2", vec![2.0, 1.0, 1.0], ColumnRole::Y),
+        );
+        assert!(
+            DataPlot::new(GraphType::GroupedProbabilityPlot)
+                .from_table(table)
+                .try_into_plot()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn grouped_symmetry_plot_builds_from_y_columns() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0, 3.0], ColumnRole::X)
+                .add_f64("Y1", vec![1.0, 2.0, 3.0, 4.0], ColumnRole::Y)
+                .add_f64("Y2", vec![2.0, 1.0, 1.0, 3.0], ColumnRole::Y),
+        );
+        assert!(
+            DataPlot::new(GraphType::GroupedSymmetryPlot)
+                .from_table(table)
+                .try_into_plot()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn grouped_histogram_builds_from_y_columns() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0], ColumnRole::X)
+                .add_f64("Y1", vec![1.0, 2.0, 3.0], ColumnRole::Y)
+                .add_f64("Y2", vec![2.0, 1.0, 1.0], ColumnRole::Y),
+        );
+        assert!(
+            DataPlot::new(GraphType::GroupedHistogram)
+                .from_table(table)
+                .try_into_plot()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn grouped_pareto_builds_from_y_columns() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0], ColumnRole::X)
+                .add_f64("Y1", vec![3.0, 2.0, 1.0], ColumnRole::Y)
+                .add_f64("Y2", vec![1.0, 4.0, 2.0], ColumnRole::Y),
+        );
+        assert!(
+            DataPlot::new(GraphType::GroupedPareto)
+                .from_table(table)
+                .try_into_plot()
+                .is_ok()
+        );
     }
 
     #[test]
@@ -5079,5 +6950,120 @@ mod tests {
             .from_table(table)
             .try_into_plot();
         assert!(plot.is_ok());
+    }
+
+    #[test]
+    fn plot_image_builds_from_image_data() {
+        let image = ImageData::new(1, 1, [Color32::from_rgb(255, 0, 0)]);
+        let plot = DataPlot::new(GraphType::PlotImage)
+            .from_image(image)
+            .try_into_plot()
+            .unwrap();
+        let svg = plot.to_svg(320.0, 240.0);
+        assert!(svg.contains("#ff0000"));
+    }
+
+    #[test]
+    fn plot_image_builds_from_matrix() {
+        let matrix = Matrix::new(vec![vec![0.0, 1.0], vec![2.0, 3.0]]);
+        let plot = DataPlot::new(GraphType::PlotImage)
+            .from_matrix(matrix)
+            .try_into_plot()
+            .unwrap();
+        let svg = plot.to_svg(320.0, 240.0);
+        assert!(svg.contains("#ffffff"));
+    }
+
+    #[test]
+    fn all_graph_types_are_mapped_by_data_plot() {
+        let table = Arc::new(
+            DataTable::new("Book1")
+                .add_f64("X", vec![0.0, 1.0, 2.0, 3.0], ColumnRole::X)
+                .add_f64("Y", vec![1.0, 2.0, 3.0, 4.0], ColumnRole::Y)
+                .add_f64("Y2", vec![2.0, 3.0, 4.0, 5.0], ColumnRole::Y)
+                .add_f64("Y3", vec![3.0, 4.0, 5.0, 6.0], ColumnRole::Y)
+                .add_f64("Z", vec![1.0, 2.0, 3.0, 4.0], ColumnRole::Z)
+                .add_f64("Error", vec![0.1, 0.1, 0.1, 0.1], ColumnRole::ErrorY)
+                .add_f64("ErrorX", vec![0.05, 0.05, 0.05, 0.05], ColumnRole::ErrorX)
+                .add_f64("Lower", vec![0.0, 1.0, 2.0, 3.0], ColumnRole::Y)
+                .add_f64("Upper", vec![2.0, 3.0, 4.0, 5.0], ColumnRole::Y)
+                .add_f64("Open", vec![1.0, 2.0, 3.0, 4.0], ColumnRole::Y)
+                .add_f64("High", vec![2.0, 3.0, 4.0, 5.0], ColumnRole::Y)
+                .add_f64("Low", vec![0.5, 1.5, 2.5, 3.5], ColumnRole::Y)
+                .add_f64("Close", vec![1.5, 2.5, 3.5, 4.5], ColumnRole::Y)
+                .add_f64("A", vec![1.0, 2.0, 3.0, 4.0], ColumnRole::Y)
+                .add_f64("B", vec![2.0, 3.0, 4.0, 5.0], ColumnRole::Y)
+                .add_f64("C", vec![3.0, 4.0, 5.0, 6.0], ColumnRole::Y)
+                .add_f64("Color", vec![1.0, 2.0, 3.0, 4.0], ColumnRole::Ignore)
+                .add_f64("Size", vec![1.0, 2.0, 3.0, 4.0], ColumnRole::Ignore)
+                .add_text(
+                    "Group",
+                    vec!["a".into(), "a".into(), "b".into(), "b".into()],
+                    ColumnRole::Group,
+                )
+                .add_text(
+                    "Label",
+                    vec!["a".into(), "b".into(), "c".into(), "d".into()],
+                    ColumnRole::Label,
+                ),
+        );
+        let matrix = Arc::new(Matrix::new(vec![
+            vec![1.0, 2.0, 3.0],
+            vec![2.0, 3.0, 4.0],
+            vec![3.0, 4.0, 5.0],
+        ]));
+        let mut unsupported = Vec::new();
+        let mut errors = Vec::new();
+        for graph_type in GraphType::ALL {
+            let result = DataPlot::new(graph_type)
+                .from_table(table.clone())
+                .from_matrix(matrix.clone())
+                .x("X")
+                .y("Y")
+                .z("Z")
+                .error_y("Error")
+                .color("Color")
+                .size("Size")
+                .lower("Lower")
+                .upper("Upper")
+                .ohlc("Open", "High", "Low", "Close")
+                .ternary("A", "B", "C")
+                .try_into_plot();
+            match result {
+                Ok(plot) => {
+                    let svg = plot.to_svg(320.0, 240.0);
+                    assert!(
+                        svg.starts_with("<svg") && svg.ends_with("</svg>"),
+                        "{graph_type:?} produced invalid SVG"
+                    );
+                    let png = plot
+                        .to_png(320.0, 240.0)
+                        .unwrap_or_else(|error| panic!("{graph_type:?}: {error}"));
+                    assert!(
+                        png.starts_with(&[0x89, b'P', b'N', b'G']),
+                        "{graph_type:?} produced invalid PNG"
+                    );
+                    let pdf = plot
+                        .to_pdf(320.0, 240.0)
+                        .unwrap_or_else(|error| panic!("{graph_type:?}: {error}"));
+                    assert!(
+                        pdf.starts_with(b"%PDF-1.4"),
+                        "{graph_type:?} produced invalid PDF"
+                    );
+                }
+                Err(error) => {
+                    if error.contains("does not yet support") {
+                        unsupported.push(format!("{graph_type:?}: {error}"));
+                    } else {
+                        errors.push(format!("{graph_type:?}: {error}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            unsupported.is_empty(),
+            "unmapped graph types: {unsupported:#?}"
+        );
+        assert!(errors.is_empty(), "data plot build errors: {errors:#?}");
     }
 }

@@ -4,7 +4,7 @@ use ecolor::Color32;
 
 use crate::{
     bounds::PlotBounds,
-    item::PlotItem,
+    item::{PlotHit, PlotItem},
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
 };
@@ -80,6 +80,46 @@ impl PlotItem for Pie3D {
     }
 
     fn bounds(&self) -> Option<PlotBounds> {
+        None
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let total = self.total();
+        if total <= 0.0 {
+            return None;
+        }
+        let rect = transform.rect();
+        let center = rect.center();
+        let outer = rect.width().min(rect.height()) * 0.38;
+        let top_y = center.y - outer * self.depth * 0.5;
+        let inner = outer * self.inner_radius;
+        let middle = (outer + inner) * 0.5;
+        let mut angle = -std::f32::consts::FRAC_PI_2;
+        for (index, value) in self.values.iter().copied().enumerate() {
+            if !value.is_finite() || value <= 0.0 {
+                continue;
+            }
+            let sweep = std::f32::consts::TAU * (value / total) as f32;
+            let mid = angle + sweep * 0.5;
+            angle += sweep;
+            let screen = emath::pos2(center.x + middle * mid.cos(), top_y + middle * mid.sin());
+            let distance = cursor.distance(screen);
+            if distance <= radius {
+                return Some(PlotHit {
+                    point: crate::PlotPoint::new(
+                        (mid as f64).cos() * (value / total),
+                        (mid as f64).sin() * (value / total),
+                    ),
+                    screen,
+                    label: format!("slice {}: {:.2}", index + 1, value),
+                });
+            }
+        }
         None
     }
 

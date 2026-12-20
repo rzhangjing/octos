@@ -4,7 +4,7 @@ use ecolor::Color32;
 
 use crate::{
     bounds::PlotBounds,
-    item::PlotItem,
+    item::{PlotHit, PlotItem},
     matrix::Matrix,
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
@@ -109,6 +109,78 @@ impl PlotItem for StackedHeatmap3D {
 
     fn bounds(&self) -> Option<PlotBounds> {
         None
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let (min_x, max_x, min_y, max_y, _, _) = self.ranges()?;
+        if self.layers.is_empty() {
+            return None;
+        }
+        let rect = transform.rect();
+        let scale = rect.width().min(rect.height()) * 0.34;
+        let (camera_yaw, camera_pitch) = transform.camera();
+        let yaw = self.yaw + camera_yaw;
+        let pitch = self.pitch + camera_pitch;
+        let matrix = Matrix::with_xy(
+            vec![vec![0.0, self.layers.len() as f64]],
+            vec![min_x, max_x],
+            vec![min_y, max_y],
+        );
+        let mut closest: Option<(f32, usize, usize, usize, f64, crate::PlotPoint, emath::Pos2)> =
+            None;
+        for (layer_index, layer) in self.layers.iter().enumerate() {
+            for row in 0..layer.rows() {
+                for column in 0..layer.columns() {
+                    let Some(value) = layer
+                        .z
+                        .get(row)
+                        .and_then(|values| values.get(column))
+                        .copied()
+                        .filter(|value| value.is_finite())
+                    else {
+                        continue;
+                    };
+                    let x = layer.x.get(column).copied().unwrap_or(column as f64);
+                    let y = layer.y.get(row).copied().unwrap_or(row as f64);
+                    let Some((sx, sy, _)) =
+                        project_xyz(&matrix, x, y, layer_index as f64, rect, scale, yaw, pitch)
+                    else {
+                        continue;
+                    };
+                    let screen = emath::pos2(sx, sy);
+                    let distance = cursor.distance(screen);
+                    if distance <= radius
+                        && closest.as_ref().is_none_or(|current| distance < current.0)
+                    {
+                        closest = Some((
+                            distance,
+                            layer_index,
+                            row,
+                            column,
+                            value,
+                            crate::PlotPoint::new(x, y),
+                            screen,
+                        ));
+                    }
+                }
+            }
+        }
+        closest.map(|(_, layer, row, column, value, point, screen)| PlotHit {
+            point,
+            screen,
+            label: format!(
+                "layer {} row {} col {}: {:.2}",
+                layer + 1,
+                row + 1,
+                column + 1,
+                value
+            ),
+        })
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {

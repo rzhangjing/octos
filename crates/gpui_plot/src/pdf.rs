@@ -92,3 +92,37 @@ fn push_object(pdf: &mut Vec<u8>, offsets: &mut Vec<usize>, number: usize, body:
     pdf.extend_from_slice(body);
     pdf.extend_from_slice(b"endobj\n");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_has_valid_startxref_and_objects() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#123456"/></svg>"##;
+        let pdf = render_pdf(svg, 64.0, 64.0).unwrap();
+        assert!(pdf.starts_with(b"%PDF-1.4"));
+        assert!(pdf.ends_with(b"%%EOF\n"));
+        let marker = b"startxref\n";
+        let start = pdf
+            .windows(marker.len())
+            .rposition(|window| window == marker)
+            .expect("startxref");
+        let tail = &pdf[start + marker.len()..];
+        let end = tail
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .unwrap_or(tail.len());
+        let offset = std::str::from_utf8(&tail[..end])
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert!(pdf[offset..].starts_with(b"xref\n0 6\n"));
+        assert_eq!(
+            pdf.windows(b" 0 obj\n".len())
+                .filter(|window| *window == b" 0 obj\n")
+                .count(),
+            5
+        );
+    }
+}

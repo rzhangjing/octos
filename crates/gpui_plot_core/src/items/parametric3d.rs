@@ -5,7 +5,11 @@ use std::sync::Arc;
 use ecolor::Color32;
 
 use crate::{
-    bounds::PlotBounds, item::PlotItem, matrix::Matrix, shape::PlotShape, transform::PlotTransform,
+    bounds::PlotBounds,
+    item::{PlotHit, PlotItem},
+    matrix::Matrix,
+    shape::PlotShape,
+    transform::PlotTransform,
 };
 
 use super::scatter3d::project_xyz;
@@ -124,6 +128,58 @@ impl PlotItem for Parametric3D {
 
     fn bounds(&self) -> Option<PlotBounds> {
         None
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        let (grid, min_x, max_x, min_y, max_y, min_z, max_z) = self.grid();
+        if !min_x.is_finite() || !min_y.is_finite() || !min_z.is_finite() {
+            return None;
+        }
+        let matrix = Matrix::with_xy(
+            vec![vec![min_z, max_z]],
+            vec![min_x, max_x],
+            vec![min_y, max_y],
+        );
+        let rect = transform.rect();
+        let scale = rect.width().min(rect.height()) * 0.34;
+        let (camera_yaw, camera_pitch) = transform.camera();
+        let yaw = self.yaw + camera_yaw;
+        let pitch = self.pitch + camera_pitch;
+        let mut closest: Option<(f32, usize, usize, (f64, f64, f64), emath::Pos2)> = None;
+        for (row, values) in grid.iter().enumerate() {
+            for (column, (x, y, z)) in values.iter().copied().enumerate() {
+                if !(x.is_finite() && y.is_finite() && z.is_finite()) {
+                    continue;
+                }
+                let Some((sx, sy, _)) = project_xyz(&matrix, x, y, z, rect, scale, yaw, pitch)
+                else {
+                    continue;
+                };
+                let screen = emath::pos2(sx, sy);
+                let distance = cursor.distance(screen);
+                if distance <= radius && closest.as_ref().is_none_or(|current| distance < current.0)
+                {
+                    closest = Some((distance, row, column, (x, y, z), screen));
+                }
+            }
+        }
+        closest.map(|(_, row, column, (x, y, z), screen)| PlotHit {
+            point: crate::PlotPoint::new(x, y),
+            screen,
+            label: format!(
+                "row {} col {}: x {:.2} y {:.2} z {:.2}",
+                row + 1,
+                column + 1,
+                x,
+                y,
+                z
+            ),
+        })
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {

@@ -5,7 +5,11 @@ use std::sync::Arc;
 use ecolor::Color32;
 
 use crate::{
-    bounds::PlotBounds, item::PlotItem, matrix::Matrix, shape::PlotShape, transform::PlotTransform,
+    bounds::PlotBounds,
+    item::{PlotHit, PlotItem},
+    matrix::Matrix,
+    shape::PlotShape,
+    transform::PlotTransform,
 };
 
 use super::surface3d::Surface3D;
@@ -86,6 +90,15 @@ impl PlotItem for Function3D {
 
     fn bounds(&self) -> Option<PlotBounds> {
         None
+    }
+
+    fn find_closest(
+        &self,
+        cursor: emath::Pos2,
+        transform: &PlotTransform,
+        radius: f32,
+    ) -> Option<PlotHit> {
+        Surface3D::new(self.matrix()).find_closest(cursor, transform, radius)
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {

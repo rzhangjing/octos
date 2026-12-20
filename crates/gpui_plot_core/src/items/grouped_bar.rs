@@ -17,6 +17,7 @@ pub struct GroupedBarChart {
     width: f64,
     horizontal: bool,
     colors: Vec<Color32>,
+    errors: Vec<Vec<f64>>,
 }
 
 impl GroupedBarChart {
@@ -35,6 +36,7 @@ impl GroupedBarChart {
                 Color32::from_rgb(220, 220, 170),
                 Color32::from_rgb(244, 135, 113),
             ],
+            errors: Vec::new(),
         }
     }
 
@@ -62,6 +64,12 @@ impl GroupedBarChart {
         self
     }
 
+    /// 设置各系列的误差。
+    pub fn errors(mut self, errors: Vec<Vec<f64>>) -> Self {
+        self.errors = errors;
+        self
+    }
+
     fn categories(&self) -> usize {
         self.series.iter().map(Vec::len).max().unwrap_or(0)
     }
@@ -69,10 +77,21 @@ impl GroupedBarChart {
     fn range(&self) -> Option<(f64, f64)> {
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
-        for series in &self.series {
-            for value in series.iter().copied().filter(|value| value.is_finite()) {
-                min = min.min(value);
-                max = max.max(value);
+        for (series_index, series) in self.series.iter().enumerate() {
+            for (category, value) in series.iter().copied().enumerate() {
+                if !value.is_finite() {
+                    continue;
+                }
+                let error = self
+                    .errors
+                    .get(series_index)
+                    .and_then(|errors| errors.get(category))
+                    .copied()
+                    .filter(|error| error.is_finite())
+                    .map(f64::abs)
+                    .unwrap_or(0.0);
+                min = min.min(value - error);
+                max = max.max(value + error);
             }
         }
         if min.is_finite() && max.is_finite() {
@@ -167,6 +186,62 @@ impl PlotItem for GroupedBarChart {
                     fill: color,
                     stroke: Some(PlotStroke::new(0.5, Color32::from_rgb(30, 30, 30))),
                 });
+                let error = self
+                    .errors
+                    .get(series_index)
+                    .and_then(|errors| errors.get(category))
+                    .copied()
+                    .filter(|error| error.is_finite())
+                    .map(f64::abs)
+                    .unwrap_or(0.0);
+                if error > 0.0 {
+                    let stroke = PlotStroke::new(1.0, color);
+                    if self.horizontal {
+                        let center = category as f64 + 0.5 + offset;
+                        let low = transform
+                            .position_from_point(crate::PlotPoint::new(value - error, center));
+                        let high = transform
+                            .position_from_point(crate::PlotPoint::new(value + error, center));
+                        let half = (transform.screen_y(center + bar_width * 0.5)
+                            - transform.screen_y(center - bar_width * 0.5))
+                        .abs()
+                            * 0.5;
+                        shapes.push(PlotShape::Line {
+                            points: vec![low, high],
+                            stroke,
+                        });
+                        shapes.push(PlotShape::Line {
+                            points: vec![pos2(low.x, low.y - half), pos2(low.x, low.y + half)],
+                            stroke,
+                        });
+                        shapes.push(PlotShape::Line {
+                            points: vec![pos2(high.x, high.y - half), pos2(high.x, high.y + half)],
+                            stroke,
+                        });
+                    } else {
+                        let center = category as f64 + 0.5 + offset;
+                        let low = transform
+                            .position_from_point(crate::PlotPoint::new(center, value - error));
+                        let high = transform
+                            .position_from_point(crate::PlotPoint::new(center, value + error));
+                        let half = (transform.screen_x(center + bar_width * 0.5)
+                            - transform.screen_x(center - bar_width * 0.5))
+                        .abs()
+                            * 0.5;
+                        shapes.push(PlotShape::Line {
+                            points: vec![low, high],
+                            stroke,
+                        });
+                        shapes.push(PlotShape::Line {
+                            points: vec![pos2(low.x - half, low.y), pos2(low.x + half, low.y)],
+                            stroke,
+                        });
+                        shapes.push(PlotShape::Line {
+                            points: vec![pos2(high.x - half, high.y), pos2(high.x + half, high.y)],
+                            stroke,
+                        });
+                    }
+                }
             }
         }
     }
@@ -225,5 +300,47 @@ impl PlotItem for GroupedBarChart {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use emath::{Rect, pos2};
+
+    use super::*;
+    use crate::item::PlotItem;
+
+    #[test]
+    fn grouped_bar_errors_expand_bounds() {
+        let chart =
+            GroupedBarChart::new(vec![vec![1.0], vec![2.0]]).errors(vec![vec![0.5], vec![0.25]]);
+        let bounds = chart.bounds().unwrap();
+        assert!((bounds.min_y - 0.5).abs() < 1e-12);
+        assert!((bounds.max_y - 2.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn grouped_bar_errors_render_bars_and_caps() {
+        let chart = GroupedBarChart::new(vec![vec![1.0]]).errors(vec![vec![0.5]]);
+        let transform = PlotTransform::new(
+            chart.bounds().unwrap(),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)),
+        );
+        let mut shapes = Vec::new();
+        chart.shapes(&transform, &mut shapes);
+        assert_eq!(
+            shapes
+                .iter()
+                .filter(|shape| matches!(shape, PlotShape::Rect { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            shapes
+                .iter()
+                .filter(|shape| matches!(shape, PlotShape::Line { .. }))
+                .count(),
+            3
+        );
     }
 }
