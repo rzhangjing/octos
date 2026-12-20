@@ -23,6 +23,11 @@ pub struct PolarLine {
 
 impl PolarLine {
     /// 创建极坐标折线；数据点 X 为角度（弧度），Y 为半径。
+    /// 输入：`points`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(points: impl Into<PlotPoints>) -> Self {
         Self {
             points: points.into(),
@@ -36,36 +41,66 @@ impl PolarLine {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置颜色。
+    /// 输入：`self`、`color`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn color(mut self, color: Color32) -> Self {
         self.color = color;
         self
     }
 
     /// 是否绘制连接线。
+    /// 输入：`self`、`show`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn line(mut self, show: bool) -> Self {
         self.show_line = show;
         self
     }
 
     /// 是否绘制数据点。
+    /// 输入：`self`、`show`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn markers(mut self, show: bool) -> Self {
         self.show_markers = show;
         self
     }
 
     /// 设置数据点半径。
+    /// 输入：`self`、`radius`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn marker_radius(mut self, radius: f32) -> Self {
         self.marker_radius = radius;
         self
     }
 
     /// 是否填充极坐标区域。
+    /// 输入：`self`、`filled`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn filled(mut self, filled: bool) -> Self {
         self.filled = filled;
         self
@@ -73,18 +108,42 @@ impl PolarLine {
 }
 
 impl PlotItem for PolarLine {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.color)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         None
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let rect = transform.rect();
         let center = rect.center();
@@ -160,6 +219,12 @@ impl PlotItem for PolarLine {
         }
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,

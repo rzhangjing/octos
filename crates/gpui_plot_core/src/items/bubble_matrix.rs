@@ -21,6 +21,11 @@ pub struct BubbleMatrix {
 
 impl BubbleMatrix {
     /// 创建气泡矩阵。
+    /// 输入：`matrix`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(matrix: Matrix) -> Self {
         Self {
             matrix,
@@ -32,24 +37,45 @@ impl BubbleMatrix {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置最大半径。
+    /// 输入：`self`、`radius`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn max_radius(mut self, radius: f32) -> Self {
         self.max_radius = radius.max(1.0);
         self
     }
 
     /// 设置颜色范围。
+    /// 输入：`self`、`low`、`high`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn colors(mut self, low: Color32, high: Color32) -> Self {
         self.low_color = low;
         self.high_color = high;
         self
     }
 
+    /// 功能：Z范围（`z_range`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn z_range(&self) -> Option<(f64, f64)> {
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
@@ -68,18 +94,42 @@ impl BubbleMatrix {
 }
 
 impl PlotItem for BubbleMatrix {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.low_color)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         self.matrix.bounds()
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,
@@ -117,6 +167,12 @@ impl PlotItem for BubbleMatrix {
         })
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let Some((min, max)) = self.z_range() else {
             return;
@@ -154,6 +210,12 @@ impl PlotItem for BubbleMatrix {
     }
 }
 
+/// 功能：插值颜色（`lerp_color`）。
+/// 输入：`a`、`b`、`t`。
+/// 返回：返回 `Color32`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let a = a.to_array();
     let b = b.to_array();

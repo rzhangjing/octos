@@ -15,12 +15,20 @@ pub struct LinearFit {
 
 impl LinearFit {
     /// 预测值。
+    /// 输入：`self`、`x`。
+    /// 返回：返回 `f64`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 用途：作为公开接口使用。
     pub fn predict(&self, x: f64) -> f64 {
         self.slope * x + self.intercept
     }
 }
 
 /// 线性最小二乘拟合 y = slope * x + intercept。
+/// 输入：`x`、`y`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn linear(x: &[f64], y: &[f64]) -> Option<LinearFit> {
     let count = x.len().min(y.len());
     if count < 2 {
@@ -68,7 +76,7 @@ pub fn linear(x: &[f64], y: &[f64]) -> Option<LinearFit> {
     })
 }
 
-/// 多项式拟合结果；coefficients[0] 为常数项。
+/// 多项式拟合结果；`coefficients[0]` 为常数项。
 #[derive(Clone, Debug)]
 pub struct PolynomialFit {
     /// 系数，按升幂排列。
@@ -81,6 +89,10 @@ pub struct PolynomialFit {
 
 impl PolynomialFit {
     /// 计算多项式值。
+    /// 输入：`self`、`x`。
+    /// 返回：返回 `f64`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 用途：作为公开接口使用。
     pub fn predict(&self, x: f64) -> f64 {
         self.coefficients
             .iter()
@@ -90,6 +102,10 @@ impl PolynomialFit {
 }
 
 /// 多项式最小二乘拟合。
+/// 输入：`x`、`y`、`degree`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn polynomial(x: &[f64], y: &[f64], degree: usize) -> Option<PolynomialFit> {
     let count = x.len().min(y.len());
     if count == 0 || degree > count.saturating_sub(1) {
@@ -146,18 +162,30 @@ pub struct NonlinearFit {
 }
 
 /// 高斯峰拟合：baseline + amplitude * exp(-0.5 * ((x - center) / sigma)^2)。
+/// 输入：`x`、`y`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn gaussian(x: &[f64], y: &[f64]) -> Option<NonlinearFit> {
     let initial = peak_initial(x, y)?;
     fit_nonlinear(x, y, initial, gaussian_model)
 }
 
 /// Lorentzian 峰拟合：baseline + amplitude / (1 + ((x - center) / gamma)^2)。
+/// 输入：`x`、`y`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn lorentzian(x: &[f64], y: &[f64]) -> Option<NonlinearFit> {
     let initial = peak_initial(x, y)?;
     fit_nonlinear(x, y, initial, lorentzian_model)
 }
 
 /// 计算高斯模型。
+/// 输入：`x`、`params`。
+/// 返回：返回 `f64`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn gaussian_model(x: f64, params: &[f64]) -> f64 {
     if params.len() < 4 || params[2].abs() <= 1e-12 {
         return 0.0;
@@ -167,6 +195,10 @@ pub fn gaussian_model(x: f64, params: &[f64]) -> f64 {
 }
 
 /// 计算 Lorentzian 模型。
+/// 输入：`x`、`params`。
+/// 返回：返回 `f64`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn lorentzian_model(x: f64, params: &[f64]) -> f64 {
     if params.len() < 4 || params[2].abs() <= 1e-12 {
         return 0.0;
@@ -175,6 +207,11 @@ pub fn lorentzian_model(x: f64, params: &[f64]) -> f64 {
     params[3] + params[0] / (1.0 + z * z)
 }
 
+/// 功能：峰值initial（`peak_initial`）。
+/// 输入：`x`、`y`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为内部实现使用。
 fn peak_initial(x: &[f64], y: &[f64]) -> Option<[f64; 4]> {
     let count = x.len().min(y.len());
     if count < 4 {
@@ -205,6 +242,11 @@ fn peak_initial(x: &[f64], y: &[f64]) -> Option<[f64; 4]> {
     Some([max_y - min_y, center, width, min_y])
 }
 
+/// 功能：拟合nonlinear（`fit_nonlinear`）。
+/// 输入：无。
+/// 返回：无返回值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为内部实现使用。
 fn fit_nonlinear(
     x: &[f64],
     y: &[f64],
@@ -274,6 +316,11 @@ fn fit_nonlinear(
     })
 }
 
+/// 功能：处理 sse 相关逻辑（`sse`）。
+/// 输入：`x`、`y`、`params`、`model`。
+/// 返回：返回 `f64`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为内部实现使用。
 fn sse(x: &[f64], y: &[f64], params: &[f64], model: fn(f64, &[f64]) -> f64) -> f64 {
     x.iter()
         .zip(y)
@@ -284,6 +331,11 @@ fn sse(x: &[f64], y: &[f64], params: &[f64], model: fn(f64, &[f64]) -> f64) -> f
         .sum()
 }
 
+/// 功能：处理 jacobian 相关逻辑（`jacobian`）。
+/// 输入：`x`、`y`、`params`、`model`。
+/// 返回：返回 `Vec<[f64; 4]>`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为内部实现使用。
 fn jacobian(x: &[f64], y: &[f64], params: &[f64], model: fn(f64, &[f64]) -> f64) -> Vec<[f64; 4]> {
     let mut result = Vec::with_capacity(x.len().min(y.len()));
     for index in 0..x.len().min(y.len()) {
@@ -299,6 +351,11 @@ fn jacobian(x: &[f64], y: &[f64], params: &[f64], model: fn(f64, &[f64]) -> f64)
     result
 }
 
+/// 功能：处理 solve 相关逻辑（`solve`）。
+/// 输入：`matrix`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为内部实现使用。
 fn solve(mut matrix: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     let size = matrix.len();
     for column in 0..size {
@@ -332,6 +389,11 @@ fn solve(mut matrix: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     Some((0..size).map(|row| matrix[row][size]).collect())
 }
 
+/// 功能：处理 solve_system 相关逻辑（`solve_system`）。
+/// 输入：`matrix`、`rhs`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为内部实现使用。
 fn solve_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Option<Vec<f64>> {
     let size = matrix.len();
     for column in 0..size {
@@ -372,6 +434,11 @@ fn solve_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Option<Vec<f64>
 mod tests {
     use super::*;
 
+    /// 功能：验证 `linear_fit_recovers_line` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn linear_fit_recovers_line() {
         let x = vec![0.0, 1.0, 2.0, 3.0];
@@ -382,6 +449,11 @@ mod tests {
         assert!((fit.r_squared - 1.0).abs() < 1e-9);
     }
 
+    /// 功能：验证 `polynomial_fit_recovers_quadratic` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn polynomial_fit_recovers_quadratic() {
         let x = vec![-2.0, -1.0, 0.0, 1.0, 2.0];
@@ -393,6 +465,11 @@ mod tests {
         assert!((fit.predict(3.0) - 11.0).abs() < 1e-9);
     }
 
+    /// 功能：验证 `gaussian_fit_recovers_peak` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn gaussian_fit_recovers_peak() {
         let x = (0..80).map(|index| index as f64 * 0.1).collect::<Vec<_>>();
@@ -407,6 +484,11 @@ mod tests {
         assert!(fit.r_squared > 0.99);
     }
 
+    /// 功能：验证 `lorentzian_fit_recovers_peak` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn lorentzian_fit_recovers_peak() {
         let x = (0..80).map(|index| index as f64 * 0.1).collect::<Vec<_>>();

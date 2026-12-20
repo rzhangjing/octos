@@ -3,6 +3,10 @@
 use gpui_plot_core::ImageData;
 
 /// 灰度化。
+/// 输入：`image`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn grayscale(image: &ImageData) -> ImageData {
     map_pixels(image, |r, g, b, a| {
         let y = (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b))
@@ -13,11 +17,19 @@ pub fn grayscale(image: &ImageData) -> ImageData {
 }
 
 /// 反色。
+/// 输入：`image`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn invert(image: &ImageData) -> ImageData {
     map_pixels(image, |r, g, b, a| (255 - r, 255 - g, 255 - b, a))
 }
 
 /// 亮度调整。
+/// 输入：`image`、`delta`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn brightness(image: &ImageData, delta: i16) -> ImageData {
     map_pixels(image, |r, g, b, a| {
         (
@@ -30,6 +42,10 @@ pub fn brightness(image: &ImageData, delta: i16) -> ImageData {
 }
 
 /// 对比度调整，factor = 1.0 表示不变。
+/// 输入：`image`、`factor`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn contrast(image: &ImageData, factor: f32) -> ImageData {
     let factor = f64::from(factor);
     map_pixels(image, |r, g, b, a| {
@@ -40,6 +56,10 @@ pub fn contrast(image: &ImageData, factor: f32) -> ImageData {
 }
 
 /// 二值化。
+/// 输入：`image`、`level`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn threshold(image: &ImageData, level: u8) -> ImageData {
     map_pixels(image, |r, g, b, a| {
         let y = 0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b);
@@ -52,6 +72,10 @@ pub fn threshold(image: &ImageData, level: u8) -> ImageData {
 }
 
 /// 均值模糊。
+/// 输入：`image`、`radius`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn box_blur(image: &ImageData, radius: usize) -> ImageData {
     if radius == 0 || image.width == 0 || image.height == 0 {
         return image.clone();
@@ -90,6 +114,10 @@ pub fn box_blur(image: &ImageData, radius: usize) -> ImageData {
 }
 
 /// 中值滤波。
+/// 输入：`image`、`radius`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn median_filter(image: &ImageData, radius: usize) -> ImageData {
     if radius == 0 || image.width == 0 || image.height == 0 {
         return image.clone();
@@ -132,6 +160,10 @@ pub fn median_filter(image: &ImageData, radius: usize) -> ImageData {
 }
 
 /// Sobel 边缘强度。
+/// 输入：`image`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn sobel(image: &ImageData) -> ImageData {
     if image.width < 3 || image.height < 3 {
         return ImageData::new(
@@ -172,6 +204,10 @@ pub fn sobel(image: &ImageData) -> ImageData {
 }
 
 /// 直方图均衡化（逐通道）。
+/// 输入：`image`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn equalize_histogram(image: &ImageData) -> ImageData {
     if image.is_empty() {
         return image.clone();
@@ -203,6 +239,11 @@ pub fn equalize_histogram(image: &ImageData) -> ImageData {
     ImageData::new(image.width, image.height, result)
 }
 
+/// 功能：处理 map_pixels 相关逻辑（`map_pixels`）。
+/// 输入：`image`、`f`、`u8`、`u8`、`u8)`。
+/// 返回：返回 `ImageData`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为内部实现使用。
 fn map_pixels(image: &ImageData, f: impl Fn(u8, u8, u8, u8) -> (u8, u8, u8, u8)) -> ImageData {
     let pixels = image
         .pixels
@@ -221,6 +262,11 @@ mod tests {
     use super::*;
     use ecolor::Color32;
 
+    /// 功能：图像（`image`）。
+    /// 输入：无。
+    /// 返回：返回 `ImageData`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 用途：作为内部实现使用。
     fn image() -> ImageData {
         ImageData::new(
             2,
@@ -234,6 +280,11 @@ mod tests {
         )
     }
 
+    /// 功能：验证 `image_operators_transform_pixels` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn image_operators_transform_pixels() {
         let gray = grayscale(&image());
@@ -249,6 +300,11 @@ mod tests {
         );
     }
 
+    /// 功能：验证 `blur_preserves_dimensions` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn blur_preserves_dimensions() {
         let blurred = box_blur(&image(), 1);
@@ -256,6 +312,11 @@ mod tests {
         assert_eq!(blurred.len(), 4);
     }
 
+    /// 功能：验证 `median_and_sobel_process_pixels` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn median_and_sobel_process_pixels() {
         let image = ImageData::new(
@@ -271,6 +332,11 @@ mod tests {
         assert_eq!((edges.width, edges.height), (3, 3));
     }
 
+    /// 功能：验证 `equalization_keeps_dimensions` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn equalization_keeps_dimensions() {
         let equalized = equalize_histogram(&image());

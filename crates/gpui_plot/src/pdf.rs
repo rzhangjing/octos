@@ -5,8 +5,17 @@ use std::io::Write;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
+use crate::PlotError;
+
 /// 将 SVG 渲染为单页 PDF。
-pub(crate) fn render_pdf(svg: &str, width: f32, height: f32) -> Result<Vec<u8>, String> {
+/// 输入：`svg`、`width`、`height`。
+/// 返回：成功时返回结果，失败时返回 PlotError。
+/// 行为：将输入转换为渲染结果。
+/// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+/// 用途：作为内部实现使用。
+/// 相关：`render_pdf` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `render_pdf` 的实现时请同步检查调用方与回归测试。
+pub(crate) fn render_pdf(svg: &str, width: f32, height: f32) -> Result<Vec<u8>, PlotError> {
     let width = width.max(64.0) as u32;
     let height = height.max(64.0) as u32;
     let tree = resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default())
@@ -86,6 +95,14 @@ pub(crate) fn render_pdf(svg: &str, width: f32, height: f32) -> Result<Vec<u8>, 
     Ok(pdf)
 }
 
+/// 功能：追加object（`push_object`）。
+/// 输入：`pdf`、`offsets`、`number`、`body`。
+/// 返回：无返回值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`push_object` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `push_object` 的实现时请同步检查调用方与回归测试。
 fn push_object(pdf: &mut Vec<u8>, offsets: &mut Vec<usize>, number: usize, body: &[u8]) {
     offsets.push(pdf.len());
     pdf.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
@@ -97,6 +114,14 @@ fn push_object(pdf: &mut Vec<u8>, offsets: &mut Vec<usize>, number: usize, body:
 mod tests {
     use super::*;
 
+    /// 功能：验证 `pdf_has_valid_startxref_and_objects` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
+    /// 相关：该用例验证 `pdf_has_valid_startxref_and_objects` 对应的行为路径。
+    /// 备注：调整 `pdf_has_valid_startxref_and_objects` 的断言时请保持测试意图一致。
     #[test]
     fn pdf_has_valid_startxref_and_objects() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#123456"/></svg>"##;

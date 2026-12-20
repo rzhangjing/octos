@@ -21,6 +21,11 @@ pub struct SelectionHighlight {
 
 impl SelectionHighlight {
     /// 创建选择高亮图层。
+    /// 输入：`table`、`x`、`y`、`selection`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(
         table: impl Into<Arc<DataTable>>,
         x: impl Into<String>,
@@ -38,12 +43,22 @@ impl SelectionHighlight {
     }
 
     /// 设置高亮颜色。
+    /// 输入：`self`、`color`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn color(mut self, color: Color32) -> Self {
         self.color = color;
         self
     }
 
     /// 设置高亮半径。
+    /// 输入：`self`、`radius`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
@@ -51,14 +66,32 @@ impl SelectionHighlight {
 }
 
 impl PlotItem for SelectionHighlight {
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.color)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         None
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let Some(x) = self.table.f64(&self.x) else {
             return;
@@ -89,6 +122,12 @@ mod tests {
     use crate::{ColumnRole, PlotBounds};
     use emath::{Rect, pos2, vec2};
 
+    /// 功能：验证 `highlight_draws_selected_points` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn highlight_draws_selected_points() {
         let table = Arc::new(

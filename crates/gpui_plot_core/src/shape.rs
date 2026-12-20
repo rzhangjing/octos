@@ -25,6 +25,12 @@ pub struct PlotStroke {
 }
 
 impl Default for PlotStroke {
+    /// 功能：返回默认值（`default`）。
+    /// 输入：无。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn default() -> Self {
         Self {
             width: 1.5,
@@ -35,6 +41,11 @@ impl Default for PlotStroke {
 
 impl PlotStroke {
     /// 创建描边。
+    /// 输入：`width`、`color`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub const fn new(width: f32, color: Color32) -> Self {
         Self { width, color }
     }

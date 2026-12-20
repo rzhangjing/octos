@@ -25,6 +25,11 @@ pub struct FloatingBars3D {
 
 impl FloatingBars3D {
     /// 创建 3D 浮动柱。
+    /// 输入：`bars`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(bars: impl IntoIterator<Item = (f64, f64, f64, f64)>) -> Self {
         Self {
             bars: bars.into_iter().collect(),
@@ -44,12 +49,22 @@ impl FloatingBars3D {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置相机角度。
+    /// 输入：`self`、`yaw`、`pitch`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn camera(mut self, yaw: f32, pitch: f32) -> Self {
         self.yaw = yaw;
         self.pitch = pitch;
@@ -57,17 +72,33 @@ impl FloatingBars3D {
     }
 
     /// 设置柱宽比例。
+    /// 输入：`self`、`width`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn bar_width(mut self, width: f32) -> Self {
         self.bar_width = width.clamp(0.1, 1.0);
         self
     }
 
     /// 设置颜色。
+    /// 输入：`self`、`colors`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn colors(mut self, colors: impl IntoIterator<Item = Color32>) -> Self {
         self.colors = colors.into_iter().collect();
         self
     }
 
+    /// 功能：范围集合（`ranges`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn ranges(&self) -> Option<(f64, f64, f64, f64, f64, f64)> {
         let mut min_x = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -95,22 +126,52 @@ impl FloatingBars3D {
 }
 
 impl PlotItem for FloatingBars3D {
+    /// 功能：判断是否三维（`is_3d`）。
+    /// 输入：`self`。
+    /// 返回：返回 `bool`。
+    /// 行为：判断条件是否成立。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn is_3d(&self) -> bool {
         true
     }
 
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         self.colors.first().copied()
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         None
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,
@@ -157,6 +218,12 @@ impl PlotItem for FloatingBars3D {
         })
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let Some((min_x, max_x, min_y, max_y, min_z, max_z)) = self.ranges() else {
             return;

@@ -18,6 +18,11 @@ pub struct Matrix {
 
 impl Matrix {
     /// 用 Z 矩阵创建；X/Y 默认为索引。
+    /// 输入：`z`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(z: Vec<Vec<f64>>) -> Self {
         let rows = z.len();
         let columns = z.iter().map(Vec::len).max().unwrap_or(0);
@@ -29,26 +34,51 @@ impl Matrix {
     }
 
     /// 创建带 X/Y 坐标的矩阵。
+    /// 输入：`z`、`x`、`y`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn with_xy(z: Vec<Vec<f64>>, x: Vec<f64>, y: Vec<f64>) -> Self {
         Self { x, y, z }
     }
 
     /// 行数。
+    /// 输入：`self`。
+    /// 返回：返回 `usize`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn rows(&self) -> usize {
         self.z.len()
     }
 
     /// 列数。
+    /// 输入：`self`。
+    /// 返回：返回 `usize`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn columns(&self) -> usize {
         self.z.iter().map(Vec::len).max().unwrap_or(0)
     }
 
     /// 按索引访问行。
+    /// 输入：`self`、`index`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn row(&self, index: usize) -> Option<&[f64]> {
         self.z.get(index).map(Vec::as_slice)
     }
 
     /// 按索引访问列；缺失单元用 NaN 填充。
+    /// 输入：`self`、`index`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn column(&self, index: usize) -> Option<Vec<f64>> {
         if index >= self.columns() {
             return None;
@@ -62,11 +92,21 @@ impl Matrix {
     }
 
     /// 访问单个 Z 值。
+    /// 输入：`self`、`row`、`column`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn value(&self, row: usize, column: usize) -> Option<f64> {
         self.z.get(row)?.get(column).copied()
     }
 
     /// 设置单个 Z 值。
+    /// 输入：`self`、`row`、`column`、`value`。
+    /// 返回：返回 `bool`。
+    /// 行为：更新对应字段或状态。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn set_value(&mut self, row: usize, column: usize, value: f64) -> bool {
         let Some(target) = self
             .z
@@ -80,6 +120,11 @@ impl Matrix {
     }
 
     /// 每行有限值之和。
+    /// 输入：`self`。
+    /// 返回：返回 `Vec<f64>`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn row_sums(&self) -> Vec<f64> {
         self.z
             .iter()
@@ -88,6 +133,11 @@ impl Matrix {
     }
 
     /// 每行有限值均值。
+    /// 输入：`self`。
+    /// 返回：返回 `Vec<f64>`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn row_means(&self) -> Vec<f64> {
         self.z
             .iter()
@@ -102,6 +152,11 @@ impl Matrix {
     }
 
     /// 每列有限值之和。
+    /// 输入：`self`。
+    /// 返回：返回 `Vec<f64>`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn column_sums(&self) -> Vec<f64> {
         (0..self.columns())
             .map(|column| {
@@ -115,6 +170,11 @@ impl Matrix {
     }
 
     /// 每列有限值均值。
+    /// 输入：`self`。
+    /// 返回：返回 `Vec<f64>`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn column_means(&self) -> Vec<f64> {
         (0..self.columns())
             .map(|column| {
@@ -132,6 +192,11 @@ impl Matrix {
     }
 
     /// 全部有限 Z 值的最小值。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn minimum(&self) -> Option<f64> {
         self.z
             .iter()
@@ -141,6 +206,11 @@ impl Matrix {
     }
 
     /// 全部有限 Z 值的最大值。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn maximum(&self) -> Option<f64> {
         self.z
             .iter()
@@ -150,6 +220,11 @@ impl Matrix {
     }
 
     /// 全部有限 Z 值的均值。
+    /// 输入：`self`。
+    /// 返回：返回 `f64`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn mean(&self) -> f64 {
         let (sum, count) = self
             .z
@@ -163,6 +238,11 @@ impl Matrix {
     }
 
     /// X/Y 数据范围。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn bounds(&self) -> Option<PlotBounds> {
         let min_x = self.x.iter().copied().reduce(f64::min)?;
         let max_x = self.x.iter().copied().reduce(f64::max)?;
@@ -172,6 +252,11 @@ impl Matrix {
     }
 
     /// 转成 XY 点；Z 值由矩阵本身保存。
+    /// 输入：`self`。
+    /// 返回：返回 `Vec<PlotPoint>`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn points(&self) -> Vec<PlotPoint> {
         let mut points = Vec::new();
         for (row, values) in self.z.iter().enumerate() {
@@ -186,6 +271,11 @@ impl Matrix {
     }
 
     /// 转置矩阵。
+    /// 输入：`self`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn transposed(&self) -> Self {
         let rows = self.rows();
         let columns = self.columns();
@@ -201,6 +291,11 @@ impl Matrix {
     }
 
     /// 水平翻转（上下翻转行与 Y 坐标）。
+    /// 输入：`self`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn flipped_horizontal(&self) -> Self {
         let mut z = self.z.clone();
         z.reverse();
@@ -214,6 +309,11 @@ impl Matrix {
     }
 
     /// 垂直翻转（左右翻转列与 X 坐标）。
+    /// 输入：`self`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn flipped_vertical(&self) -> Self {
         let mut z = self.z.clone();
         for row in &mut z {
@@ -229,6 +329,11 @@ impl Matrix {
     }
 
     /// Z 值缩放。
+    /// 输入：`self`、`factor`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn scaled(&self, factor: f64) -> Self {
         Self {
             x: self.x.clone(),
@@ -242,6 +347,11 @@ impl Matrix {
     }
 
     /// Z 值平移。
+    /// 输入：`self`、`delta`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn shifted(&self, delta: f64) -> Self {
         Self {
             x: self.x.clone(),
@@ -255,6 +365,11 @@ impl Matrix {
     }
 
     /// 旋转 180 度。
+    /// 输入：`self`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn rotated_180(&self) -> Self {
         let mut z = self.z.clone();
         z.reverse();
@@ -269,6 +384,11 @@ impl Matrix {
     }
 
     /// 按索引移动行。
+    /// 输入：`self`、`from`、`to`。
+    /// 返回：返回 `bool`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn move_row(&mut self, from: usize, to: usize) -> bool {
         if from >= self.z.len() || to >= self.z.len() {
             return false;
@@ -283,6 +403,11 @@ impl Matrix {
     }
 
     /// 按索引移动列。
+    /// 输入：`self`、`from`、`to`。
+    /// 返回：返回 `bool`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn move_column(&mut self, from: usize, to: usize) -> bool {
         let columns = self.columns();
         if from >= columns || to >= columns {
@@ -302,6 +427,11 @@ impl Matrix {
     }
 
     /// 按索引删除行。
+    /// 输入：`self`、`index`。
+    /// 返回：返回 `bool`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn remove_row(&mut self, index: usize) -> bool {
         if index >= self.z.len() {
             return false;
@@ -314,6 +444,11 @@ impl Matrix {
     }
 
     /// 按索引删除列。
+    /// 输入：`self`、`index`。
+    /// 返回：返回 `bool`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn remove_column(&mut self, index: usize) -> bool {
         if index >= self.columns() {
             return false;
@@ -330,6 +465,11 @@ impl Matrix {
     }
 
     /// 截取 [row_start, row_end) × [column_start, column_end) 子矩阵。
+    /// 输入：`self`、`row_start`、`row_end`、`column_start`、`column_end`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn submatrix(
         &self,
         row_start: usize,
@@ -375,6 +515,11 @@ impl Matrix {
     }
 
     /// 将 Z 值归一化到 0..1。
+    /// 输入：`self`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn normalized(&self) -> Self {
         let min = self
             .z
@@ -413,6 +558,11 @@ impl Matrix {
     }
 
     /// 将 Z 值标准化为 z-score。
+    /// 输入：`self`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn zscore(&self) -> Self {
         let finite = self
             .z
@@ -453,6 +603,11 @@ impl Matrix {
     }
 
     /// 对 Z 值取绝对值。
+    /// 输入：`self`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn absolute(&self) -> Self {
         let z = self
             .z
@@ -463,6 +618,11 @@ impl Matrix {
     }
 
     /// 将 Z 值限制在指定范围内。
+    /// 输入：`self`、`minimum`、`maximum`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn clamped(&self, minimum: f64, maximum: f64) -> Self {
         let z = self
             .z
@@ -483,6 +643,11 @@ impl Matrix {
     }
 
     /// 将 Z 矩阵转换为灰度 RGBA 图像。
+    /// 输入：`self`。
+    /// 返回：返回 `ImageData`。
+    /// 行为：将当前值转换为目标形式。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn to_image(&self) -> ImageData {
         let height = self.z.len();
         let width = self.z.iter().map(Vec::len).max().unwrap_or(0);
@@ -526,6 +691,12 @@ impl Matrix {
 mod tests {
     use super::*;
 
+    /// 功能：验证 `row_and_column_statistics` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn row_and_column_statistics() {
         let matrix = Matrix::new(vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
@@ -535,6 +706,12 @@ mod tests {
         assert_eq!(matrix.column_means(), vec![2.0, 3.0]);
     }
 
+    /// 功能：验证 `matrix_overall_statistics` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn matrix_overall_statistics() {
         let matrix = Matrix::new(vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
@@ -546,6 +723,12 @@ mod tests {
         assert_eq!(Matrix::new(vec![]).mean(), 0.0);
     }
 
+    /// 功能：验证 `matrix_element_accessors` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn matrix_element_accessors() {
         let mut matrix = Matrix::new(vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
@@ -559,6 +742,12 @@ mod tests {
         assert!(matrix.column(9).is_none());
     }
 
+    /// 功能：验证 `flip_and_shift_matrix` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn flip_and_shift_matrix() {
         let matrix = Matrix::with_xy(
@@ -580,6 +769,12 @@ mod tests {
         assert_eq!(rotated.y, vec![40.0, 30.0]);
     }
 
+    /// 功能：验证 `move_matrix_rows_and_columns` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn move_matrix_rows_and_columns() {
         let mut matrix = Matrix::with_xy(
@@ -597,6 +792,12 @@ mod tests {
         assert!(!matrix.move_column(0, 9));
     }
 
+    /// 功能：验证 `remove_matrix_rows_and_columns` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn remove_matrix_rows_and_columns() {
         let mut matrix = Matrix::with_xy(
@@ -614,6 +815,12 @@ mod tests {
         assert!(!matrix.remove_column(9));
     }
 
+    /// 功能：验证 `normalized_maps_z_to_unit_range` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn normalized_maps_z_to_unit_range() {
         let matrix = Matrix::with_xy(
@@ -627,6 +834,12 @@ mod tests {
         assert_eq!(normalized.y, vec![0.0, 1.0]);
     }
 
+    /// 功能：验证 `zscore_centers_and_scales_z` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn zscore_centers_and_scales_z() {
         let matrix = Matrix::with_xy(
@@ -648,6 +861,12 @@ mod tests {
         assert_eq!(z.y, vec![30.0, 40.0]);
     }
 
+    /// 功能：验证 `absolute_and_clamped_transform_z` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn absolute_and_clamped_transform_z() {
         let matrix = Matrix::with_xy(
@@ -662,6 +881,12 @@ mod tests {
         );
     }
 
+    /// 功能：验证 `matrix_converts_to_grayscale_image` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn matrix_converts_to_grayscale_image() {
         let matrix = Matrix::new(vec![vec![0.0, 1.0], vec![2.0, 3.0]]);
@@ -674,6 +899,12 @@ mod tests {
         assert_eq!(image.rgba(1, 1), Some([255, 255, 255, 255]));
     }
 
+    /// 功能：验证 `submatrix_slices_rows_columns_and_coordinates` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn submatrix_slices_rows_columns_and_coordinates() {
         let matrix = Matrix::with_xy(

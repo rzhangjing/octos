@@ -27,6 +27,14 @@ pub(crate) struct LegendLayout {
     pub cells: Vec<Vec<usize>>,
 }
 
+/// 功能：布局（`layout`）。
+/// 输入：`header_width`、`text_width`、`entry_count`、`horizontal`、`max_width`、`max_height`。
+/// 返回：返回 `LegendLayout`。
+/// 行为：根据当前尺寸和配置计算布局。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`layout` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `layout` 的实现时请同步检查调用方与回归测试。
 pub(crate) fn layout(
     header_width: Option<f32>,
     text_width: f32,
@@ -100,6 +108,14 @@ pub(crate) fn layout(
     }
 }
 
+/// 功能：停靠（`dock`）。
+/// 输入：`header_width`、`entry_count`、`panel_width`。
+/// 返回：返回 `LegendLayout`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`dock` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `dock` 的实现时请同步检查调用方与回归测试。
 pub(crate) fn dock(
     header_width: Option<f32>,
     entry_count: usize,
@@ -131,6 +147,14 @@ pub(crate) fn dock(
     }
 }
 
+/// 功能：计算滚动条滑块高度（`scrollbar_thumb_height`）。
+/// 输入：`viewport_height`、`content_height`。
+/// 返回：返回 `f32`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`scrollbar_thumb_height` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `scrollbar_thumb_height` 的实现时请同步检查调用方与回归测试。
 pub(crate) fn scrollbar_thumb_height(viewport_height: f32, content_height: f32) -> f32 {
     if viewport_height <= 0.0 {
         return 0.0;
@@ -143,6 +167,14 @@ pub(crate) fn scrollbar_thumb_height(viewport_height: f32, content_height: f32) 
 mod tests {
     use super::*;
 
+    /// 功能：验证 `horizontal_legend_wraps_into_rows` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
+    /// 相关：该用例验证 `horizontal_legend_wraps_into_rows` 对应的行为路径。
+    /// 备注：调整 `horizontal_legend_wraps_into_rows` 的断言时请保持测试意图一致。
     #[test]
     fn horizontal_legend_wraps_into_rows() {
         let layout = layout(None, 40.0, 5, true, 160.0, 200.0);
@@ -154,6 +186,14 @@ mod tests {
         assert!(layout.height > PADDING * 2.0 + ROW_HEIGHT);
     }
 
+    /// 功能：验证 `vertical_legend_wraps_into_columns` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
+    /// 相关：该用例验证 `vertical_legend_wraps_into_columns` 对应的行为路径。
+    /// 备注：调整 `vertical_legend_wraps_into_columns` 的断言时请保持测试意图一致。
     #[test]
     fn vertical_legend_wraps_into_columns() {
         let layout = layout(Some(20.0), 40.0, 5, false, 240.0, 90.0);
@@ -163,6 +203,14 @@ mod tests {
         assert!(layout.title_height > 0.0);
     }
 
+    /// 功能：验证 `dock_legend_uses_single_scrollable_column` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
+    /// 相关：该用例验证 `dock_legend_uses_single_scrollable_column` 对应的行为路径。
+    /// 备注：调整 `dock_legend_uses_single_scrollable_column` 的断言时请保持测试意图一致。
     #[test]
     fn dock_legend_uses_single_scrollable_column() {
         let layout = dock(Some(100.0), 40, 140.0);
@@ -172,6 +220,14 @@ mod tests {
         assert!(layout.height > 40.0 * ROW_HEIGHT);
     }
 
+    /// 功能：验证 `scrollbar_thumb_is_safe_for_tiny_viewports` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
+    /// 相关：该用例验证 `scrollbar_thumb_is_safe_for_tiny_viewports` 对应的行为路径。
+    /// 备注：调整 `scrollbar_thumb_is_safe_for_tiny_viewports` 的断言时请保持测试意图一致。
     #[test]
     fn scrollbar_thumb_is_safe_for_tiny_viewports() {
         assert_eq!(scrollbar_thumb_height(1.0, 100.0), 1.0);

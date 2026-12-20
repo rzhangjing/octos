@@ -22,6 +22,11 @@ pub struct Arrow {
 
 impl Arrow {
     /// 创建箭头。
+    /// 输入：`start`、`end`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(start: PlotPoint, end: PlotPoint) -> Self {
         Self { start, end }
     }
@@ -38,6 +43,11 @@ pub struct Arrows {
 
 impl Arrows {
     /// 创建箭头组。
+    /// 输入：`arrows`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(arrows: impl IntoIterator<Item = Arrow>) -> Self {
         Self {
             arrows: arrows.into_iter().collect(),
@@ -49,24 +59,44 @@ impl Arrows {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置颜色。
+    /// 输入：`self`、`color`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn color(mut self, color: Color32) -> Self {
         self.color = color;
         self
     }
 
     /// 设置线宽。
+    /// 输入：`self`、`width`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
         self
     }
 
     /// 设置箭头头部大小。
+    /// 输入：`self`、`head_size`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn head_size(mut self, head_size: f32) -> Self {
         self.head_size = head_size;
         self
@@ -74,14 +104,32 @@ impl Arrows {
 }
 
 impl PlotItem for Arrows {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.color)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         let mut points = self
             .arrows
@@ -95,6 +143,12 @@ impl PlotItem for Arrows {
         Some(bounds)
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         for arrow in &self.arrows {
             let start = transform.position_from_point(arrow.start);
@@ -119,6 +173,12 @@ impl PlotItem for Arrows {
         }
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,

@@ -21,6 +21,11 @@ pub struct Area {
 
 impl Area {
     /// 创建面积图。
+    /// 输入：`points`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(points: impl Into<PlotPoints>) -> Self {
         Self {
             points: points.into(),
@@ -32,24 +37,44 @@ impl Area {
     }
 
     /// 设置基线。
+    /// 输入：`self`、`baseline`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn baseline(mut self, baseline: f64) -> Self {
         self.baseline = baseline;
         self
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置填充颜色。
+    /// 输入：`self`、`color`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn fill(mut self, color: Color32) -> Self {
         self.fill = color;
         self
     }
 
     /// 设置描边。
+    /// 输入：`self`、`stroke`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn stroke(mut self, stroke: impl Into<Option<PlotStroke>>) -> Self {
         self.stroke = stroke.into();
         self
@@ -57,14 +82,32 @@ impl Area {
 }
 
 impl PlotItem for Area {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.fill)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         let mut bounds = self.points.bounds()?;
         bounds.include(crate::PlotPoint::new(bounds.min_x, self.baseline));
@@ -72,6 +115,12 @@ impl PlotItem for Area {
         Some(bounds)
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let range = transform.bounds().min_x..=transform.bounds().max_x;
         let points = self.points.resolve(range);
@@ -96,6 +145,12 @@ impl PlotItem for Area {
         });
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,

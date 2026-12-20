@@ -32,6 +32,11 @@ pub struct BoxElem {
 
 impl BoxElem {
     /// 创建箱体。
+    /// 输入：`x`、`low`、`q1`、`median`、`q3`、`high`、`width`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(x: f64, low: f64, q1: f64, median: f64, q3: f64, high: f64, width: f64) -> Self {
         Self {
             x,
@@ -56,6 +61,11 @@ pub struct BoxPlot {
 
 impl BoxPlot {
     /// 创建箱线图。
+    /// 输入：`boxes`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(boxes: impl IntoIterator<Item = BoxElem>) -> Self {
         Self {
             boxes: boxes.into_iter().collect(),
@@ -67,24 +77,44 @@ impl BoxPlot {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置颜色。
+    /// 输入：`self`、`color`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn color(mut self, color: Color32) -> Self {
         self.color = color;
         self
     }
 
     /// 设置每个箱体的均值位置。
+    /// 输入：`self`、`means`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn means(mut self, means: impl IntoIterator<Item = f64>) -> Self {
         self.means = means.into_iter().collect();
         self
     }
 
     /// 设置每个箱体的离群值。
+    /// 输入：`self`、`outliers`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn outliers(mut self, outliers: impl IntoIterator<Item = Vec<f64>>) -> Self {
         self.outliers = outliers.into_iter().collect();
         self
@@ -92,14 +122,32 @@ impl BoxPlot {
 }
 
 impl PlotItem for BoxPlot {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.color)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         let first = *self.boxes.first()?;
         let mut bounds = PlotBounds::new(
@@ -115,6 +163,12 @@ impl PlotItem for BoxPlot {
         Some(bounds)
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         for (index, item) in self.boxes.iter().enumerate() {
             let x0 = item.x - item.width * 0.5;
@@ -199,6 +253,12 @@ impl PlotItem for BoxPlot {
         }
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`_radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,

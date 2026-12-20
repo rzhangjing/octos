@@ -22,6 +22,10 @@ pub struct DescriptiveStats {
 }
 
 /// 描述性统计。
+/// 输入：`values`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn describe(values: &[f64]) -> Option<DescriptiveStats> {
     let values = values
         .iter()
@@ -60,6 +64,10 @@ pub fn describe(values: &[f64]) -> Option<DescriptiveStats> {
 }
 
 /// 计算分位数，输入可未排序。
+/// 输入：`values`、`q`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn quantile(values: &[f64], q: f64) -> Option<f64> {
     let mut sorted = values
         .iter()
@@ -71,6 +79,10 @@ pub fn quantile(values: &[f64], q: f64) -> Option<f64> {
 }
 
 /// 样本协方差；仅使用两个序列都有限的配对。
+/// 输入：`x`、`y`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn covariance(x: &[f64], y: &[f64]) -> Option<f64> {
     let pairs = x
         .iter()
@@ -93,6 +105,10 @@ pub fn covariance(x: &[f64], y: &[f64]) -> Option<f64> {
 }
 
 /// Pearson 相关系数。
+/// 输入：`x`、`y`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为公开接口使用。
 pub fn correlation(x: &[f64], y: &[f64]) -> Option<f64> {
     let pairs = x
         .iter()
@@ -125,6 +141,11 @@ pub fn correlation(x: &[f64], y: &[f64]) -> Option<f64> {
     }
 }
 
+/// 功能：分位数sorted（`quantile_sorted`）。
+/// 输入：`sorted`、`q`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 用途：作为内部实现使用。
 fn quantile_sorted(sorted: &[f64], q: f64) -> Option<f64> {
     if sorted.is_empty() {
         return None;
@@ -143,6 +164,11 @@ fn quantile_sorted(sorted: &[f64], q: f64) -> Option<f64> {
 mod tests {
     use super::*;
 
+    /// 功能：验证 `descriptive_statistics` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn descriptive_statistics() {
         let stats = describe(&[1.0, 2.0, 3.0, 4.0]).unwrap();
@@ -153,12 +179,22 @@ mod tests {
         assert_eq!(stats.median, 2.5);
     }
 
+    /// 功能：验证 `quantile_uses_linear_interpolation` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn quantile_uses_linear_interpolation() {
         assert_eq!(quantile(&[1.0, 2.0, 3.0, 4.0], 0.5), Some(2.5));
         assert_eq!(quantile(&[1.0, 2.0, 3.0, 4.0], 0.25), Some(1.75));
     }
 
+    /// 功能：验证 `covariance_and_correlation` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 用途：仅测试构建使用。
     #[test]
     fn covariance_and_correlation() {
         let x = [1.0, 2.0, 3.0, 4.0];

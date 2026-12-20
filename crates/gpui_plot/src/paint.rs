@@ -10,84 +10,61 @@ use gpui_plot_core::{PlotPoint, PlotShape, PlotTransform, TextAlign as PlotTextA
 
 use crate::{
     axis::ticks,
-    legend::{LegendOrientation, LegendPosition},
-    legend_layout::{self, LegendLayout},
+    legend::LegendPosition,
+    legend_layout,
     plot::Plot,
     plot::PlotMemory,
+    plot_layout::{self, LegendPlan},
     theme::PlotTheme,
 };
 
-const LEFT_GUTTER: f32 = 48.0;
-const BOTTOM_GUTTER: f32 = 64.0;
-const TOP_MARGIN: f32 = 28.0;
-const TITLE_MARGIN: f32 = 18.0;
-const SUBTITLE_MARGIN: f32 = 16.0;
-const RIGHT_MARGIN: f32 = 12.0;
-const LEGEND_GAP: f32 = 8.0;
-const LEGEND_EDGE: f32 = 8.0;
-
+/// 功能：图表区域（`plot_area`）。
+/// 输入：`bounds`、`extra_top`。
+/// 返回：返回 `Rect`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`plot_area` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `plot_area` 的实现时请同步检查调用方与回归测试。
 pub(crate) fn plot_area(bounds: Bounds<Pixels>, extra_top: f32) -> Rect {
-    plot_area_with_legend(bounds, extra_top, 0.0, 0.0, 0.0, 0.0)
+    plot_layout::plot_area_rect(rect_from_bounds(bounds), extra_top, 0.0, 0.0, 0.0, 0.0)
 }
 
-fn plot_area_with_legend(
-    bounds: Bounds<Pixels>,
-    extra_top: f32,
-    margin_top: f32,
-    margin_bottom: f32,
-    margin_left: f32,
-    margin_right: f32,
-) -> Rect {
-    let left = bounds.origin.x.as_f32() + LEFT_GUTTER + margin_left;
-    let right = bounds.origin.x.as_f32() + bounds.size.width.as_f32() - RIGHT_MARGIN - margin_right;
-    let top = bounds.origin.y.as_f32() + TOP_MARGIN + extra_top + margin_top;
-    let bottom =
-        bounds.origin.y.as_f32() + bounds.size.height.as_f32() - BOTTOM_GUTTER - margin_bottom;
-    Rect::from_min_max(
-        pos2(left, top),
-        pos2(right.max(left + 1.0), bottom.max(top + 1.0)),
+/// 功能：计算标题与副标题占用的额外上边距（`heading_extra_top`）。
+/// 输入：`plot`。
+/// 返回：返回 `f32`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`heading_extra_top` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `heading_extra_top` 的实现时请同步检查调用方与回归测试。
+pub(crate) fn heading_extra_top(plot: &Plot) -> f32 {
+    plot_layout::heading_extra_top(plot)
+}
+
+/// 功能：矩形从范围（`rect_from_bounds`）。
+/// 输入：`bounds`。
+/// 返回：返回 `Rect`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`rect_from_bounds` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `rect_from_bounds` 的实现时请同步检查调用方与回归测试。
+fn rect_from_bounds(bounds: Bounds<Pixels>) -> Rect {
+    Rect::from_min_size(
+        pos2(bounds.origin.x.as_f32(), bounds.origin.y.as_f32()),
+        emath::vec2(bounds.size.width.as_f32(), bounds.size.height.as_f32()),
     )
 }
 
-pub(crate) fn heading_extra_top(plot: &Plot) -> f32 {
-    let title = if plot.title.is_some() {
-        TITLE_MARGIN
-    } else {
-        0.0
-    };
-    let subtitle = if plot.subtitle.is_some() {
-        SUBTITLE_MARGIN
-    } else {
-        0.0
-    };
-    title + subtitle
-}
-
-struct LegendPlan {
-    entries: Vec<(usize, String, Color32)>,
-    title: Option<String>,
-    layout: LegendLayout,
-    controls: bool,
-    show_all_width: f32,
-    hide_all_width: f32,
-    margin_top: f32,
-    margin_bottom: f32,
-    margin_left: f32,
-    margin_right: f32,
-}
-
-fn legend_entries(plot: &Plot) -> Vec<(usize, String, Color32)> {
-    plot.items
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            let name = item.name()?.to_owned();
-            let color = item.color()?;
-            Some((index, name, color))
-        })
-        .collect()
-}
-
+/// 功能：计算图例布局（`legend_plan`）。
+/// 输入：`plot`、`bounds`、`extra_top`、`window`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`legend_plan` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `legend_plan` 的实现时请同步检查调用方与回归测试。
 fn legend_plan(
     plot: &Plot,
     bounds: Bounds<Pixels>,
@@ -97,16 +74,17 @@ fn legend_plan(
     if !plot.legend.visible {
         return None;
     }
-    let entries = legend_entries(plot);
+    let entries = plot_layout::legend_entries(plot);
     if entries.is_empty() {
         return None;
     }
-    let title = plot.legend.title.clone();
     let text_width = entries
         .iter()
         .map(|(_, name, _)| measure_text(name, legend_layout::FONT_SIZE, window))
         .fold(0.0_f32, f32::max);
-    let title_width = title
+    let title_width = plot
+        .legend
+        .title
         .as_ref()
         .map(|title| measure_text(title, legend_layout::FONT_SIZE + 1.0, window));
     let controls = plot.legend.show_controls;
@@ -128,198 +106,126 @@ fn legend_plan(
     } else {
         0.0
     };
-    let header_width = match (title_width, controls) {
-        (Some(title), true) => Some(
-            title
-                + legend_layout::HEADER_GAP
-                + show_all_width
-                + legend_layout::BUTTON_GAP
-                + hide_all_width,
-        ),
-        (Some(title), false) => Some(title),
-        (None, true) => Some(show_all_width + legend_layout::BUTTON_GAP + hide_all_width),
-        (None, false) => None,
-    };
-    let horizontal = plot.legend.orientation == LegendOrientation::Horizontal;
     let base_area = plot_area(bounds, extra_top);
-    if matches!(
-        plot.legend.position,
-        LegendPosition::Left | LegendPosition::Right
-    ) {
-        let title_height = if header_width.is_some() {
-            legend_layout::ROW_HEIGHT + legend_layout::TITLE_GAP
-        } else {
-            0.0
-        };
-        let content_height = legend_layout::PADDING * 2.0
-            + title_height
-            + entries.len() as f32 * legend_layout::ROW_HEIGHT;
-        let scrollable = content_height > base_area.height();
-        let auto_width = legend_layout::PADDING * 2.0
-            + legend_layout::SWATCH
-            + legend_layout::GAP
-            + text_width.max(header_width.unwrap_or(0.0))
-            + if scrollable {
-                legend_layout::SCROLLBAR_WIDTH
-            } else {
-                0.0
-            };
-        let panel_width = plot.legend.width.unwrap_or(auto_width);
-        let layout = legend_layout::dock(header_width, entries.len(), panel_width);
-        let (margin_left, margin_right) = if plot.legend.position == LegendPosition::Left {
-            (layout.width + LEGEND_GAP + LEGEND_EDGE, 0.0)
-        } else {
-            (0.0, layout.width + LEGEND_GAP + LEGEND_EDGE)
-        };
-        return Some(LegendPlan {
-            entries,
-            title,
-            layout,
-            controls,
-            show_all_width,
-            hide_all_width,
-            margin_top: 0.0,
-            margin_bottom: 0.0,
-            margin_left,
-            margin_right,
-        });
-    }
-    let (max_width, max_height) = match plot.legend.position {
-        position if position.is_outside() => (
-            (bounds.size.width.as_f32() - 16.0).max(120.0),
-            (base_area.height() * 0.35).max(60.0),
-        ),
-        _ => (
-            (base_area.width() * 0.5).max(120.0),
-            (base_area.height() * 0.5).max(60.0),
-        ),
-    };
-    let layout = legend_layout::layout(
-        header_width,
-        text_width,
-        entries.len(),
-        horizontal,
-        max_width,
-        max_height,
-    );
-    let (margin_top, margin_bottom, margin_left, margin_right) =
-        if plot.legend.position.is_outside() {
-            match plot.legend.position {
-                LegendPosition::TopLeft | LegendPosition::Top | LegendPosition::TopRight => {
-                    (layout.height + LEGEND_GAP + LEGEND_EDGE, 0.0, 0.0, 0.0)
-                }
-                LegendPosition::BottomLeft
-                | LegendPosition::Bottom
-                | LegendPosition::BottomRight => {
-                    (0.0, layout.height + LEGEND_GAP + LEGEND_EDGE, 0.0, 0.0)
-                }
-                _ => (0.0, 0.0, 0.0, 0.0),
-            }
-        } else {
-            (0.0, 0.0, 0.0, 0.0)
-        };
-    Some(LegendPlan {
+    plot_layout::legend_plan(
+        plot,
+        rect_from_bounds(bounds),
+        base_area,
         entries,
-        title,
-        layout,
-        controls,
+        text_width,
+        title_width,
         show_all_width,
         hide_all_width,
-        margin_top,
-        margin_bottom,
-        margin_left,
-        margin_right,
-    })
+    )
 }
 
+/// 功能：计算指定区域内的图例布局（`legend_plan_in_area`）。
+/// 输入：`plot`、`area`、`window`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`legend_plan_in_area` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `legend_plan_in_area` 的实现时请同步检查调用方与回归测试。
 fn legend_plan_in_area(plot: &Plot, area: Rect, window: &mut Window) -> Option<LegendPlan> {
     if !plot.legend.visible {
         return None;
     }
-    let entries = legend_entries(plot);
+    let entries = plot_layout::legend_entries(plot);
     if entries.is_empty() {
         return None;
     }
-    let title = plot.legend.title.clone();
     let text_width = entries
         .iter()
         .map(|(_, name, _)| measure_text(name, legend_layout::FONT_SIZE, window))
         .fold(0.0_f32, f32::max);
-    let title_width = title
+    let title_width = plot
+        .legend
+        .title
         .as_ref()
         .map(|title| measure_text(title, legend_layout::FONT_SIZE + 1.0, window));
-    let layout = legend_layout::layout(
-        title_width,
-        text_width,
-        entries.len(),
-        plot.legend.orientation == LegendOrientation::Horizontal,
-        (area.width() * 0.5).max(120.0),
-        (area.height() * 0.5).max(60.0),
-    );
-    Some(LegendPlan {
-        entries,
-        title,
-        layout,
-        controls: false,
-        show_all_width: 0.0,
-        hide_all_width: 0.0,
-        margin_top: 0.0,
-        margin_bottom: 0.0,
-        margin_left: 0.0,
-        margin_right: 0.0,
-    })
+    plot_layout::legend_plan_in_area(plot, area, entries, text_width, title_width)
 }
 
+/// 功能：准备图表布局（`prepare_plot_layout`）。
+/// 输入：`plot`、`bounds`、`window`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`prepare_plot_layout` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `prepare_plot_layout` 的实现时请同步检查调用方与回归测试。
+pub(crate) fn prepare_plot_layout(
+    plot: &Plot,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) -> Option<LegendPlan> {
+    let extra_top = heading_extra_top(plot);
+    let plan = legend_plan(plot, bounds, extra_top, window);
+    if let Some(handle) = &plot.area_alignment {
+        let own_left =
+            plot_layout::LEFT_GUTTER + plan.as_ref().map(|plan| plan.margin_left).unwrap_or(0.0);
+        let own_right =
+            plot_layout::RIGHT_MARGIN + plan.as_ref().map(|plan| plan.margin_right).unwrap_or(0.0);
+        handle.update(plot.id.as_ref(), own_left, own_right);
+    }
+    plan
+}
+
+/// 功能：绘制图表（`paint_plot`）。
+/// 输入：`plot`、`memory`、`bounds`、`plan`、`hovered`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_plot` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_plot` 的实现时请同步检查调用方与回归测试。
 pub(crate) fn paint_plot(
     plot: &Plot,
     memory: &mut PlotMemory,
     bounds: Bounds<Pixels>,
+    plan: Option<&LegendPlan>,
     hovered: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
     let extra_top = heading_extra_top(plot);
-    let plan = legend_plan(plot, bounds, extra_top, window);
     let (margin_top, margin_bottom) = plan
-        .as_ref()
         .map(|plan| (plan.margin_top, plan.margin_bottom))
         .unwrap_or((0.0, 0.0));
-    let own_left = LEFT_GUTTER + plan.as_ref().map(|plan| plan.margin_left).unwrap_or(0.0);
-    let own_right = RIGHT_MARGIN + plan.as_ref().map(|plan| plan.margin_right).unwrap_or(0.0);
-    let (left_inset, right_inset, alignment_changed) = if let Some(handle) = &plot.area_alignment {
-        let (left, right, changed) = {
-            let mut alignment = handle.lock().unwrap_or_else(|error| error.into_inner());
-            alignment.update(plot.id.as_ref(), own_left, own_right)
-        };
-        (left, right, changed)
+    let own_left = plot_layout::LEFT_GUTTER + plan.map(|plan| plan.margin_left).unwrap_or(0.0);
+    let own_right = plot_layout::RIGHT_MARGIN + plan.map(|plan| plan.margin_right).unwrap_or(0.0);
+    let (left_inset, right_inset) = if let Some(handle) = &plot.area_alignment {
+        let left = handle.left();
+        let right = handle.right();
+        if left > 0.0 || right > 0.0 {
+            (left, right)
+        } else {
+            (own_left, own_right)
+        }
     } else {
-        (own_left, own_right, false)
+        (own_left, own_right)
     };
-    let area = plot_area_with_legend(
-        bounds,
+    let area = plot_layout::plot_area_rect(
+        rect_from_bounds(bounds),
         extra_top,
         margin_top,
         margin_bottom,
-        left_inset - LEFT_GUTTER,
-        right_inset - RIGHT_MARGIN,
+        left_inset - plot_layout::LEFT_GUTTER,
+        right_inset - plot_layout::RIGHT_MARGIN,
     );
     memory.plot_area = Some(area);
-    if alignment_changed {
-        let view = window.current_view();
-        cx.notify(view);
-    }
-    paint_plot_in_area(
-        plot,
-        memory,
-        bounds,
-        area,
-        plan.as_ref(),
-        hovered,
-        window,
-        cx,
-    );
+    paint_plot_in_area(plot, memory, bounds, area, plan, hovered, window, cx);
 }
 
+/// 功能：在指定区域内绘制图表（`paint_plot_in_area`）。
+/// 输入：`plot`、`memory`、`bounds`、`area`、`legend_plan`、`hovered`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_plot_in_area` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_plot_in_area` 的实现时请同步检查调用方与回归测试。
 fn paint_plot_in_area(
     plot: &Plot,
     memory: &mut PlotMemory,
@@ -340,23 +246,21 @@ fn paint_plot_in_area(
     memory.legend_hide_all_hit = None;
     let theme = plot.theme;
     if let Some(shared_x) = &plot.shared_x {
-        if let Ok(shared) = shared_x.lock() {
-            let shared_x = (shared.min_x, shared.max_x);
-            if memory.last_shared_x != Some(shared_x) {
-                memory.bounds.min_x = shared_x.0;
-                memory.bounds.max_x = shared_x.1;
-                memory.last_shared_x = Some(shared_x);
-            }
+        let shared = shared_x.bounds();
+        let shared_x = (shared.min_x, shared.max_x);
+        if memory.last_shared_x != Some(shared_x) {
+            memory.bounds.min_x = shared_x.0;
+            memory.bounds.max_x = shared_x.1;
+            memory.last_shared_x = Some(shared_x);
         }
     }
     if let Some(shared_y) = &plot.shared_y {
-        if let Ok(shared) = shared_y.lock() {
-            let shared_y = (shared.min_y, shared.max_y);
-            if memory.last_shared_y != Some(shared_y) {
-                memory.bounds.min_y = shared_y.0;
-                memory.bounds.max_y = shared_y.1;
-                memory.last_shared_y = Some(shared_y);
-            }
+        let shared = shared_y.bounds();
+        let shared_y = (shared.min_y, shared.max_y);
+        if memory.last_shared_y != Some(shared_y) {
+            memory.bounds.min_y = shared_y.0;
+            memory.bounds.max_y = shared_y.1;
+            memory.last_shared_y = Some(shared_y);
         }
     }
     if plot.show_background {
@@ -559,7 +463,7 @@ fn paint_plot_in_area(
     if let Some(shared_x) = &plot.shared_x {
         let current = (memory.bounds.min_x, memory.bounds.max_x);
         if memory.last_shared_x != Some(current) {
-            if let Ok(mut shared) = shared_x.lock() {
+            if let Ok(mut shared) = shared_x.handle().lock() {
                 shared.min_x = current.0;
                 shared.max_x = current.1;
                 memory.last_shared_x = Some(current);
@@ -569,7 +473,7 @@ fn paint_plot_in_area(
     if let Some(shared_y) = &plot.shared_y {
         let current = (memory.bounds.min_y, memory.bounds.max_y);
         if memory.last_shared_y != Some(current) {
-            if let Ok(mut shared) = shared_y.lock() {
+            if let Ok(mut shared) = shared_y.handle().lock() {
                 shared.min_y = current.0;
                 shared.max_y = current.1;
                 memory.last_shared_y = Some(current);
@@ -578,6 +482,14 @@ fn paint_plot_in_area(
     }
 }
 
+/// 功能：绘制图例（`paint_legend`）。
+/// 输入：`plot`、`bounds`、`area`、`plan`、`memory`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_legend` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_legend` 的实现时请同步检查调用方与回归测试。
 fn paint_legend(
     plot: &Plot,
     bounds: Bounds<Pixels>,
@@ -606,47 +518,13 @@ fn paint_legend(
     let layout = &plan.layout;
     let width = layout.width;
     let height = layout.height;
-    let (mut x, mut y) = match plot.legend.position {
-        LegendPosition::TopLeft => (
-            bounds.origin.x.as_f32() + LEGEND_EDGE,
-            area.min.y - LEGEND_GAP - height,
-        ),
-        LegendPosition::Top => (
-            bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5 - width * 0.5,
-            area.min.y - LEGEND_GAP - height,
-        ),
-        LegendPosition::TopRight => (
-            bounds.origin.x.as_f32() + bounds.size.width.as_f32() - width - LEGEND_EDGE,
-            area.min.y - LEGEND_GAP - height,
-        ),
-        LegendPosition::BottomLeft => (
-            bounds.origin.x.as_f32() + LEGEND_EDGE,
-            area.max.y + BOTTOM_GUTTER + LEGEND_GAP,
-        ),
-        LegendPosition::Bottom => (
-            bounds.origin.x.as_f32() + bounds.size.width.as_f32() * 0.5 - width * 0.5,
-            area.max.y + BOTTOM_GUTTER + LEGEND_GAP,
-        ),
-        LegendPosition::BottomRight => (
-            bounds.origin.x.as_f32() + bounds.size.width.as_f32() - width - LEGEND_EDGE,
-            area.max.y + BOTTOM_GUTTER + LEGEND_GAP,
-        ),
-        LegendPosition::Left => (
-            area.min.x - LEFT_GUTTER - LEGEND_GAP - width,
-            area.center().y - height * 0.5,
-        ),
-        LegendPosition::Right => (area.max.x + LEGEND_GAP, area.center().y - height * 0.5),
-        LegendPosition::InsideTopLeft => (area.min.x + 8.0, area.min.y + 8.0),
-        LegendPosition::InsideTopRight => (area.max.x - width - 8.0, area.min.y + 8.0),
-        LegendPosition::InsideBottomLeft => (area.min.x + 8.0, area.max.y - height - 8.0),
-        LegendPosition::InsideBottomRight => (area.max.x - width - 8.0, area.max.y - height - 8.0),
-    };
-    let max_x = (bounds.origin.x.as_f32() + bounds.size.width.as_f32() - width - 4.0)
-        .max(bounds.origin.x.as_f32() + 4.0);
-    let max_y = (bounds.origin.y.as_f32() + bounds.size.height.as_f32() - height - 4.0)
-        .max(bounds.origin.y.as_f32() + 4.0);
-    x = x.clamp(bounds.origin.x.as_f32() + 4.0, max_x);
-    y = y.clamp(bounds.origin.y.as_f32() + 4.0, max_y);
+    let (x, y) = plot_layout::legend_position(
+        plot.legend.position,
+        rect_from_bounds(bounds),
+        area,
+        width,
+        height,
+    );
     let box_bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
     memory.legend_area = Some(Rect::from_min_size(pos2(x, y), emath::vec2(width, height)));
     paint_quad(
@@ -724,6 +602,14 @@ fn paint_legend(
     }
 }
 
+/// 功能：绘制图例控件集合（`paint_legend_controls`）。
+/// 输入：`plot`、`plan`、`x`、`y`、`width`、`memory`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_legend_controls` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_legend_controls` 的实现时请同步检查调用方与回归测试。
 fn paint_legend_controls(
     plot: &Plot,
     plan: &LegendPlan,
@@ -768,6 +654,14 @@ fn paint_legend_controls(
     );
 }
 
+/// 功能：绘制图例按钮（`paint_legend_button`）。
+/// 输入：`theme`、`rect`、`hovered`、`label`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_legend_button` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_legend_button` 的实现时请同步检查调用方与回归测试。
 fn paint_legend_button(
     theme: PlotTheme,
     rect: Rect,
@@ -812,6 +706,14 @@ fn paint_legend_button(
     );
 }
 
+/// 功能：绘制停靠图例（`paint_dock_legend`）。
+/// 输入：`plot`、`area`、`plan`、`memory`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_dock_legend` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_dock_legend` 的实现时请同步检查调用方与回归测试。
 fn paint_dock_legend(
     plot: &Plot,
     area: Rect,
@@ -823,10 +725,8 @@ fn paint_dock_legend(
     let layout = &plan.layout;
     let width = layout.width;
     let panel_height = area.height().max(1.0);
-    let (x, y) = match plot.legend.position {
-        LegendPosition::Left => (area.min.x - LEFT_GUTTER - LEGEND_GAP - width, area.min.y),
-        _ => (area.max.x + LEGEND_GAP, area.min.y),
-    };
+    let x = plot_layout::dock_legend_x(plot.legend.position, area, width);
+    let y = area.min.y;
     let panel = Rect::from_min_size(pos2(x, y), emath::vec2(width, panel_height));
     memory.legend_area = Some(panel);
     paint_quad(
@@ -960,6 +860,14 @@ fn paint_dock_legend(
     }
 }
 
+/// 功能：绘制悬停（`paint_hover`）。
+/// 输入：`plot`、`memory`、`area`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_hover` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_hover` 的实现时请同步检查调用方与回归测试。
 fn paint_hover(plot: &Plot, memory: &PlotMemory, area: Rect, window: &mut Window, cx: &mut App) {
     let cursor = window.mouse_position();
     let cursor = pos2(cursor.x.as_f32(), cursor.y.as_f32());
@@ -1043,6 +951,14 @@ fn paint_hover(plot: &Plot, memory: &PlotMemory, area: Rect, window: &mut Window
     );
 }
 
+/// 功能：绘制网格并且坐标轴集合（`paint_grid_and_axes`）。
+/// 输入：`plot`、`transform`、`bounds`、`area`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_grid_and_axes` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_grid_and_axes` 的实现时请同步检查调用方与回归测试。
 fn paint_grid_and_axes(
     plot: &Plot,
     transform: &PlotTransform,
@@ -1149,6 +1065,14 @@ fn paint_grid_and_axes(
     let _ = bounds;
 }
 
+/// 功能：绘制形状（`paint_shape`）。
+/// 输入：`shape`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_shape` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_shape` 的实现时请同步检查调用方与回归测试。
 fn paint_shape(shape: &PlotShape, window: &mut Window, cx: &mut App) {
     match shape {
         PlotShape::Line { points, stroke } => {
@@ -1232,6 +1156,14 @@ fn paint_shape(shape: &PlotShape, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// 功能：描边折线（`stroke_line`）。
+/// 输入：`window`、`points`、`color`、`width`。
+/// 返回：无返回值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`stroke_line` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `stroke_line` 的实现时请同步检查调用方与回归测试。
 fn stroke_line(window: &mut Window, points: &[Pos2], color: Color32, width: f32) {
     if points.len() < 2 {
         return;
@@ -1247,6 +1179,14 @@ fn stroke_line(window: &mut Window, points: &[Pos2], color: Color32, width: f32)
     }
 }
 
+/// 功能：填充多边形（`fill_polygon`）。
+/// 输入：`window`、`points`、`color`。
+/// 返回：无返回值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`fill_polygon` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `fill_polygon` 的实现时请同步检查调用方与回归测试。
 fn fill_polygon(window: &mut Window, points: &[Pos2], color: Color32) {
     if points.len() < 3 {
         return;
@@ -1263,6 +1203,14 @@ fn fill_polygon(window: &mut Window, points: &[Pos2], color: Color32) {
     }
 }
 
+/// 功能：绘制四边形（`paint_quad`）。
+/// 输入：`window`、`bounds`、`radius`、`fill`、`border`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_quad` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_quad` 的实现时请同步检查调用方与回归测试。
 fn paint_quad(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -1281,6 +1229,14 @@ fn paint_quad(
     ));
 }
 
+/// 功能：范围从矩形（`bounds_from_rect`）。
+/// 输入：`rect`。
+/// 返回：返回 `Bounds<Pixels>`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`bounds_from_rect` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `bounds_from_rect` 的实现时请同步检查调用方与回归测试。
 fn bounds_from_rect(rect: Rect) -> Bounds<Pixels> {
     Bounds::new(
         point(px(rect.min.x), px(rect.min.y)),
@@ -1288,6 +1244,14 @@ fn bounds_from_rect(rect: Rect) -> Bounds<Pixels> {
     )
 }
 
+/// 功能：绘制文本（`paint_text`）。
+/// 输入：`text`、`origin`、`color`、`font_size`、`align`、`window`、`cx`。
+/// 返回：无返回值。
+/// 行为：执行绘制流程并更新当前内存状态。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`paint_text` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `paint_text` 的实现时请同步检查调用方与回归测试。
 fn paint_text(
     text: &str,
     origin: Point<Pixels>,
@@ -1306,6 +1270,14 @@ fn paint_text(
     let _ = line.paint(origin, font_size, align, None, window, cx);
 }
 
+/// 功能：形状文本（`shape_text`）。
+/// 输入：`text`、`color`、`font_size`、`window`。
+/// 返回：返回 `ShapedLine`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`shape_text` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `shape_text` 的实现时请同步检查调用方与回归测试。
 fn shape_text(text: &str, color: Hsla, font_size: Pixels, window: &mut Window) -> ShapedLine {
     let text = SharedString::from(text.to_owned());
     let mut font = window.text_style().font();
@@ -1323,6 +1295,14 @@ fn shape_text(text: &str, color: Hsla, font_size: Pixels, window: &mut Window) -
         .shape_line(text, font_size, &[run], None)
 }
 
+/// 功能：测量文本宽度（`measure_text`）。
+/// 输入：`text`、`font_size`、`window`。
+/// 返回：返回 `f32`。
+/// 行为：测量文本或几何尺寸。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`measure_text` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `measure_text` 的实现时请同步检查调用方与回归测试。
 fn measure_text(text: &str, font_size: f32, window: &mut Window) -> f32 {
     let color = Hsla {
         h: 0.0,
@@ -1335,6 +1315,14 @@ fn measure_text(text: &str, font_size: f32, window: &mut Window) -> f32 {
         .as_f32()
 }
 
+/// 功能：颜色转换为HSLA（`color_to_hsla`）。
+/// 输入：`color`。
+/// 返回：返回 `Hsla`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`color_to_hsla` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `color_to_hsla` 的实现时请同步检查调用方与回归测试。
 pub(crate) fn color_to_hsla(color: Color32) -> Hsla {
     let [r, g, b, a] = color.to_array();
     Rgba {
@@ -1347,6 +1335,13 @@ pub(crate) fn color_to_hsla(color: Color32) -> Hsla {
 }
 
 /// 让编译器确认主题和边界在适配层中确实被使用。
+/// 输入：`theme`、`area`。
+/// 返回：返回 `bool`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`_theme_marker` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `_theme_marker` 的实现时请同步检查调用方与回归测试。
 pub(crate) fn _theme_marker(theme: &PlotTheme, area: Rect) -> bool {
     theme.background.a() > 0 && area.width() >= 0.0
 }

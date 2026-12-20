@@ -11,8 +11,17 @@ use gpui_plot_core::{PlotBounds, PlotTransform};
 use crate::{
     paint,
     plot::{DragState, Plot, SharedPlotMemory, new_memory},
+    plot_layout::LegendPlan,
 };
 
+/// 功能：矩形包含（`rect_contains`）。
+/// 输入：`rect`、`point`。
+/// 返回：返回 `bool`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`rect_contains` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `rect_contains` 的实现时请同步检查调用方与回归测试。
 fn rect_contains(rect: emath::Rect, point: emath::Pos2) -> bool {
     point.x >= rect.min.x && point.x <= rect.max.x && point.y >= rect.min.y && point.y <= rect.max.y
 }
@@ -25,9 +34,18 @@ pub struct PlotElement {
 pub struct PrepaintState {
     memory: Option<SharedPlotMemory>,
     hitbox: Option<Hitbox>,
+    legend_plan: Option<LegendPlan>,
 }
 
 impl PlotElement {
+    /// 功能：创建新实例（`new`）。
+    /// 输入：`plot`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
+    /// 相关：`new` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `new` 的实现时请同步检查调用方与回归测试。
     pub(crate) fn new(plot: Plot) -> Self {
         Self { plot }
     }
@@ -36,6 +54,14 @@ impl PlotElement {
 impl IntoElement for Plot {
     type Element = PlotElement;
 
+    /// 功能：转换为元素（`into_element`）。
+    /// 输入：`self`。
+    /// 返回：返回当前类型实例。
+    /// 行为：将当前值转换为目标类型。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
+    /// 相关：`into_element` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `into_element` 的实现时请同步检查调用方与回归测试。
     fn into_element(self) -> Self::Element {
         PlotElement::new(self)
     }
@@ -45,14 +71,38 @@ impl Element for PlotElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
 
+    /// 功能：返回ID（`id`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
+    /// 相关：`id` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `id` 的实现时请同步检查调用方与回归测试。
     fn id(&self) -> Option<ElementId> {
         Some(ElementId::Name(self.plot.id.clone()))
     }
 
+    /// 功能：来源位置（`source_location`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
+    /// 相关：`source_location` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `source_location` 的实现时请同步检查调用方与回归测试。
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
         None
     }
 
+    /// 功能：request布局（`request_layout`）。
+    /// 输入：`self`、`_`、`_`、`window`、`cx`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
+    /// 相关：`request_layout` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `request_layout` 的实现时请同步检查调用方与回归测试。
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
@@ -74,6 +124,14 @@ impl Element for PlotElement {
         (window.request_layout(style, None, cx), ())
     }
 
+    /// 功能：处理 prepaint 相关逻辑（`prepaint`）。
+    /// 输入：`self`、`global_id`、`_`、`bounds`、`self`、`window`、`cx`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
+    /// 相关：`prepaint` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `prepaint` 的实现时请同步检查调用方与回归测试。
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -92,10 +150,23 @@ impl Element for PlotElement {
             })
         });
         let hitbox = global_id.map(|_| window.insert_hitbox(bounds, HitboxBehavior::Normal));
+        let legend_plan = paint::prepare_plot_layout(&self.plot, bounds, window);
         let _ = cx;
-        PrepaintState { memory, hitbox }
+        PrepaintState {
+            memory,
+            hitbox,
+            legend_plan,
+        }
     }
 
+    /// 功能：绘制（`paint`）。
+    /// 输入：`self`、`_`、`_`、`bounds`、`self`、`self`、`window`、`cx`。
+    /// 返回：无返回值。
+    /// 行为：执行绘制流程并更新当前内存状态。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
+    /// 相关：`paint` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `paint` 的实现时请同步检查调用方与回归测试。
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
@@ -116,7 +187,15 @@ impl Element for PlotElement {
 
         {
             let mut memory = memory.borrow_mut();
-            paint::paint_plot(&self.plot, &mut memory, bounds, hovered, window, cx);
+            paint::paint_plot(
+                &self.plot,
+                &mut memory,
+                bounds,
+                prepaint.legend_plan.as_ref(),
+                hovered,
+                window,
+                cx,
+            );
         }
 
         let Some(hitbox) = prepaint.hitbox.clone() else {

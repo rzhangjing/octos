@@ -12,6 +12,11 @@ use crate::{
 };
 
 /// 投影一个矩阵格点到屏幕空间。
+/// 输入：`matrix`、`row`、`column`、`rect`、`scale`、`yaw`、`pitch`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 pub(crate) fn project_matrix_point(
     matrix: &Matrix,
     row: usize,
@@ -30,6 +35,11 @@ pub(crate) fn project_matrix_point(
 }
 
 /// 投影任意 Z 值到屏幕空间。
+/// 输入：`matrix`、`row`、`column`、`value`、`rect`、`scale`、`yaw`、`pitch`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 pub(crate) fn project_value(
     matrix: &Matrix,
     row: usize,
@@ -46,6 +56,11 @@ pub(crate) fn project_value(
 }
 
 /// 投影任意 XYZ 到屏幕空间。
+/// 输入：`matrix`、`x`、`y`、`value`、`rect`、`scale`、`yaw`、`pitch`。
+/// 返回：返回可选值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 pub(crate) fn project_xyz(
     matrix: &Matrix,
     x: f64,
@@ -111,6 +126,11 @@ pub struct Scatter3D {
 
 impl Scatter3D {
     /// 创建 3D 散点。
+    /// 输入：`matrix`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(matrix: Matrix) -> Self {
         Self {
             matrix,
@@ -127,18 +147,33 @@ impl Scatter3D {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置点半径。
+    /// 输入：`self`、`radius`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
         self
     }
 
     /// 设置相机角度。
+    /// 输入：`self`、`yaw`、`pitch`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn camera(mut self, yaw: f32, pitch: f32) -> Self {
         self.yaw = yaw;
         self.pitch = pitch;
@@ -146,18 +181,33 @@ impl Scatter3D {
     }
 
     /// 按 Z 值缩放气泡大小。
+    /// 输入：`self`、`bubble`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn bubble(mut self, bubble: bool) -> Self {
         self.bubble = bubble;
         self
     }
 
     /// 是否绘制到 Z 最小值的垂线。
+    /// 输入：`self`、`drop_lines`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn drop_lines(mut self, drop_lines: bool) -> Self {
         self.drop_lines = drop_lines;
         self
     }
 
     /// 设置每个点的 Z 误差。
+    /// 输入：`self`、`error`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn error_z(mut self, error: f64) -> Self {
         self.error_z = error.abs();
         self
@@ -165,22 +215,52 @@ impl Scatter3D {
 }
 
 impl PlotItem for Scatter3D {
+    /// 功能：判断是否三维（`is_3d`）。
+    /// 输入：`self`。
+    /// 返回：返回 `bool`。
+    /// 行为：判断条件是否成立。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn is_3d(&self) -> bool {
         true
     }
 
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.low_color)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         None
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let rect = transform.rect();
         let scale = rect.width().min(rect.height()) * 0.34 * transform.camera_zoom();
@@ -279,6 +359,12 @@ impl PlotItem for Scatter3D {
         }
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,
@@ -326,6 +412,12 @@ impl PlotItem for Scatter3D {
     }
 }
 
+/// 功能：插值颜色（`lerp_color`）。
+/// 输入：`a`、`b`、`t`。
+/// 返回：返回 `Color32`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 pub(crate) fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let a = a.to_array();
     let b = b.to_array();

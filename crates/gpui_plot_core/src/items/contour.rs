@@ -30,6 +30,11 @@ pub struct Contour {
 
 impl Contour {
     /// 创建彩色填充等高线。
+    /// 输入：`matrix`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(matrix: Matrix) -> Self {
         Self {
             matrix,
@@ -48,12 +53,22 @@ impl Contour {
     }
 
     /// 设置等级数。
+    /// 输入：`self`、`levels`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn levels(mut self, levels: usize) -> Self {
         self.levels = levels.max(2);
         self
     }
 
     /// 设置颜色。
+    /// 输入：`self`、`low`、`high`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn colors(mut self, low: Color32, high: Color32) -> Self {
         self.low_color = low;
         self.high_color = high;
@@ -61,30 +76,55 @@ impl Contour {
     }
 
     /// 是否显示等高线。
+    /// 输入：`self`、`show`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn show_lines(mut self, show: bool) -> Self {
         self.show_lines = show;
         self
     }
 
     /// 是否显示等级标签。
+    /// 输入：`self`、`show`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn labels(mut self, show: bool) -> Self {
         self.show_labels = show;
         self
     }
 
     /// 是否填充单元格。
+    /// 输入：`self`、`fill`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn fill(mut self, fill: bool) -> Self {
         self.fill = fill;
         self
     }
 
     /// 标签间隔。
+    /// 输入：`self`、`step`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn label_step(mut self, step: usize) -> Self {
         self.label_step = step.max(1);
         self
     }
 
     /// 设置标签颜色和字号。
+    /// 输入：`self`、`color`、`size`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn label_style(mut self, color: Color32, size: f32) -> Self {
         self.label_color = color;
         self.label_size = size;
@@ -92,11 +132,22 @@ impl Contour {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
+    /// 功能：范围（`range`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn range(&self) -> Option<(f64, f64)> {
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
@@ -113,24 +164,54 @@ impl Contour {
         }
     }
 
+    /// 功能：值（`value`）。
+    /// 输入：`self`、`row`、`column`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn value(&self, row: usize, column: usize) -> Option<f64> {
         self.matrix.z.get(row)?.get(column).copied()
     }
 }
 
 impl PlotItem for Contour {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.high_color)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         self.matrix.bounds()
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let Some((min, max)) = self.range() else {
             return;
@@ -261,6 +342,12 @@ impl PlotItem for Contour {
         }
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,
@@ -303,6 +390,12 @@ impl PlotItem for Contour {
     }
 }
 
+/// 功能：插值颜色（`lerp_color`）。
+/// 输入：`a`、`b`、`t`。
+/// 返回：返回 `Color32`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let a = a.to_array();
     let b = b.to_array();

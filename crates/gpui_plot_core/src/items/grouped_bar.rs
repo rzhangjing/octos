@@ -22,6 +22,11 @@ pub struct GroupedBarChart {
 
 impl GroupedBarChart {
     /// 创建分组柱状图。
+    /// 输入：`series`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(series: Vec<Vec<f64>>) -> Self {
         Self {
             series,
@@ -41,39 +46,76 @@ impl GroupedBarChart {
     }
 
     /// 设置组宽度。
+    /// 输入：`self`、`width`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn width(mut self, width: f64) -> Self {
         self.width = width;
         self
     }
 
     /// 水平绘制。
+    /// 输入：`self`、`horizontal`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn horizontal(mut self, horizontal: bool) -> Self {
         self.horizontal = horizontal;
         self
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置颜色。
+    /// 输入：`self`、`colors`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn colors(mut self, colors: impl IntoIterator<Item = Color32>) -> Self {
         self.colors = colors.into_iter().collect();
         self
     }
 
     /// 设置各系列的误差。
+    /// 输入：`self`、`errors`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn errors(mut self, errors: Vec<Vec<f64>>) -> Self {
         self.errors = errors;
         self
     }
 
+    /// 功能：分类集合（`categories`）。
+    /// 输入：`self`。
+    /// 返回：返回 `usize`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn categories(&self) -> usize {
         self.series.iter().map(Vec::len).max().unwrap_or(0)
     }
 
+    /// 功能：范围（`range`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn range(&self) -> Option<(f64, f64)> {
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
@@ -103,14 +145,32 @@ impl GroupedBarChart {
 }
 
 impl PlotItem for GroupedBarChart {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         self.colors.first().copied()
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         let (min, max) = self.range()?;
         let categories = self.categories();
@@ -121,6 +181,12 @@ impl PlotItem for GroupedBarChart {
         }
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let series_count = self.series.len().max(1);
         let categories = self.categories();
@@ -246,6 +312,12 @@ impl PlotItem for GroupedBarChart {
         }
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`_radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,
@@ -310,6 +382,12 @@ mod tests {
     use super::*;
     use crate::item::PlotItem;
 
+    /// 功能：验证 `grouped_bar_errors_expand_bounds` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn grouped_bar_errors_expand_bounds() {
         let chart =
@@ -319,6 +397,12 @@ mod tests {
         assert!((bounds.max_y - 2.25).abs() < 1e-12);
     }
 
+    /// 功能：验证 `grouped_bar_errors_render_bars_and_caps` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn grouped_bar_errors_render_bars_and_caps() {
         let chart = GroupedBarChart::new(vec![vec![1.0]]).errors(vec![vec![0.5]]);

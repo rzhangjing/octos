@@ -5,7 +5,9 @@ pub mod dameng;
 pub mod edit_prediction_registry;
 pub mod ew_gis;
 pub mod ew_gis_test;
+#[cfg(debug_assertions)]
 pub mod gpui_plot_apps_test;
+#[cfg(debug_assertions)]
 pub mod gpui_plot_test;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
@@ -349,8 +351,9 @@ pub fn init(cx: &mut App) {
     .on_action(|_: &zed_actions::OpenEChartsTest, cx| {
         // 从弹出菜单直接创建 WebView2 窗口会嵌套消息循环；延后到独立事件循环任务。
         chart_test::open_later(cx);
-    })
-    .on_action(|_: &zed_actions::OpenGpuiPlotTest, cx| {
+    });
+    #[cfg(debug_assertions)]
+    cx.on_action(|_: &zed_actions::OpenGpuiPlotTest, cx| {
         gpui_plot_test::open_later(cx);
     });
 
@@ -358,7 +361,9 @@ pub fn init(cx: &mut App) {
     ew_gis::init(cx);
     ew_gis_test::init(cx);
     chart_test::init(cx);
+    #[cfg(debug_assertions)]
     gpui_plot_test::init(cx);
+    #[cfg(debug_assertions)]
     gpui_plot_apps_test::init(cx);
     model_test::init(cx);
     admin_demo::init(cx);

@@ -18,6 +18,14 @@ pub struct PlotTheme {
 }
 
 impl Default for PlotTheme {
+    /// 功能：返回默认值（`default`）。
+    /// 输入：无。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
+    /// 相关：`default` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `default` 的实现时请同步检查调用方与回归测试。
     fn default() -> Self {
         Self::dark()
     }
@@ -25,6 +33,13 @@ impl Default for PlotTheme {
 
 impl PlotTheme {
     /// ewfuse 风格的灰黑主题。
+    /// 输入：无。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
+    /// 相关：`dark` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `dark` 的实现时请同步检查调用方与回归测试。
     pub const fn dark() -> Self {
         Self {
             background: Color32::from_rgb(30, 30, 30),
@@ -43,6 +58,13 @@ impl PlotTheme {
     }
 
     /// 浅色主题。
+    /// 输入：无。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
+    /// 相关：`light` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `light` 的实现时请同步检查调用方与回归测试。
     pub const fn light() -> Self {
         Self {
             background: Color32::WHITE,
@@ -61,6 +83,13 @@ impl PlotTheme {
     }
 
     /// 图例/系列颜色。
+    /// 输入：`self`、`index`。
+    /// 返回：返回 `Color32`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
+    /// 相关：`series_color` 的结果或状态变化由当前模块的调用方继续处理。
+    /// 备注：修改 `series_color` 的实现时请同步检查调用方与回归测试。
     pub fn series_color(&self, index: usize) -> Color32 {
         self.series[index % self.series.len()]
     }

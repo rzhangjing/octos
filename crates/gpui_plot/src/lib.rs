@@ -1,3 +1,6 @@
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
 //! 一个独立的 GPUI 原生绘图库。
 //!
 //! 数据模型、坐标变换和 Shape IR 位于 `gpui_plot_core`；本 crate 只负责
@@ -13,6 +16,7 @@ mod legend_layout;
 mod paint;
 mod pdf;
 mod plot;
+mod plot_layout;
 mod theme;
 
 pub use axis::{Axis, AxisFormatter};
@@ -22,14 +26,14 @@ pub use element::PlotElement;
 pub use export::svg;
 pub use graph_page::{GraphPage, Layer, NormalizedRect, PageLayout, Template};
 pub use legend::{Legend, LegendPosition};
-pub use plot::{Plot, PlotAreaAlignment, PlotInteractions, PlotUi};
+pub use plot::{Plot, PlotAreaAlignment, PlotInteractions, PlotUi, SharedXAxis, SharedYAxis};
 pub use theme::PlotTheme;
 
 pub use gpui_plot_core::{
     AxisSide, ColumnRef, ColumnRole, ColumnValues, DataColumn, DataTable, GraphCategory, GraphType,
-    ImageData, Mapping, Matrix, MatrixBook, MatrixSheet, PlotBounds, PlotHit, PlotItem, PlotPoint,
-    PlotPoints, PlotShape, PlotStroke, PlotTransform, Project, Selection, TextAlign, Workbook,
-    Worksheet,
+    ImageData, Mapping, Matrix, MatrixBook, MatrixSheet, PlotBounds, PlotError, PlotHit, PlotItem,
+    PlotPoint, PlotPoints, PlotShape, PlotStroke, PlotTransform, Project, Selection, TextAlign,
+    Workbook, Worksheet,
     items::{
         alluvial::Alluvial,
         andrews::Andrews,

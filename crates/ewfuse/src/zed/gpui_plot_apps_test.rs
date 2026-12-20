@@ -1,6 +1,6 @@
-//! OriginPro App 测试窗口。
+//! OriginPro PlotApp 测试窗口。
 //!
-//! 创建示例项目，列出内置 App，并支持逐个运行和全部运行。
+//! 创建示例项目，列出内置 PlotApp，并支持逐个运行和全部运行。
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
@@ -9,16 +9,17 @@ use gpui::{
 };
 use gpui_plot::{Color32, ColumnRole, DataTable, ImageData, Project, Workbook, Worksheet};
 use gpui_plot_apps::{
-    App as OriginApp, AppContext, AppRegistry, AutocorrelationApp, BatchJob, BatchResult,
-    BatchRunner, BinomialTestApp, BlurImageApp, BrightnessImageApp, ChiSquareIndependenceApp,
+    AppRegistry, AppRunContext, AutocorrelationApp, BatchJob, BatchResult, BatchRunner,
+    BinomialTestApp, BlurImageApp, BrightnessImageApp, ChiSquareIndependenceApp,
     CochranArmitageApp, CohenKappaApp, ConfidenceIntervalApp, ContrastImageApp, CpkApp,
     CropImageApp, CusumApp, DunnTestApp, EmbossImageApp, EwmaApp, FftApp, FftLowPassApp,
     FisherExactApp, FlipImageApp, GammaImageApp, GrubbsTestApp, HistogramApp, HueImageApp,
     KMeansApp, MedianImageApp, MovingAverageApp, OddsRatioApp, OneSampleTTestApp, OutlierApp,
-    PcaApp, PeakAnalysisApp, PixelateImageApp, PolynomialFitApp, PosterizeImageApp, ResizeImageApp,
-    RiskDifferenceApp, RocAucApp, RotateImageApp, SaturationImageApp, ScheffeTestApp,
-    SepiaImageApp, ShapiroFranciaApp, ShapiroWilkApp, SharpenImageApp, SobelImageApp,
-    SolarizeImageApp, ThresholdImageApp, TwoProportionZTestApp, TwoWayAnovaApp, ZTestApp,
+    PcaApp, PeakAnalysisApp, PixelateImageApp, PlotApp, PolynomialFitApp, PosterizeImageApp,
+    ResizeImageApp, RiskDifferenceApp, RocAucApp, RotateImageApp, SaturationImageApp,
+    ScheffeTestApp, SepiaImageApp, ShapiroFranciaApp, ShapiroWilkApp, SharpenImageApp,
+    SobelImageApp, SolarizeImageApp, ThresholdImageApp, TwoProportionZTestApp, TwoWayAnovaApp,
+    ZTestApp,
 };
 
 struct GpuiPlotAppsView {
@@ -230,7 +231,7 @@ impl GpuiPlotAppsView {
             .iter()
             .map(|(id, _, _)| id.clone())
             .collect::<Vec<_>>();
-        let mut context = AppContext::new(self.project.clone());
+        let mut context = AppRunContext::new(self.project.clone());
         for id in ids {
             if let Err(error) = registry.run(&id, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
@@ -247,13 +248,13 @@ impl GpuiPlotAppsView {
 
     fn run_app(&mut self, id: String, cx: &mut Context<Self>) {
         let mut registry = AppRegistry::with_builtins();
-        let mut context = AppContext::new(self.project.clone());
+        let mut context = AppRunContext::new(self.project.clone());
         if id == "builtin.image-blur" {
             let mut app = BlurImageApp {
                 image_index: 0,
                 radius: self.blur_radius,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.histogram" {
@@ -263,7 +264,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 bins: self.histogram_bins,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-median" {
@@ -271,7 +272,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 radius: self.median_radius,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-sobel" {
@@ -279,7 +280,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 threshold: self.sobel_threshold,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.moving-average" {
@@ -289,7 +290,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 window: self.moving_average_window,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.fft-low-pass" {
@@ -299,7 +300,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 cutoff: self.fft_cutoff,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.outliers" {
@@ -309,7 +310,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 threshold: self.outlier_threshold,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.cpk" {
@@ -320,7 +321,7 @@ impl GpuiPlotAppsView {
                 lower: self.cpk_lower,
                 upper: self.cpk_upper,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.polynomial-fit" {
@@ -331,7 +332,7 @@ impl GpuiPlotAppsView {
                 y: "Y".into(),
                 degree: self.polynomial_degree,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.peak-analysis" {
@@ -342,7 +343,7 @@ impl GpuiPlotAppsView {
                 min_height: self.peak_min_height,
                 min_distance: self.peak_min_distance,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.fft" {
@@ -352,7 +353,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 peaks: self.fft_peaks,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.autocorrelation" {
@@ -362,7 +363,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 max_lag: self.autocorrelation_max_lag,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-contrast" {
@@ -370,7 +371,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 factor: self.contrast_factor,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-brightness" {
@@ -378,7 +379,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 offset: self.brightness_offset,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-gamma" {
@@ -386,7 +387,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 gamma: self.gamma_value,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-posterize" {
@@ -394,7 +395,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 levels: self.posterize_levels,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-sharpen" {
@@ -402,7 +403,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 strength: self.sharpen_strength,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-emboss" {
@@ -410,7 +411,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 strength: self.emboss_strength,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-solarize" {
@@ -418,7 +419,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 threshold: self.solarize_threshold,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-pixelate" {
@@ -426,7 +427,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 block_size: self.pixelate_block,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-flip" {
@@ -434,7 +435,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 horizontal: self.flip_horizontal,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-rotate" {
@@ -442,7 +443,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 clockwise: self.rotate_clockwise,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-resize" {
@@ -450,7 +451,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 scale: self.resize_scale,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-sepia" {
@@ -458,7 +459,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 intensity: self.sepia_intensity,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-saturation" {
@@ -466,7 +467,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 saturation: self.saturation,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-crop" {
@@ -474,7 +475,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 margin: self.crop_margin,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.image-hue" {
@@ -482,7 +483,7 @@ impl GpuiPlotAppsView {
                 image_index: 0,
                 shift_degrees: self.hue_shift,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.ewma" {
@@ -492,7 +493,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 lambda: f64::from(self.ewma_lambda),
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.cusum" {
@@ -503,7 +504,7 @@ impl GpuiPlotAppsView {
                 target: self.cusum_target,
                 k: self.cusum_k,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if matches!(
@@ -530,7 +531,7 @@ impl GpuiPlotAppsView {
                     row: row.into(),
                     column: column.into(),
                 };
-                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                if let Err(error) = PlotApp::run(&mut app, &mut context) {
                     context.push_result(id.clone(), id, format!("Error: {error}"));
                 }
             } else if id == "builtin.fisher-exact" {
@@ -540,7 +541,7 @@ impl GpuiPlotAppsView {
                     row: row.into(),
                     column: column.into(),
                 };
-                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                if let Err(error) = PlotApp::run(&mut app, &mut context) {
                     context.push_result(id.clone(), id, format!("Error: {error}"));
                 }
             } else if id == "builtin.odds-ratio" {
@@ -550,7 +551,7 @@ impl GpuiPlotAppsView {
                     row: row.into(),
                     column: column.into(),
                 };
-                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                if let Err(error) = PlotApp::run(&mut app, &mut context) {
                     context.push_result(id.clone(), id, format!("Error: {error}"));
                 }
             } else if id == "builtin.two-proportion-z" {
@@ -560,7 +561,7 @@ impl GpuiPlotAppsView {
                     row: row.into(),
                     column: column.into(),
                 };
-                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                if let Err(error) = PlotApp::run(&mut app, &mut context) {
                     context.push_result(id.clone(), id, format!("Error: {error}"));
                 }
             } else if id == "builtin.risk-difference" {
@@ -570,7 +571,7 @@ impl GpuiPlotAppsView {
                     row: row.into(),
                     column: column.into(),
                 };
-                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                if let Err(error) = PlotApp::run(&mut app, &mut context) {
                     context.push_result(id.clone(), id, format!("Error: {error}"));
                 }
             } else if id == "builtin.roc-auc" {
@@ -584,7 +585,7 @@ impl GpuiPlotAppsView {
                     },
                     score: "Y".into(),
                 };
-                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                if let Err(error) = PlotApp::run(&mut app, &mut context) {
                     context.push_result(id.clone(), id, format!("Error: {error}"));
                 }
             } else if id == "builtin.two-way-anova" {
@@ -600,7 +601,7 @@ impl GpuiPlotAppsView {
                     factor_b: factor_b.into(),
                     value: "Y".into(),
                 };
-                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                if let Err(error) = PlotApp::run(&mut app, &mut context) {
                     context.push_result(id.clone(), id, format!("Error: {error}"));
                 }
             } else if id == "builtin.cochran-armitage" {
@@ -610,7 +611,7 @@ impl GpuiPlotAppsView {
                     group: row.into(),
                     outcome: column.into(),
                 };
-                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                if let Err(error) = PlotApp::run(&mut app, &mut context) {
                     context.push_result(id.clone(), id, format!("Error: {error}"));
                 }
             } else {
@@ -620,7 +621,7 @@ impl GpuiPlotAppsView {
                     row: row.into(),
                     column: column.into(),
                 };
-                if let Err(error) = OriginApp::run(&mut app, &mut context) {
+                if let Err(error) = PlotApp::run(&mut app, &mut context) {
                     context.push_result(id.clone(), id, format!("Error: {error}"));
                 }
             }
@@ -631,7 +632,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 mu: self.hypothesis_mu,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.one-sample-t" {
@@ -641,7 +642,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 mu: self.hypothesis_mu,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.confidence-interval" {
@@ -651,7 +652,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 confidence: self.confidence,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.k-means" {
@@ -660,7 +661,7 @@ impl GpuiPlotAppsView {
                 worksheet: String::new(),
                 k: self.kmeans_k,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.pca" {
@@ -669,7 +670,7 @@ impl GpuiPlotAppsView {
                 worksheet: String::new(),
                 standardize: self.pca_standardize,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.binomial-test" {
@@ -679,7 +680,7 @@ impl GpuiPlotAppsView {
                 column: "Outcome".into(),
                 p: self.binomial_p,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.grubbs-test" {
@@ -689,7 +690,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 alpha: self.grubbs_alpha,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.shapiro-wilk" {
@@ -699,7 +700,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 alpha: self.shapiro_alpha,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.shapiro-francia" {
@@ -709,7 +710,7 @@ impl GpuiPlotAppsView {
                 column: "Y".into(),
                 alpha: self.shapiro_francia_alpha,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.scheffe-test" {
@@ -720,7 +721,7 @@ impl GpuiPlotAppsView {
                 value: "Y".into(),
                 alpha: self.scheffe_alpha,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if id == "builtin.dunn-test" {
@@ -731,7 +732,7 @@ impl GpuiPlotAppsView {
                 value: "Y".into(),
                 alpha: self.dunn_alpha,
             };
-            if let Err(error) = OriginApp::run(&mut app, &mut context) {
+            if let Err(error) = PlotApp::run(&mut app, &mut context) {
                 context.push_result(id.clone(), id, format!("Error: {error}"));
             }
         } else if let Err(error) = registry.run(&id, &mut context) {
@@ -748,9 +749,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             radius: self.blur_radius,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-blur", "Image Blur", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-blur", "Image Blur", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -765,9 +766,9 @@ impl GpuiPlotAppsView {
             column: "Y".into(),
             bins: self.histogram_bins,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.histogram", "Histogram", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.histogram", "Histogram", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -780,9 +781,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             radius: self.median_radius,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-median", "Image Median", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-median", "Image Median", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -798,9 +799,13 @@ impl GpuiPlotAppsView {
             column: "Y".into(),
             window: self.moving_average_window,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.moving-average", "Moving Average", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.moving-average",
+                "Moving Average",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;
@@ -815,9 +820,9 @@ impl GpuiPlotAppsView {
             column: "Y".into(),
             cutoff: self.fft_cutoff,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.fft-low-pass", "FFT Low Pass", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.fft-low-pass", "FFT Low Pass", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -830,9 +835,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             threshold: self.sobel_threshold,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-sobel", "Image Sobel", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-sobel", "Image Sobel", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -847,9 +852,9 @@ impl GpuiPlotAppsView {
             column: "Y".into(),
             peaks: self.fft_peaks,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.fft", "FFT", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.fft", "FFT", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -865,9 +870,13 @@ impl GpuiPlotAppsView {
             column: "Y".into(),
             max_lag: self.autocorrelation_max_lag,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.autocorrelation", "Autocorrelation", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.autocorrelation",
+                "Autocorrelation",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;
@@ -880,9 +889,13 @@ impl GpuiPlotAppsView {
             image_index: 0,
             factor: self.contrast_factor,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-contrast", "Image Contrast", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.image-contrast",
+                "Image Contrast",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;
@@ -895,9 +908,13 @@ impl GpuiPlotAppsView {
             image_index: 0,
             offset: self.brightness_offset,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-brightness", "Image Brightness", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.image-brightness",
+                "Image Brightness",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;
@@ -910,9 +927,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             gamma: self.gamma_value,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-gamma", "Image Gamma", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-gamma", "Image Gamma", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -925,9 +942,13 @@ impl GpuiPlotAppsView {
             image_index: 0,
             levels: self.posterize_levels,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-posterize", "Image Posterize", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.image-posterize",
+                "Image Posterize",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;
@@ -940,9 +961,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             strength: self.sharpen_strength,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-sharpen", "Image Sharpen", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-sharpen", "Image Sharpen", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -955,9 +976,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             strength: self.emboss_strength,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-emboss", "Image Emboss", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-emboss", "Image Emboss", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -970,9 +991,13 @@ impl GpuiPlotAppsView {
             image_index: 0,
             threshold: self.solarize_threshold,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-solarize", "Image Solarize", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.image-solarize",
+                "Image Solarize",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;
@@ -985,9 +1010,13 @@ impl GpuiPlotAppsView {
             image_index: 0,
             block_size: self.pixelate_block,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-pixelate", "Image Pixelate", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.image-pixelate",
+                "Image Pixelate",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;
@@ -1000,9 +1029,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             horizontal: self.flip_horizontal,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-flip", "Image Flip", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-flip", "Image Flip", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1015,9 +1044,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             clockwise: self.rotate_clockwise,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-rotate", "Image Rotate", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-rotate", "Image Rotate", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1030,9 +1059,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             scale: self.resize_scale,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-resize", "Image Resize", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-resize", "Image Resize", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1045,9 +1074,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             intensity: self.sepia_intensity,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-sepia", "Image Sepia", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-sepia", "Image Sepia", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1060,9 +1089,13 @@ impl GpuiPlotAppsView {
             image_index: 0,
             saturation: self.saturation,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-saturation", "Image Saturation", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.image-saturation",
+                "Image Saturation",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;
@@ -1075,9 +1108,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             margin: self.crop_margin,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-crop", "Image Crop", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-crop", "Image Crop", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1090,9 +1123,9 @@ impl GpuiPlotAppsView {
             image_index: 0,
             shift_degrees: self.hue_shift,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-hue", "Image Hue", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.image-hue", "Image Hue", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1107,9 +1140,9 @@ impl GpuiPlotAppsView {
             column: "Y".into(),
             lambda: f64::from(self.ewma_lambda),
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.ewma", "EWMA", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.ewma", "EWMA", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1134,9 +1167,9 @@ impl GpuiPlotAppsView {
             target: self.cusum_target,
             k: self.cusum_k,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.cusum", "CUSUM", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.cusum", "CUSUM", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1206,9 +1239,9 @@ impl GpuiPlotAppsView {
             column: "Y".into(),
             threshold: self.outlier_threshold,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.outliers", "Outlier Detection", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.outliers", "Outlier Detection", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1223,9 +1256,9 @@ impl GpuiPlotAppsView {
             lower,
             upper,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.cpk", "Process Capability", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.cpk", "Process Capability", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1241,9 +1274,13 @@ impl GpuiPlotAppsView {
             y: "Y".into(),
             degree: self.polynomial_degree,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.polynomial-fit", "Polynomial Fit", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.polynomial-fit",
+                "Polynomial Fit",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;
@@ -1258,9 +1295,9 @@ impl GpuiPlotAppsView {
             min_height: height,
             min_distance: distance,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.peak-analysis", "Peak Analysis", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result("builtin.peak-analysis", "Peak Analysis", error.to_string());
         }
         self.project = context.project;
         self.results = context.results;
@@ -1273,9 +1310,13 @@ impl GpuiPlotAppsView {
             image_index: 0,
             level: self.threshold,
         };
-        let mut context = AppContext::new(self.project.clone());
-        if let Err(error) = OriginApp::run(&mut app, &mut context) {
-            context.push_result("builtin.image-threshold", "Image Threshold", error);
+        let mut context = AppRunContext::new(self.project.clone());
+        if let Err(error) = PlotApp::run(&mut app, &mut context) {
+            context.push_result(
+                "builtin.image-threshold",
+                "Image Threshold",
+                error.to_string(),
+            );
         }
         self.project = context.project;
         self.results = context.results;

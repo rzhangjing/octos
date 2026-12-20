@@ -30,6 +30,11 @@ pub struct PlotImage {
 
 impl PlotImage {
     /// 创建图像；`width`/`height` 使用数据坐标。
+    /// 输入：`origin`、`width`、`height`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(origin: PlotPoint, width: f64, height: f64) -> Self {
         Self {
             origin,
@@ -45,24 +50,44 @@ impl PlotImage {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置内部文字标签。
+    /// 输入：`self`、`label`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
     /// 设置棋盘格数量。
+    /// 输入：`self`、`cells`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn cells(mut self, cells: usize) -> Self {
         self.cells = cells.clamp(1, 64);
         self
     }
 
     /// 设置图像颜色。
+    /// 输入：`self`、`a`、`b`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn colors(mut self, a: Color32, b: Color32) -> Self {
         self.color_a = a;
         self.color_b = b;
@@ -70,25 +95,54 @@ impl PlotImage {
     }
 
     /// 设置真实 RGBA 图像数据。
+    /// 输入：`self`、`image`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn image(mut self, image: ImageData) -> Self {
         self.image = Some(image);
         self
     }
 
+    /// 功能：处理 corner 相关逻辑（`corner`）。
+    /// 输入：`self`、`x`、`y`。
+    /// 返回：返回 `PlotPoint`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn corner(&self, x: f64, y: f64) -> PlotPoint {
         PlotPoint::new(self.origin.x + x, self.origin.y + y)
     }
 }
 
 impl PlotItem for PlotImage {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.color_b)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         Some(PlotBounds::from_points(
             self.corner(0.0, 0.0),
@@ -96,6 +150,12 @@ impl PlotItem for PlotImage {
         ))
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         if self.width <= 0.0 || self.height <= 0.0 {
             return;

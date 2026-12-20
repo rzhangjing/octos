@@ -18,10 +18,11 @@ use gpui_plot::{
     Matrix, Network, NetworkEdge, NetworkNode, Ohlc, Parallel, Parametric3D, Pie, Pie3D, Piper,
     Plot, PlotBounds, PlotImage, PlotInteractions, PlotPoint, PlotPoints, PlotTheme, Points,
     PolarBar, PolarBubble, PolarContour, PolarHeatmap, PolarLine, Polygon, QQPlot, Radar, RangeBar,
-    Ribbon3D, Ridgeline, RightAxis, RowLine, Rug, RugAxis, Sankey, Scatter3D, SmithChart, Span,
-    StackedArea, StackedBarChart, StackedBars3D, StackedBridge, StackedHeatmap3D, StackedHistogram,
-    StackedHistogramMode, Stiff, Sunburst, Surface3D, Template, Ternary, Ternary3D, Text, TopAxis,
-    Treemap, VLine, Vector3, Vector3D, Violin, Waterfall, Waterfall3D, Windrose,
+    Ribbon3D, Ridgeline, RightAxis, RowLine, Rug, RugAxis, Sankey, Scatter3D, SharedXAxis,
+    SharedYAxis, SmithChart, Span, StackedArea, StackedBarChart, StackedBars3D, StackedBridge,
+    StackedHeatmap3D, StackedHistogram, StackedHistogramMode, Stiff, Sunburst, Surface3D, Template,
+    Ternary, Ternary3D, Text, TopAxis, Treemap, VLine, Vector3, Vector3D, Violin, Waterfall,
+    Waterfall3D, Windrose,
 };
 
 struct GpuiPlotTestView {
@@ -5147,8 +5148,8 @@ fn histogram_values() -> Arc<[f64]> {
 }
 
 struct GpuiPlotPageView {
-    shared_x: Arc<std::sync::Mutex<PlotBounds>>,
-    shared_y: Arc<std::sync::Mutex<PlotBounds>>,
+    shared_x: SharedXAxis,
+    shared_y: SharedYAxis,
 }
 
 struct GpuiPlotDoubleYView;

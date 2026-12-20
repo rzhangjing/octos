@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::{
+    PlotError,
     data_table::{ColumnRole, ColumnValues, DataColumn, DataTable},
     matrix::Matrix,
     project::{Project, Workbook, Worksheet},
@@ -10,6 +11,11 @@ use crate::{
 
 impl DataTable {
     /// 导出为 CSV 文本。
+    /// 输入：`self`。
+    /// 返回：返回 `String`。
+    /// 行为：将当前值转换为目标形式。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn to_csv(&self) -> String {
         let mut output = String::new();
         output.push_str(
@@ -36,12 +42,22 @@ impl DataTable {
     }
 
     /// 将数据表保存为 CSV 文件。
-    pub fn save_csv(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
-        std::fs::write(path, self.to_csv()).map_err(|error| error.to_string())
+    /// 输入：`self`、`path`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：将当前内容写入目标存储。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn save_csv(&self, path: impl AsRef<std::path::Path>) -> Result<(), PlotError> {
+        std::fs::write(path, self.to_csv()).map_err(PlotError::from)
     }
 
     /// 从 CSV 文本创建工作表；第一列为 X，其余为 Y。
-    pub fn from_csv(name: impl Into<String>, text: &str) -> Result<Self, String> {
+    /// 输入：`name`、`text`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：从输入来源构造当前类型。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn from_csv(name: impl Into<String>, text: &str) -> Result<Self, PlotError> {
         let text = text.trim_start_matches('\u{feff}');
         let lines = text
             .lines()
@@ -104,10 +120,15 @@ impl DataTable {
     }
 
     /// 从 CSV 文件加载数据表。
+    /// 输入：`name`、`path`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：从外部来源读取数据并完成构造。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
     pub fn load_csv(
         name: impl Into<String>,
         path: impl AsRef<std::path::Path>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, PlotError> {
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
         Self::from_csv(name, &text)
     }
@@ -115,6 +136,11 @@ impl DataTable {
 
 impl Matrix {
     /// 导出矩阵为 CSV（包含行索引与列索引）。
+    /// 输入：`self`。
+    /// 返回：返回 `String`。
+    /// 行为：将当前值转换为目标形式。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn to_csv(&self) -> String {
         let mut output = String::new();
         output.push_str(", ");
@@ -139,12 +165,22 @@ impl Matrix {
     }
 
     /// 将矩阵保存为 CSV 文件。
-    pub fn save_csv(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
-        std::fs::write(path, self.to_csv()).map_err(|error| error.to_string())
+    /// 输入：`self`、`path`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：将当前内容写入目标存储。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn save_csv(&self, path: impl AsRef<std::path::Path>) -> Result<(), PlotError> {
+        std::fs::write(path, self.to_csv()).map_err(PlotError::from)
     }
 
     /// 从 CSV 文本解析矩阵。
-    pub fn from_csv(text: &str) -> Result<Self, String> {
+    /// 输入：`text`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：从输入来源构造当前类型。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn from_csv(text: &str) -> Result<Self, PlotError> {
         let lines = text
             .trim_start_matches('\u{feff}')
             .lines()
@@ -189,7 +225,12 @@ impl Matrix {
     }
 
     /// 从 CSV 文件加载矩阵。
-    pub fn load_csv(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+    /// 输入：`path`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：从外部来源读取数据并完成构造。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn load_csv(path: impl AsRef<std::path::Path>) -> Result<Self, PlotError> {
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
         Self::from_csv(&text)
     }
@@ -197,6 +238,11 @@ impl Matrix {
 
 impl Project {
     /// 导出项目中的所有工作表为 CSV 文本包。
+    /// 输入：`self`。
+    /// 返回：返回 `String`。
+    /// 行为：将当前值转换为目标形式。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn to_csv(&self) -> String {
         let mut output = String::new();
         for workbook in &self.workbooks {
@@ -210,21 +256,36 @@ impl Project {
     }
 
     /// 将项目中的数据工作表保存为 CSV 文本包文件。
-    pub fn save_csv(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
-        std::fs::write(path, self.to_csv()).map_err(|error| error.to_string())
+    /// 输入：`self`、`path`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：将当前内容写入目标存储。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn save_csv(&self, path: impl AsRef<std::path::Path>) -> Result<(), PlotError> {
+        std::fs::write(path, self.to_csv()).map_err(PlotError::from)
     }
 
     /// 从 CSV 文本包文件加载项目。
+    /// 输入：`name`、`path`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：从外部来源读取数据并完成构造。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
     pub fn load_csv(
         name: impl Into<String>,
         path: impl AsRef<std::path::Path>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, PlotError> {
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
         Self::from_csv(name, &text)
     }
 
     /// 从 CSV 文本包创建工作簿 / 工作表。
-    pub fn from_csv(name: impl Into<String>, text: &str) -> Result<Self, String> {
+    /// 输入：`name`、`text`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：从输入来源构造当前类型。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn from_csv(name: impl Into<String>, text: &str) -> Result<Self, PlotError> {
         let mut sections: Vec<(String, String, Vec<String>)> = Vec::new();
         let mut workbook = String::new();
         let mut worksheet = String::new();
@@ -272,6 +333,12 @@ impl Project {
     }
 }
 
+/// 功能：列值（`column_value`）。
+/// 输入：`column`、`index`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 fn column_value(column: &DataColumn, index: usize) -> String {
     match &column.values {
         ColumnValues::F64(values) => values
@@ -288,6 +355,12 @@ fn column_value(column: &DataColumn, index: usize) -> String {
     }
 }
 
+/// 功能：拆分CSV（`split_csv`）。
+/// 输入：`line`。
+/// 返回：返回 `Vec<String>`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 fn split_csv(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
     let mut current = String::new();
@@ -306,6 +379,12 @@ fn split_csv(line: &str) -> Vec<String> {
     fields
 }
 
+/// 功能：处理 escape_csv 相关逻辑（`escape_csv`）。
+/// 输入：`value`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 fn escape_csv(value: &str) -> String {
     if value.contains(',') || value.contains('"') || value.contains('\n') {
         format!("\"{}\"", value.replace('"', "\"\""))
@@ -318,6 +397,12 @@ fn escape_csv(value: &str) -> String {
 mod tests {
     use super::*;
 
+    /// 功能：验证 `table_csv_roundtrip` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn table_csv_roundtrip() {
         let table = DataTable::new("Data")
@@ -339,6 +424,12 @@ mod tests {
         );
     }
 
+    /// 功能：验证 `matrix_csv_has_indices` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn matrix_csv_has_indices() {
         let matrix = Matrix::new(vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
@@ -347,6 +438,12 @@ mod tests {
         assert!(csv.contains("0, 1, 2"));
     }
 
+    /// 功能：验证 `matrix_csv_file_roundtrip` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn matrix_csv_file_roundtrip() {
         let matrix = Matrix::with_xy(
@@ -364,6 +461,12 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// 功能：验证 `table_save_and_load_csv_file` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn table_save_and_load_csv_file() {
         let table = DataTable::new("Data")
@@ -377,6 +480,12 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// 功能：验证 `project_csv_roundtrip` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn project_csv_roundtrip() {
         let project = Project::new("Demo").add_workbook(
@@ -406,6 +515,12 @@ mod tests {
         );
     }
 
+    /// 功能：验证 `project_save_and_load_csv_file` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn project_save_and_load_csv_file() {
         let project = Project::new("FileDemo").add_workbook(

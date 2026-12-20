@@ -19,6 +19,11 @@ pub struct StackedArea {
 
 impl StackedArea {
     /// 创建堆叠面积图。
+    /// 输入：`series`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(series: Vec<Vec<f64>>) -> Self {
         Self {
             series,
@@ -36,27 +41,54 @@ impl StackedArea {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置颜色。
+    /// 输入：`self`、`colors`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn colors(mut self, colors: impl IntoIterator<Item = Color32>) -> Self {
         self.colors = colors.into_iter().collect();
         self
     }
 
     /// 是否归一化为 100% 堆叠面积。
+    /// 输入：`self`、`normalized`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn normalized(mut self, normalized: bool) -> Self {
         self.normalized = normalized;
         self
     }
 
+    /// 功能：数量（`count`）。
+    /// 输入：`self`。
+    /// 返回：返回 `usize`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn count(&self) -> usize {
         self.series.iter().map(Vec::len).max().unwrap_or(0)
     }
 
+    /// 功能：处理 cumulative 相关逻辑（`cumulative`）。
+    /// 输入：`self`。
+    /// 返回：返回 `Vec<Vec<f64>>`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn cumulative(&self) -> Vec<Vec<f64>> {
         let count = self.count();
         let mut result = Vec::new();
@@ -72,6 +104,12 @@ impl StackedArea {
         result
     }
 
+    /// 功能：scaled系列（`scaled_series`）。
+    /// 输入：`self`。
+    /// 返回：返回 `Vec<Vec<f64>>`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn scaled_series(&self) -> Vec<Vec<f64>> {
         if !self.normalized {
             return self.series.clone();
@@ -104,14 +142,32 @@ impl StackedArea {
 }
 
 impl PlotItem for StackedArea {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         self.colors.first().copied()
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         let count = self.count();
         if count == 0 {
@@ -133,6 +189,12 @@ impl PlotItem for StackedArea {
         ))
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let count = self.count();
         if count < 2 {
@@ -166,6 +228,12 @@ impl PlotItem for StackedArea {
         }
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`_radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,
@@ -207,6 +275,12 @@ impl PlotItem for StackedArea {
 mod tests {
     use super::*;
 
+    /// 功能：验证 `normalized_area_uses_percent_scale` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn normalized_area_uses_percent_scale() {
         let area = StackedArea::new(vec![vec![1.0, 2.0], vec![1.0, 2.0]]).normalized(true);

@@ -39,6 +39,11 @@ pub struct Line {
 
 impl Line {
     /// 创建折线。
+    /// 输入：`points`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(points: impl Into<PlotPoints>) -> Self {
         Self {
             points: points.into(),
@@ -52,48 +57,88 @@ impl Line {
     }
 
     /// 设置图例名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置描边。
+    /// 输入：`self`、`stroke`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn stroke(mut self, stroke: PlotStroke) -> Self {
         self.stroke = stroke;
         self
     }
 
     /// 设置颜色。
+    /// 输入：`self`、`color`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn color(mut self, color: Color32) -> Self {
         self.stroke.color = color;
         self
     }
 
     /// 设置线宽。
+    /// 输入：`self`、`width`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn width(mut self, width: f32) -> Self {
         self.stroke.width = width;
         self
     }
 
     /// 在折线上的每个数据点显示标记。
+    /// 输入：`self`、`radius`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn markers(mut self, radius: f32) -> Self {
         self.marker_radius = Some(radius);
         self
     }
 
     /// 设置曲线连接方式。
+    /// 输入：`self`、`mode`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn mode(mut self, mode: LineMode) -> Self {
         self.mode = mode;
         self
     }
 
     /// 设置 X 误差。
+    /// 输入：`self`、`errors`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn error_x(mut self, errors: impl Into<Arc<[f64]>>) -> Self {
         self.error_x = Some(errors.into());
         self
     }
 
     /// 设置 Y 误差。
+    /// 输入：`self`、`errors`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn error_y(mut self, errors: impl Into<Arc<[f64]>>) -> Self {
         self.error_y = Some(errors.into());
         self
@@ -101,14 +146,32 @@ impl Line {
 }
 
 impl PlotItem for Line {
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.stroke.color)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         let mut bounds = self.points.bounds()?;
         let range = self.points.bounds()?;
@@ -135,6 +198,12 @@ impl PlotItem for Line {
         Some(bounds)
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let range = transform.bounds().min_x..=transform.bounds().max_x;
         let points = self.points.resolve(range);
@@ -221,6 +290,12 @@ impl PlotItem for Line {
         }
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,
@@ -257,6 +332,12 @@ impl PlotItem for Line {
     }
 }
 
+/// 功能：插值（`interpolate`）。
+/// 输入：`points`、`mode`。
+/// 返回：返回 `Vec<emath::Pos2>`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 fn interpolate(points: &[emath::Pos2], mode: LineMode) -> Vec<emath::Pos2> {
     if points.len() < 2 || mode == LineMode::Linear {
         return points.to_vec();
@@ -327,6 +408,12 @@ mod tests {
 
     use super::*;
 
+    /// 功能：变换（`transform`）。
+    /// 输入：无。
+    /// 返回：返回 `PlotTransform`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn transform() -> PlotTransform {
         PlotTransform::new(
             PlotBounds::new(0.0, 10.0, 0.0, 10.0),
@@ -334,6 +421,12 @@ mod tests {
         )
     }
 
+    /// 功能：验证 `line_projects_points_to_screen` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn line_projects_points_to_screen() {
         let data: Arc<[PlotPoint]> =
@@ -350,6 +443,12 @@ mod tests {
         }
     }
 
+    /// 功能：验证 `line_bounds_are_data_bounds` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn line_bounds_are_data_bounds() {
         let data: Arc<[PlotPoint]> =

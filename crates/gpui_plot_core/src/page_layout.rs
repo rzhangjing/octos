@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::PlotError;
+
 /// 图层在页面中的归一化位置。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NormalizedRect {
@@ -16,6 +18,12 @@ pub struct NormalizedRect {
 }
 
 impl Default for NormalizedRect {
+    /// 功能：返回默认值（`default`）。
+    /// 输入：无。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn default() -> Self {
         Self::FULL
     }
@@ -31,6 +39,11 @@ impl NormalizedRect {
     };
 
     /// 创建归一化矩形。
+    /// 输入：`x`、`y`、`width`、`height`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x,
@@ -41,6 +54,11 @@ impl NormalizedRect {
     }
 
     /// 按行列生成网格单元。
+    /// 输入：`row`、`column`、`rows`、`columns`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn grid(row: usize, column: usize, rows: usize, columns: usize) -> Self {
         let rows = rows.max(1) as f32;
         let columns = columns.max(1) as f32;
@@ -96,6 +114,11 @@ pub enum Template {
 
 impl Template {
     /// 模板的（行, 列）网格。
+    /// 输入：`self`。
+    /// 返回：返回 `(usize, usize)`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn grid(self) -> (usize, usize) {
         match self {
             Self::Single => (1, 1),
@@ -140,6 +163,11 @@ pub struct PageLayout {
 
 impl PageLayout {
     /// 单面板默认布局。
+    /// 输入：无。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn single() -> Self {
         Self {
             name: None,
@@ -152,22 +180,42 @@ impl PageLayout {
     }
 
     /// 序列化为 JSON。
+    /// 输入：`self`。
+    /// 返回：返回 `String`。
+    /// 行为：将当前值转换为目标形式。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
     }
 
     /// 从 JSON 反序列化。
-    pub fn from_json(text: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|error| error.to_string())
+    /// 输入：`text`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：从输入来源构造当前类型。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn from_json(text: &str) -> Result<Self, PlotError> {
+        serde_json::from_str(text).map_err(PlotError::from)
     }
 
     /// 保存布局 JSON 到文件。
-    pub fn save(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
-        std::fs::write(path, self.to_json()).map_err(|error| error.to_string())
+    /// 输入：`self`、`path`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：将当前内容写入目标存储。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn save(&self, path: impl AsRef<std::path::Path>) -> Result<(), PlotError> {
+        std::fs::write(path, self.to_json()).map_err(PlotError::from)
     }
 
     /// 从文件加载布局 JSON。
-    pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+    /// 输入：`path`。
+    /// 返回：成功时返回结果，失败时返回 PlotError。
+    /// 行为：从外部来源读取数据并完成构造。
+    /// 约束：失败时通过 PlotError 返回错误，调用方需要处理。
+    /// 用途：作为公开接口使用。
+    pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, PlotError> {
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
         Self::from_json(&text)
     }
@@ -177,6 +225,12 @@ impl PageLayout {
 mod tests {
     use super::*;
 
+    /// 功能：验证 `layout_defaults` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn layout_defaults() {
         assert_eq!(NormalizedRect::default(), NormalizedRect::FULL);

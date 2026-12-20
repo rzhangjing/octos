@@ -9,45 +9,35 @@ use gpui_plot_core::{PlotShape, PlotStroke, PlotTransform, TextAlign};
 use crate::{
     Plot,
     axis::ticks,
-    legend::{LegendOrientation, LegendPosition},
-    legend_layout::{self, LegendLayout},
+    legend::LegendPosition,
+    legend_layout,
+    plot_layout::{self, LegendPlan},
     theme::PlotTheme,
 };
 
-struct ExportLegendPlan {
-    entries: Vec<(String, Color32)>,
-    title: Option<String>,
-    layout: LegendLayout,
-    controls: bool,
-    show_all_width: f32,
-    hide_all_width: f32,
-    margin_top: f32,
-    margin_bottom: f32,
-    margin_left: f32,
-    margin_right: f32,
-}
-
-fn export_legend_entries(plot: &Plot) -> Vec<(String, Color32)> {
-    plot.items
-        .iter()
-        .filter_map(|item| Some((item.name()?.to_owned(), item.color()?)))
-        .collect()
-}
-
-fn export_legend_plan(plot: &Plot, base_area: Rect, width: f32) -> Option<ExportLegendPlan> {
+/// 功能：导出图例布局方案（`export_legend_plan`）。
+/// 输入：`plot`、`bounds`、`base_area`。
+/// 返回：返回可选值。
+/// 行为：导出当前内容。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`export_legend_plan` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `export_legend_plan` 的实现时请同步检查调用方与回归测试。
+fn export_legend_plan(plot: &Plot, bounds: Rect, base_area: Rect) -> Option<LegendPlan> {
     if !plot.legend.visible {
         return None;
     }
-    let entries = export_legend_entries(plot);
+    let entries = plot_layout::legend_entries(plot);
     if entries.is_empty() {
         return None;
     }
-    let title = plot.legend.title.clone();
     let text_width = entries
         .iter()
-        .map(|(name, _)| name.chars().count() as f32 * 6.5)
+        .map(|(_, name, _)| name.chars().count() as f32 * 6.5)
         .fold(0.0_f32, f32::max);
-    let title_width = title
+    let title_width = plot
+        .legend
+        .title
         .as_ref()
         .map(|title| title.chars().count() as f32 * 6.5);
     let controls = plot.legend.show_controls;
@@ -63,162 +53,88 @@ fn export_legend_plan(plot: &Plot, base_area: Rect, width: f32) -> Option<Export
     } else {
         0.0
     };
-    let header_width = match (title_width, controls) {
-        (Some(title), true) => Some(
-            title
-                + legend_layout::HEADER_GAP
-                + show_all_width
-                + legend_layout::BUTTON_GAP
-                + hide_all_width,
-        ),
-        (Some(title), false) => Some(title),
-        (None, true) => Some(show_all_width + legend_layout::BUTTON_GAP + hide_all_width),
-        (None, false) => None,
-    };
-    if matches!(
-        plot.legend.position,
-        LegendPosition::Left | LegendPosition::Right
-    ) {
-        let title_height = if header_width.is_some() {
-            legend_layout::ROW_HEIGHT + legend_layout::TITLE_GAP
-        } else {
-            0.0
-        };
-        let content_height = legend_layout::PADDING * 2.0
-            + title_height
-            + entries.len() as f32 * legend_layout::ROW_HEIGHT;
-        let scrollable = content_height > base_area.height();
-        let auto_width = legend_layout::PADDING * 2.0
-            + legend_layout::SWATCH
-            + legend_layout::GAP
-            + text_width.max(header_width.unwrap_or(0.0))
-            + if scrollable {
-                legend_layout::SCROLLBAR_WIDTH
-            } else {
-                0.0
-            };
-        let panel_width = plot.legend.width.unwrap_or(auto_width);
-        let layout = legend_layout::dock(header_width, entries.len(), panel_width);
-        let (margin_left, margin_right) = if plot.legend.position == LegendPosition::Left {
-            (layout.width + 8.0 + 8.0, 0.0)
-        } else {
-            (0.0, layout.width + 8.0 + 8.0)
-        };
-        return Some(ExportLegendPlan {
-            entries,
-            title,
-            layout,
-            controls,
-            show_all_width,
-            hide_all_width,
-            margin_top: 0.0,
-            margin_bottom: 0.0,
-            margin_left,
-            margin_right,
-        });
-    }
-    let (max_width, max_height) = match plot.legend.position {
-        position if position.is_outside() => (
-            (width - 16.0).max(120.0),
-            (base_area.height() * 0.35).max(60.0),
-        ),
-        _ => (
-            (base_area.width() * 0.5).max(120.0),
-            (base_area.height() * 0.5).max(60.0),
-        ),
-    };
-    let layout = legend_layout::layout(
-        header_width,
-        text_width,
-        entries.len(),
-        plot.legend.orientation == LegendOrientation::Horizontal,
-        max_width,
-        max_height,
-    );
-    let (margin_top, margin_bottom, margin_left, margin_right) =
-        if plot.legend.position.is_outside() {
-            match plot.legend.position {
-                LegendPosition::TopLeft | LegendPosition::Top | LegendPosition::TopRight => {
-                    (layout.height + 8.0 + 8.0, 0.0, 0.0, 0.0)
-                }
-                LegendPosition::BottomLeft
-                | LegendPosition::Bottom
-                | LegendPosition::BottomRight => (0.0, layout.height + 8.0 + 8.0, 0.0, 0.0),
-                _ => (0.0, 0.0, 0.0, 0.0),
-            }
-        } else {
-            (0.0, 0.0, 0.0, 0.0)
-        };
-    Some(ExportLegendPlan {
+    plot_layout::legend_plan(
+        plot,
+        bounds,
+        base_area,
         entries,
-        title,
-        layout,
-        controls,
+        text_width,
+        title_width,
         show_all_width,
         hide_all_width,
-        margin_top,
-        margin_bottom,
-        margin_left,
-        margin_right,
-    })
+    )
 }
 
-fn export_legend_plan_in_area(plot: &Plot, area: Rect) -> Option<ExportLegendPlan> {
+/// 功能：导出图例布局方案内区域（`export_legend_plan_in_area`）。
+/// 输入：`plot`、`area`。
+/// 返回：返回可选值。
+/// 行为：导出当前内容。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`export_legend_plan_in_area` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `export_legend_plan_in_area` 的实现时请同步检查调用方与回归测试。
+fn export_legend_plan_in_area(plot: &Plot, area: Rect) -> Option<LegendPlan> {
     if !plot.legend.visible {
         return None;
     }
-    let entries = export_legend_entries(plot);
+    let entries = plot_layout::legend_entries(plot);
     if entries.is_empty() {
         return None;
     }
-    let title = plot.legend.title.clone();
     let text_width = entries
         .iter()
-        .map(|(name, _)| name.chars().count() as f32 * 6.5)
+        .map(|(_, name, _)| name.chars().count() as f32 * 6.5)
         .fold(0.0_f32, f32::max);
-    let title_width = title
+    let title_width = plot
+        .legend
+        .title
         .as_ref()
         .map(|title| title.chars().count() as f32 * 6.5);
-    let layout = legend_layout::layout(
-        title_width,
-        text_width,
-        entries.len(),
-        plot.legend.orientation == LegendOrientation::Horizontal,
-        (area.width() * 0.5).max(120.0),
-        (area.height() * 0.5).max(60.0),
-    );
-    Some(ExportLegendPlan {
-        entries,
-        title,
-        layout,
-        controls: false,
-        show_all_width: 0.0,
-        hide_all_width: 0.0,
-        margin_top: 0.0,
-        margin_bottom: 0.0,
-        margin_left: 0.0,
-        margin_right: 0.0,
-    })
+    plot_layout::legend_plan_in_area(plot, area, entries, text_width, title_width)
+}
+
+/// 功能：准备图显区域对齐（`prepare_area_alignment`）。
+/// 输入：`plot`、`width`、`height`。
+/// 返回：无返回值。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`prepare_area_alignment` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `prepare_area_alignment` 的实现时请同步检查调用方与回归测试。
+pub(crate) fn prepare_area_alignment(plot: &Plot, width: f32, height: f32) {
+    if plot.area_alignment.is_none() {
+        return;
+    }
+    let width = width.max(64.0);
+    let height = height.max(64.0);
+    let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(width, height));
+    let extra_top = plot_layout::heading_extra_top(plot);
+    let base_area = plot_layout::plot_area_rect(bounds, extra_top, 0.0, 0.0, 0.0, 0.0);
+    let plan = export_legend_plan(plot, bounds, base_area);
+    let own_left =
+        plot_layout::LEFT_GUTTER + plan.as_ref().map(|plan| plan.margin_left).unwrap_or(0.0);
+    let own_right =
+        plot_layout::RIGHT_MARGIN + plan.as_ref().map(|plan| plan.margin_right).unwrap_or(0.0);
+    if let Some(handle) = &plot.area_alignment {
+        handle.update(plot.id.as_ref(), own_left, own_right);
+    }
 }
 
 /// 将 Plot 导出为 SVG。
+/// 输入：`plot`、`width`、`height`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为公开接口使用。
+/// 相关：`svg` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `svg` 的实现时请同步检查调用方与回归测试。
 pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
     let width = width.max(64.0);
     let height = height.max(64.0);
-    let left = 58.0;
-    let right = 20.0;
-    let base_top = 26.0
-        + if plot.title.is_some() { 18.0 } else { 0.0 }
-        + if plot.subtitle.is_some() { 16.0 } else { 0.0 };
-    let base_bottom = 44.0;
-    let base_area = Rect::from_min_max(
-        pos2(left, base_top),
-        pos2(
-            (width - right).max(left + 1.0),
-            (height - base_bottom).max(base_top + 1.0),
-        ),
-    );
-    let legend_plan = export_legend_plan(plot, base_area, width);
+    let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(width, height));
+    let extra_top = plot_layout::heading_extra_top(plot);
+    let base_area = plot_layout::plot_area_rect(bounds, extra_top, 0.0, 0.0, 0.0, 0.0);
+    let legend_plan = export_legend_plan(plot, bounds, base_area);
     let (margin_top, margin_bottom, margin_left, margin_right) = legend_plan
         .as_ref()
         .map(|plan| {
@@ -230,26 +146,38 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
             )
         })
         .unwrap_or((0.0, 0.0, 0.0, 0.0));
-    let top = base_top + margin_top;
-    let area = Rect::from_min_max(
-        pos2(left + margin_left, top),
-        pos2(
-            (width - right - margin_right).max(left + margin_left + 1.0),
-            (height - base_bottom - margin_bottom).max(top + 1.0),
-        ),
+    let own_left = plot_layout::LEFT_GUTTER + margin_left;
+    let own_right = plot_layout::RIGHT_MARGIN + margin_right;
+    let (left_inset, right_inset) = if let Some(handle) = &plot.area_alignment {
+        handle.update(plot.id.as_ref(), own_left, own_right);
+        let left = handle.left();
+        let right = handle.right();
+        if left > 0.0 || right > 0.0 {
+            (left, right)
+        } else {
+            (own_left, own_right)
+        }
+    } else {
+        (own_left, own_right)
+    };
+    let area = plot_layout::plot_area_rect(
+        bounds,
+        extra_top,
+        margin_top,
+        margin_bottom,
+        left_inset - plot_layout::LEFT_GUTTER,
+        right_inset - plot_layout::RIGHT_MARGIN,
     );
     let mut bounds = plot.initial_bounds();
     if let Some(shared_x) = &plot.shared_x {
-        if let Ok(shared) = shared_x.lock() {
-            bounds.min_x = shared.min_x;
-            bounds.max_x = shared.max_x;
-        }
+        let shared = shared_x.bounds();
+        bounds.min_x = shared.min_x;
+        bounds.max_x = shared.max_x;
     }
     if let Some(shared_y) = &plot.shared_y {
-        if let Ok(shared) = shared_y.lock() {
-            bounds.min_y = shared.min_y;
-            bounds.max_y = shared.max_y;
-        }
+        let shared = shared_y.bounds();
+        bounds.min_y = shared.min_y;
+        bounds.max_y = shared.max_y;
     }
     let transform = PlotTransform::new(bounds, area);
     let theme = plot.theme;
@@ -361,7 +289,7 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
                 output,
                 "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"start\" font-family=\"sans-serif\" font-size=\"12\" fill=\"{}\">{}</text>",
                 area.min.x,
-                top - 8.0,
+                area.min.y - 8.0,
                 hex(theme.foreground),
                 escape(title)
             );
@@ -390,16 +318,14 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
     for overlay in &plot.overlays {
         let mut overlay_bounds = overlay.initial_bounds();
         if let Some(shared_x) = &overlay.shared_x {
-            if let Ok(shared) = shared_x.lock() {
-                overlay_bounds.min_x = shared.min_x;
-                overlay_bounds.max_x = shared.max_x;
-            }
+            let shared = shared_x.bounds();
+            overlay_bounds.min_x = shared.min_x;
+            overlay_bounds.max_x = shared.max_x;
         }
         if let Some(shared_y) = &overlay.shared_y {
-            if let Ok(shared) = shared_y.lock() {
-                overlay_bounds.min_y = shared.min_y;
-                overlay_bounds.max_y = shared.max_y;
-            }
+            let shared = shared_y.bounds();
+            overlay_bounds.min_y = shared.min_y;
+            overlay_bounds.max_y = shared.max_y;
         }
         let overlay_transform = PlotTransform::new(overlay_bounds, area);
         let mut overlay_shapes = Vec::new();
@@ -434,6 +360,14 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
     output
 }
 
+/// 功能：形状转换为SVG（`shape_to_svg`）。
+/// 输入：`shape`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`shape_to_svg` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `shape_to_svg` 的实现时请同步检查调用方与回归测试。
 fn shape_to_svg(shape: &PlotShape) -> String {
     match shape {
         PlotShape::Line { points, stroke } => {
@@ -556,13 +490,15 @@ fn shape_to_svg(shape: &PlotShape) -> String {
     }
 }
 
-fn legend_controls_svg(
-    plan: &ExportLegendPlan,
-    x: f32,
-    y: f32,
-    width: f32,
-    theme: PlotTheme,
-) -> String {
+/// 功能：图例控件集合SVG（`legend_controls_svg`）。
+/// 输入：`plan`、`x`、`y`、`width`、`theme`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`legend_controls_svg` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `legend_controls_svg` 的实现时请同步检查调用方与回归测试。
+fn legend_controls_svg(plan: &LegendPlan, x: f32, y: f32, width: f32, theme: PlotTheme) -> String {
     if !plan.controls {
         return String::new();
     }
@@ -593,20 +529,19 @@ fn legend_controls_svg(
     output
 }
 
-fn dock_legend_to_svg(
-    plot: &Plot,
-    area: Rect,
-    plan: &ExportLegendPlan,
-    theme: PlotTheme,
-) -> String {
+/// 功能：停靠图例转换为SVG（`dock_legend_to_svg`）。
+/// 输入：`plot`、`area`、`plan`、`theme`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`dock_legend_to_svg` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `dock_legend_to_svg` 的实现时请同步检查调用方与回归测试。
+fn dock_legend_to_svg(plot: &Plot, area: Rect, plan: &LegendPlan, theme: PlotTheme) -> String {
     let layout = &plan.layout;
     let width = layout.width;
     let panel_height = area.height().max(1.0);
-    let x = if plot.legend.position == LegendPosition::Left {
-        area.min.x - 58.0 - 8.0 - width
-    } else {
-        area.max.x + 8.0
-    };
+    let x = plot_layout::dock_legend_x(plot.legend.position, area, width);
     let y = area.min.y;
     let mut output = format!(
         "<rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{width:.2}\" height=\"{panel_height:.2}\" fill=\"{}\" fill-opacity=\"0.85\" stroke=\"{}\" stroke-width=\"1\"/>",
@@ -641,7 +576,7 @@ fn dock_legend_to_svg(
         "<clipPath id=\"gpui-plot-legend-viewport\"><rect x=\"{viewport_x:.2}\" y=\"{viewport_top:.2}\" width=\"{viewport_width:.2}\" height=\"{viewport_height:.2}\"/></clipPath>"
     );
     output.push_str("<g clip-path=\"url(#gpui-plot-legend-viewport)\">");
-    for (row, (name, color)) in plan.entries.iter().enumerate() {
+    for (row, (_, name, color)) in plan.entries.iter().enumerate() {
         let row_y = viewport_top + row as f32 * legend_layout::ROW_HEIGHT;
         if row_y + legend_layout::ROW_HEIGHT <= viewport_top
             || row_y >= viewport_top + viewport_height
@@ -683,11 +618,19 @@ fn dock_legend_to_svg(
     output
 }
 
+/// 功能：图例转换为SVG（`legend_to_svg`）。
+/// 输入：`plot`、`bounds`、`area`、`plan`、`theme`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`legend_to_svg` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `legend_to_svg` 的实现时请同步检查调用方与回归测试。
 fn legend_to_svg(
     plot: &Plot,
     bounds: Rect,
     area: Rect,
-    plan: &ExportLegendPlan,
+    plan: &LegendPlan,
     theme: PlotTheme,
 ) -> String {
     if matches!(
@@ -699,27 +642,7 @@ fn legend_to_svg(
     let layout = &plan.layout;
     let width = layout.width;
     let height = layout.height;
-    let (mut x, mut y) = match plot.legend.position {
-        LegendPosition::TopLeft => (bounds.min.x + 8.0, area.min.y - 8.0 - height),
-        LegendPosition::Top => (bounds.center().x - width * 0.5, area.min.y - 8.0 - height),
-        LegendPosition::TopRight => (bounds.max.x - width - 8.0, area.min.y - 8.0 - height),
-        LegendPosition::BottomLeft => (bounds.min.x + 8.0, area.max.y + 44.0 + 8.0),
-        LegendPosition::Bottom => (bounds.center().x - width * 0.5, area.max.y + 44.0 + 8.0),
-        LegendPosition::BottomRight => (bounds.max.x - width - 8.0, area.max.y + 44.0 + 8.0),
-        LegendPosition::Left => (
-            area.min.x - 58.0 - 8.0 - width,
-            area.center().y - height * 0.5,
-        ),
-        LegendPosition::Right => (area.max.x + 8.0, area.center().y - height * 0.5),
-        LegendPosition::InsideTopLeft => (area.min.x + 8.0, area.min.y + 8.0),
-        LegendPosition::InsideTopRight => (area.max.x - width - 8.0, area.min.y + 8.0),
-        LegendPosition::InsideBottomLeft => (area.min.x + 8.0, area.max.y - height - 8.0),
-        LegendPosition::InsideBottomRight => (area.max.x - width - 8.0, area.max.y - height - 8.0),
-    };
-    let max_x = (bounds.max.x - width - 4.0).max(bounds.min.x + 4.0);
-    let max_y = (bounds.max.y - height - 4.0).max(bounds.min.y + 4.0);
-    x = x.clamp(bounds.min.x + 4.0, max_x);
-    y = y.clamp(bounds.min.y + 4.0, max_y);
+    let (x, y) = plot_layout::legend_position(plot.legend.position, bounds, area, width, height);
     let mut output = format!(
         "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\" fill-opacity=\"0.85\" stroke=\"{}\" stroke-width=\"1\"/>",
         x,
@@ -754,7 +677,7 @@ fn legend_to_svg(
             let entry_x = x
                 + legend_layout::PADDING
                 + column_index as f32 * (layout.entry_width + legend_layout::ENTRY_GAP);
-            let (name, color) = &plan.entries[*entry_index];
+            let (_, name, color) = &plan.entries[*entry_index];
             let cy = row_y + legend_layout::ROW_HEIGHT * 0.5;
             let _ = write!(
                 output,
@@ -776,11 +699,27 @@ fn legend_to_svg(
     output
 }
 
+/// 功能：处理 hex 相关逻辑（`hex`）。
+/// 输入：`color`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`hex` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `hex` 的实现时请同步检查调用方与回归测试。
 fn hex(color: Color32) -> String {
     let [r, g, b, _] = color.to_array();
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
+/// 功能：填充透明度（`fill_opacity`）。
+/// 输入：`color`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`fill_opacity` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `fill_opacity` 的实现时请同步检查调用方与回归测试。
 fn fill_opacity(color: Color32) -> String {
     let alpha = f32::from(color.a()) / 255.0;
     if color.a() == 255 {
@@ -790,6 +729,14 @@ fn fill_opacity(color: Color32) -> String {
     }
 }
 
+/// 功能：描边透明度（`stroke_opacity`）。
+/// 输入：`stroke`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`stroke_opacity` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `stroke_opacity` 的实现时请同步检查调用方与回归测试。
 fn stroke_opacity(stroke: PlotStroke) -> String {
     let alpha = f32::from(stroke.color.a()) / 255.0;
     if stroke.color.a() == 255 {
@@ -799,6 +746,14 @@ fn stroke_opacity(stroke: PlotStroke) -> String {
     }
 }
 
+/// 功能：处理 escape 相关逻辑（`escape`）。
+/// 输入：`text`。
+/// 返回：返回 `String`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
+/// 相关：`escape` 的结果或状态变化由当前模块的调用方继续处理。
+/// 备注：修改 `escape` 的实现时请同步检查调用方与回归测试。
 pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -811,6 +766,14 @@ mod tests {
     use super::*;
     use crate::{Legend, Line, Plot, PlotBounds, PlotPoint, PlotPoints};
 
+    /// 功能：验证 `exports_shapes_and_axes` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
+    /// 相关：该用例验证 `exports_shapes_and_axes` 对应的行为路径。
+    /// 备注：调整 `exports_shapes_and_axes` 的断言时请保持测试意图一致。
     #[test]
     fn exports_shapes_and_axes() {
         let plot = Plot::new("export").build(|ui| {
@@ -831,6 +794,14 @@ mod tests {
         assert!(output.ends_with("</svg>"));
     }
 
+    /// 功能：验证 `exports_plot_and_legend_titles` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
+    /// 相关：该用例验证 `exports_plot_and_legend_titles` 对应的行为路径。
+    /// 备注：调整 `exports_plot_and_legend_titles` 的断言时请保持测试意图一致。
     #[test]
     fn exports_plot_and_legend_titles() {
         let plot = Plot::new("titles")
@@ -855,6 +826,14 @@ mod tests {
         assert!(output.contains("全部隐藏"));
     }
 
+    /// 功能：验证 `exports_legend_outside_plot_clip_group` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
+    /// 相关：该用例验证 `exports_legend_outside_plot_clip_group` 对应的行为路径。
+    /// 备注：调整 `exports_legend_outside_plot_clip_group` 的断言时请保持测试意图一致。
     #[test]
     fn exports_legend_outside_plot_clip_group() {
         let plot = Plot::new("legend")
@@ -875,6 +854,14 @@ mod tests {
         assert!(clip_close < legend);
     }
 
+    /// 功能：验证 `exports_legend_controls_can_be_disabled` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
+    /// 相关：该用例验证 `exports_legend_controls_can_be_disabled` 对应的行为路径。
+    /// 备注：调整 `exports_legend_controls_can_be_disabled` 的断言时请保持测试意图一致。
     #[test]
     fn exports_legend_controls_can_be_disabled() {
         let plot = Plot::new("no-controls")

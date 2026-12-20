@@ -30,6 +30,11 @@ pub struct Surface3D {
 
 impl Surface3D {
     /// 创建 3D 曲面。
+    /// 输入：`matrix`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn new(matrix: Matrix) -> Self {
         Self {
             matrix,
@@ -47,12 +52,22 @@ impl Surface3D {
     }
 
     /// 设置名称。
+    /// 输入：`self`、`name`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// 设置颜色。
+    /// 输入：`self`、`low`、`high`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn colors(mut self, low: Color32, high: Color32) -> Self {
         self.low_color = low;
         self.high_color = high;
@@ -60,6 +75,11 @@ impl Surface3D {
     }
 
     /// 设置相机角度。
+    /// 输入：`self`、`yaw`、`pitch`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn camera(mut self, yaw: f32, pitch: f32) -> Self {
         self.yaw = yaw;
         self.pitch = pitch;
@@ -67,35 +87,66 @@ impl Surface3D {
     }
 
     /// 是否显示网格线。
+    /// 输入：`self`、`wireframe`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn wireframe(mut self, wireframe: bool) -> Self {
         self.wireframe = wireframe;
         self
     }
 
     /// 是否填充曲面；关闭后得到 3D Wireframe。
+    /// 输入：`self`、`filled`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn filled(mut self, filled: bool) -> Self {
         self.filled = filled;
         self
     }
 
     /// 是否在底面绘制彩色投影。
+    /// 输入：`self`、`projection`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn projection(mut self, projection: bool) -> Self {
         self.projection = projection;
         self
     }
 
     /// 是否启用简单的方向光照。
+    /// 输入：`self`、`shaded`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn shaded(mut self, shaded: bool) -> Self {
         self.shaded = shaded;
         self
     }
 
     /// 设置曲面不透明度。
+    /// 输入：`self`、`opacity`。
+    /// 返回：返回当前类型实例。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为公开接口使用。
     pub fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity.clamp(0.0, 1.0);
         self
     }
 
+    /// 功能：Z范围（`z_range`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn z_range(&self) -> Option<(f64, f64)> {
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
@@ -112,6 +163,12 @@ impl Surface3D {
         }
     }
 
+    /// 功能：投影（`project`）。
+    /// 输入：`self`、`row`、`column`、`rect`、`scale`、`yaw`、`pitch`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn project(
         &self,
         row: usize,
@@ -166,22 +223,52 @@ impl Surface3D {
 }
 
 impl PlotItem for Surface3D {
+    /// 功能：判断是否三维（`is_3d`）。
+    /// 输入：`self`。
+    /// 返回：返回 `bool`。
+    /// 行为：判断条件是否成立。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn is_3d(&self) -> bool {
         true
     }
 
+    /// 功能：返回名称（`name`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
+    /// 功能：返回颜色（`color`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn color(&self) -> Option<Color32> {
         Some(self.high_color)
     }
 
+    /// 功能：范围（`bounds`）。
+    /// 输入：`self`。
+    /// 返回：返回可选值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn bounds(&self) -> Option<PlotBounds> {
         None
     }
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`self`、`transform`、`shapes`。
+    /// 返回：无返回值。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let Some((min_z, max_z)) = self.z_range() else {
             return;
@@ -346,6 +433,12 @@ impl PlotItem for Surface3D {
         }
     }
 
+    /// 功能：查找最近（`find_closest`）。
+    /// 输入：`self`、`cursor`、`transform`、`radius`。
+    /// 返回：返回可选值。
+    /// 行为：在候选集合中查找匹配项。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn find_closest(
         &self,
         cursor: emath::Pos2,
@@ -412,6 +505,12 @@ impl PlotItem for Surface3D {
     }
 }
 
+/// 功能：插值颜色（`lerp_color`）。
+/// 输入：`a`、`b`、`t`。
+/// 返回：返回 `Color32`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let a = a.to_array();
     let b = b.to_array();
@@ -423,6 +522,12 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
+/// 功能：shade颜色（`shade_color`）。
+/// 输入：`color`、`factor`。
+/// 返回：返回 `Color32`。
+/// 行为：执行函数名对应的处理并返回结果。
+/// 约束：调用方需保证输入满足函数签名和上下文约束。
+/// 用途：作为内部实现使用。
 fn shade_color(color: Color32, factor: f32) -> Color32 {
     let [r, g, b, a] = color.to_array();
     Color32::from_rgba_unmultiplied(
@@ -439,6 +544,12 @@ mod tests {
     use crate::{Matrix, PlotBounds};
     use emath::{Rect, pos2, vec2};
 
+    /// 功能：形状集合（`shapes`）。
+    /// 输入：`camera_yaw`。
+    /// 返回：返回 `Vec<PlotShape>`。
+    /// 行为：执行函数名对应的处理并返回结果。
+    /// 约束：调用方需保证输入满足函数签名和上下文约束。
+    /// 用途：作为内部实现使用。
     fn shapes(camera_yaw: f32) -> Vec<PlotShape> {
         let matrix = Matrix::new(vec![
             vec![0.0, 1.0, 2.0],
@@ -455,6 +566,12 @@ mod tests {
         shapes
     }
 
+    /// 功能：验证 `camera_changes_surface_projection` 测试场景。
+    /// 输入：无。
+    /// 返回：无返回值。
+    /// 行为：构造测试场景并断言结果符合预期。
+    /// 约束：断言失败表示对应回归。
+    /// 用途：仅测试构建使用。
     #[test]
     fn camera_changes_surface_projection() {
         assert_ne!(format!("{:?}", shapes(0.0)), format!("{:?}", shapes(0.8)));

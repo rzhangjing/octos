@@ -1,3 +1,6 @@
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
 //! GPUI 原生绘图的纯数据、坐标变换和图元协议。
 //!
 //! 这里不依赖 GPUI；`gpui_plot` 负责把这些 Shape IR 转成 GPUI 的
@@ -7,6 +10,7 @@
 pub mod bounds;
 pub mod data;
 pub mod data_table;
+mod error;
 pub mod graph;
 pub mod image;
 pub mod io;
@@ -18,6 +22,9 @@ pub mod selection;
 pub mod shape;
 pub mod transform;
 
+pub use error::PlotError;
+
+/// 内置图元类型。
 pub mod items {
     pub mod alluvial;
     pub mod andrews;
