@@ -8,6 +8,13 @@ pub(crate) const GAP: f32 = 6.0;
 pub(crate) const ENTRY_GAP: f32 = 12.0;
 pub(crate) const TITLE_GAP: f32 = 2.0;
 pub(crate) const SCROLLBAR_WIDTH: f32 = 8.0;
+pub(crate) const CONTROL_FONT_SIZE: f32 = 10.0;
+pub(crate) const BUTTON_PADDING: f32 = 6.0;
+pub(crate) const BUTTON_GAP: f32 = 6.0;
+pub(crate) const BUTTON_HEIGHT: f32 = 17.0;
+pub(crate) const HEADER_GAP: f32 = 8.0;
+pub(crate) const SHOW_ALL_LABEL: &str = "全部显示";
+pub(crate) const HIDE_ALL_LABEL: &str = "全部隐藏";
 
 #[derive(Clone, Debug)]
 pub(crate) struct LegendLayout {
@@ -21,7 +28,7 @@ pub(crate) struct LegendLayout {
 }
 
 pub(crate) fn layout(
-    title_width: Option<f32>,
+    header_width: Option<f32>,
     text_width: f32,
     entry_count: usize,
     horizontal: bool,
@@ -29,8 +36,8 @@ pub(crate) fn layout(
     max_height: f32,
 ) -> LegendLayout {
     let entry_width = SWATCH + GAP + text_width;
-    let title_width = title_width.unwrap_or(0.0);
-    let title_height = if title_width > 0.0 {
+    let header_width = header_width.unwrap_or(0.0);
+    let title_height = if header_width > 0.0 {
         ROW_HEIGHT + TITLE_GAP
     } else {
         0.0
@@ -81,7 +88,7 @@ pub(crate) fn layout(
     let width = (PADDING * 2.0
         + columns as f32 * entry_width
         + columns.saturating_sub(1) as f32 * ENTRY_GAP)
-        .max(PADDING * 2.0 + title_width);
+        .max(PADDING * 2.0 + header_width);
     let height = PADDING * 2.0 + title_height + span * ROW_HEIGHT;
     LegendLayout {
         width,
@@ -93,16 +100,20 @@ pub(crate) fn layout(
     }
 }
 
-pub(crate) fn dock(title_width: Option<f32>, entry_count: usize, panel_width: f32) -> LegendLayout {
-    let title_width = title_width.unwrap_or(0.0);
-    let title_height = if title_width > 0.0 {
+pub(crate) fn dock(
+    header_width: Option<f32>,
+    entry_count: usize,
+    panel_width: f32,
+) -> LegendLayout {
+    let header_width = header_width.unwrap_or(0.0);
+    let title_height = if header_width > 0.0 {
         ROW_HEIGHT + TITLE_GAP
     } else {
         0.0
     };
     let width = panel_width
         .max(PADDING * 2.0 + SWATCH + GAP + 1.0)
-        .max(PADDING * 2.0 + title_width);
+        .max(PADDING * 2.0 + header_width);
     let entry_width = (width - PADDING * 2.0).max(0.0);
     let height = PADDING * 2.0 + title_height + entry_count as f32 * ROW_HEIGHT;
     let cells = if entry_count == 0 {
@@ -118,6 +129,14 @@ pub(crate) fn dock(title_width: Option<f32>, entry_count: usize, panel_width: f3
         horizontal: false,
         cells,
     }
+}
+
+pub(crate) fn scrollbar_thumb_height(viewport_height: f32, content_height: f32) -> f32 {
+    if viewport_height <= 0.0 {
+        return 0.0;
+    }
+    let min_thumb = 16.0_f32.min(viewport_height);
+    (viewport_height * viewport_height / content_height.max(1.0)).clamp(min_thumb, viewport_height)
 }
 
 #[cfg(test)]
@@ -151,5 +170,14 @@ mod tests {
         assert_eq!(layout.cells[0].len(), 40);
         assert_eq!(layout.width, 140.0);
         assert!(layout.height > 40.0 * ROW_HEIGHT);
+    }
+
+    #[test]
+    fn scrollbar_thumb_is_safe_for_tiny_viewports() {
+        assert_eq!(scrollbar_thumb_height(1.0, 100.0), 1.0);
+        assert_eq!(scrollbar_thumb_height(8.0, 100.0), 8.0);
+        assert_eq!(scrollbar_thumb_height(0.0, 100.0), 0.0);
+        let height = scrollbar_thumb_height(100.0, 1000.0);
+        assert!((16.0..=100.0).contains(&height));
     }
 }

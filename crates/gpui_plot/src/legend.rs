@@ -66,6 +66,8 @@ pub struct Legend {
     pub orientation: LegendOrientation,
     /// 图例面板宽度；None 时按符号和最长文本自动计算。
     pub width: Option<f32>,
+    /// 是否显示“全部显示 / 全部隐藏”按钮。
+    pub show_controls: bool,
 }
 
 impl Default for Legend {
@@ -83,6 +85,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -94,6 +97,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -105,6 +109,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -116,6 +121,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -127,6 +133,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -138,6 +145,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -149,6 +157,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -160,6 +169,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -171,6 +181,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -182,6 +193,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -193,6 +205,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -204,6 +217,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -215,6 +229,7 @@ impl Legend {
             title: None,
             orientation: LegendOrientation::Vertical,
             width: None,
+            show_controls: true,
         }
     }
 
@@ -253,6 +268,12 @@ impl Legend {
         self.width = Some(width.max(1.0));
         self
     }
+
+    /// 设置是否显示“全部显示 / 全部隐藏”按钮。
+    pub fn show_controls(mut self, show: bool) -> Self {
+        self.show_controls = show;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +300,8 @@ mod tests {
         let sized = Legend::right().width(160.0);
         assert_eq!(sized.position, LegendPosition::Right);
         assert_eq!(sized.width, Some(160.0));
+        assert!(sized.show_controls);
+        assert!(!sized.show_controls(false).show_controls);
         assert_eq!(Legend::default().position, LegendPosition::Right);
     }
 }

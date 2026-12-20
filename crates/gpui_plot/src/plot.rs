@@ -575,6 +575,14 @@ pub struct PlotMemory {
     pub(crate) hidden: Vec<bool>,
     /// 图例条目命中区域：(屏幕矩形, 系列索引)。
     pub(crate) legend_hits: Vec<(Rect, usize)>,
+    /// “全部显示”按钮命中区域。
+    pub(crate) legend_show_all_hit: Option<Rect>,
+    /// “全部显示”按钮是否悬停。
+    pub(crate) legend_show_all_hovered: bool,
+    /// “全部隐藏”按钮命中区域。
+    pub(crate) legend_hide_all_hit: Option<Rect>,
+    /// “全部隐藏”按钮是否悬停。
+    pub(crate) legend_hide_all_hovered: bool,
     /// 图例滚动位置。
     pub(crate) legend_scroll: f32,
     /// 整个图例面板区域。
@@ -611,6 +619,10 @@ impl PlotMemory {
             drag: None,
             hidden: Vec::new(),
             legend_hits: Vec::new(),
+            legend_show_all_hit: None,
+            legend_show_all_hovered: false,
+            legend_hide_all_hit: None,
+            legend_hide_all_hovered: false,
             legend_scroll: 0.0,
             legend_area: None,
             legend_scroll_area: None,
@@ -643,6 +655,30 @@ impl PlotMemory {
             self.hidden.resize(index + 1, false);
         }
         self.hidden[index] = !self.hidden[index];
+    }
+
+    /// 设置某个系列是否隐藏。
+    pub(crate) fn set_hidden(&mut self, index: usize, hidden: bool) {
+        if self.hidden.len() <= index {
+            self.hidden.resize(index + 1, false);
+        }
+        self.hidden[index] = hidden;
+    }
+
+    /// 批量设置图例条目可见性，返回实际发生变化的条目。
+    pub(crate) fn set_legend_visibility(
+        &mut self,
+        indices: &[usize],
+        hidden: bool,
+    ) -> Vec<(usize, bool)> {
+        let mut changed = Vec::new();
+        for &index in indices {
+            if self.is_hidden(index) != hidden {
+                self.set_hidden(index, hidden);
+                changed.push((index, hidden));
+            }
+        }
+        changed
     }
 
     /// 判断一次图例点击是否应被处理；短时间内的重复分发会被忽略。
@@ -777,6 +813,17 @@ impl Plot {
                 .overlays
                 .iter()
                 .any(|overlay| overlay.items.iter().any(|item| item.bounds().is_some()))
+    }
+
+    /// 具有图例条目的系列索引。
+    pub(crate) fn legend_entry_indices(&self) -> Vec<usize> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                (item.name().is_some() && item.color().is_some()).then_some(index)
+            })
+            .collect()
     }
 
     /// 添加图元。
@@ -1476,6 +1523,25 @@ mod tests {
         let pdf = plot.to_pdf(320.0, 240.0).unwrap();
         assert!(pdf.starts_with(b"%PDF-1.4"));
         assert!(pdf.ends_with(b"%%EOF\n"));
+    }
+
+    #[test]
+    fn legend_visibility_controls_update_all_entries() {
+        let mut memory = PlotMemory::new(PlotBounds::new(0.0, 1.0, 0.0, 1.0));
+        assert_eq!(
+            memory.set_legend_visibility(&[0, 2], true),
+            vec![(0, true), (2, true)]
+        );
+        assert!(memory.is_hidden(0));
+        assert!(!memory.is_hidden(1));
+        assert!(memory.is_hidden(2));
+        assert_eq!(
+            memory.set_legend_visibility(&[0, 1, 2], false),
+            vec![(0, false), (2, false)]
+        );
+        assert!(!memory.is_hidden(0));
+        assert!(!memory.is_hidden(2));
+        assert!(memory.set_legend_visibility(&[0, 1, 2], false).is_empty());
     }
 }
 

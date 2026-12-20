@@ -67,6 +67,9 @@ struct LegendPlan {
     entries: Vec<(usize, String, Color32)>,
     title: Option<String>,
     layout: LegendLayout,
+    controls: bool,
+    show_all_width: f32,
+    hide_all_width: f32,
     margin_top: f32,
     margin_bottom: f32,
     margin_left: f32,
@@ -106,13 +109,44 @@ fn legend_plan(
     let title_width = title
         .as_ref()
         .map(|title| measure_text(title, legend_layout::FONT_SIZE + 1.0, window));
+    let controls = plot.legend.show_controls;
+    let show_all_width = if controls {
+        measure_text(
+            legend_layout::SHOW_ALL_LABEL,
+            legend_layout::CONTROL_FONT_SIZE,
+            window,
+        ) + legend_layout::BUTTON_PADDING * 2.0
+    } else {
+        0.0
+    };
+    let hide_all_width = if controls {
+        measure_text(
+            legend_layout::HIDE_ALL_LABEL,
+            legend_layout::CONTROL_FONT_SIZE,
+            window,
+        ) + legend_layout::BUTTON_PADDING * 2.0
+    } else {
+        0.0
+    };
+    let header_width = match (title_width, controls) {
+        (Some(title), true) => Some(
+            title
+                + legend_layout::HEADER_GAP
+                + show_all_width
+                + legend_layout::BUTTON_GAP
+                + hide_all_width,
+        ),
+        (Some(title), false) => Some(title),
+        (None, true) => Some(show_all_width + legend_layout::BUTTON_GAP + hide_all_width),
+        (None, false) => None,
+    };
     let horizontal = plot.legend.orientation == LegendOrientation::Horizontal;
     let base_area = plot_area(bounds, extra_top);
     if matches!(
         plot.legend.position,
         LegendPosition::Left | LegendPosition::Right
     ) {
-        let title_height = if title_width.is_some() {
+        let title_height = if header_width.is_some() {
             legend_layout::ROW_HEIGHT + legend_layout::TITLE_GAP
         } else {
             0.0
@@ -124,14 +158,14 @@ fn legend_plan(
         let auto_width = legend_layout::PADDING * 2.0
             + legend_layout::SWATCH
             + legend_layout::GAP
-            + text_width.max(title_width.unwrap_or(0.0))
+            + text_width.max(header_width.unwrap_or(0.0))
             + if scrollable {
                 legend_layout::SCROLLBAR_WIDTH
             } else {
                 0.0
             };
         let panel_width = plot.legend.width.unwrap_or(auto_width);
-        let layout = legend_layout::dock(title_width, entries.len(), panel_width);
+        let layout = legend_layout::dock(header_width, entries.len(), panel_width);
         let (margin_left, margin_right) = if plot.legend.position == LegendPosition::Left {
             (layout.width + LEGEND_GAP + LEGEND_EDGE, 0.0)
         } else {
@@ -141,6 +175,9 @@ fn legend_plan(
             entries,
             title,
             layout,
+            controls,
+            show_all_width,
+            hide_all_width,
             margin_top: 0.0,
             margin_bottom: 0.0,
             margin_left,
@@ -158,7 +195,7 @@ fn legend_plan(
         ),
     };
     let layout = legend_layout::layout(
-        title_width,
+        header_width,
         text_width,
         entries.len(),
         horizontal,
@@ -185,6 +222,9 @@ fn legend_plan(
         entries,
         title,
         layout,
+        controls,
+        show_all_width,
+        hide_all_width,
         margin_top,
         margin_bottom,
         margin_left,
@@ -220,6 +260,9 @@ fn legend_plan_in_area(plot: &Plot, area: Rect, window: &mut Window) -> Option<L
         entries,
         title,
         layout,
+        controls: false,
+        show_all_width: 0.0,
+        hide_all_width: 0.0,
         margin_top: 0.0,
         margin_bottom: 0.0,
         margin_left: 0.0,
@@ -277,6 +320,8 @@ fn paint_plot_in_area(
     memory.legend_scrollbar_track = None;
     memory.legend_scrollbar_thumb = None;
     memory.legend_scroll_max = 0.0;
+    memory.legend_show_all_hit = None;
+    memory.legend_hide_all_hit = None;
     let theme = plot.theme;
     if let Some(shared_x) = &plot.shared_x {
         if let Ok(shared) = shared_x.lock() {
@@ -532,6 +577,8 @@ fn paint_legend(
     memory.legend_scrollbar_track = None;
     memory.legend_scrollbar_thumb = None;
     memory.legend_scroll_max = 0.0;
+    memory.legend_show_all_hit = None;
+    memory.legend_hide_all_hit = None;
     if matches!(
         plot.legend.position,
         LegendPosition::Left | LegendPosition::Right
@@ -607,6 +654,7 @@ fn paint_legend(
             cx,
         );
     }
+    paint_legend_controls(plot, plan, x, y, width, memory, window, cx);
     for (cell_index, cell) in layout.cells.iter().enumerate() {
         for (item_index, entry_index) in cell.iter().enumerate() {
             let (row_index, column_index) = if layout.horizontal {
@@ -660,6 +708,94 @@ fn paint_legend(
     }
 }
 
+fn paint_legend_controls(
+    plot: &Plot,
+    plan: &LegendPlan,
+    x: f32,
+    y: f32,
+    width: f32,
+    memory: &mut PlotMemory,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !plan.controls {
+        return;
+    }
+    let button_y = y + legend_layout::PADDING;
+    let hide_x = x + width - legend_layout::PADDING - plan.hide_all_width;
+    let show_x = hide_x - legend_layout::BUTTON_GAP - plan.show_all_width;
+    let show_rect = Rect::from_min_size(
+        pos2(show_x, button_y),
+        emath::vec2(plan.show_all_width, legend_layout::BUTTON_HEIGHT),
+    );
+    let hide_rect = Rect::from_min_size(
+        pos2(hide_x, button_y),
+        emath::vec2(plan.hide_all_width, legend_layout::BUTTON_HEIGHT),
+    );
+    memory.legend_show_all_hit = Some(show_rect);
+    memory.legend_hide_all_hit = Some(hide_rect);
+    paint_legend_button(
+        plot.theme,
+        show_rect,
+        memory.legend_show_all_hovered,
+        legend_layout::SHOW_ALL_LABEL,
+        window,
+        cx,
+    );
+    paint_legend_button(
+        plot.theme,
+        hide_rect,
+        memory.legend_hide_all_hovered,
+        legend_layout::HIDE_ALL_LABEL,
+        window,
+        cx,
+    );
+}
+
+fn paint_legend_button(
+    theme: PlotTheme,
+    rect: Rect,
+    hovered: bool,
+    label: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (fill, border) = if hovered {
+        let [r, g, b, _] = theme.series[0].to_array();
+        (
+            Color32::from_rgba_unmultiplied(r, g, b, 95),
+            Color32::from_rgba_unmultiplied(r, g, b, 235),
+        )
+    } else {
+        let [r, g, b, _] = theme.axis.to_array();
+        let fill = Color32::from_rgba_unmultiplied(r, g, b, 80);
+        let [r, g, b, _] = theme.foreground.to_array();
+        let border = Color32::from_rgba_unmultiplied(r, g, b, 150);
+        (fill, border)
+    };
+    paint_quad(
+        window,
+        bounds_from_rect(rect),
+        4.0,
+        fill,
+        Some((1.0, border)),
+    );
+    let line = shape_text(
+        label,
+        color_to_hsla(theme.foreground),
+        px(legend_layout::CONTROL_FONT_SIZE),
+        window,
+    );
+    let _ = line.paint(
+        point(px(rect.min.x), px(rect.min.y)),
+        px(rect.height()),
+        TextAlign::Center,
+        Some(px(rect.width())),
+        window,
+        cx,
+    );
+}
+
 fn paint_dock_legend(
     plot: &Plot,
     area: Rect,
@@ -698,6 +834,7 @@ fn paint_dock_legend(
             cx,
         );
     }
+    paint_legend_controls(plot, plan, x, y, width, memory, window, cx);
     let viewport_top = y + legend_layout::PADDING + layout.title_height;
     let viewport_height =
         (panel_height - legend_layout::PADDING * 2.0 - layout.title_height).max(1.0);
@@ -779,8 +916,7 @@ fn paint_dock_legend(
             pos2(track_x, viewport_top),
             emath::vec2(4.0, viewport_height),
         );
-        let thumb_height = (viewport_height * viewport_height / content_height.max(1.0))
-            .clamp(16.0, viewport_height);
+        let thumb_height = legend_layout::scrollbar_thumb_height(viewport_height, content_height);
         let thumb_y = if max_scroll > 0.0 {
             viewport_top + scroll / max_scroll * (viewport_height - thumb_height)
         } else {

@@ -18,6 +18,9 @@ struct ExportLegendPlan {
     entries: Vec<(String, Color32)>,
     title: Option<String>,
     layout: LegendLayout,
+    controls: bool,
+    show_all_width: f32,
+    hide_all_width: f32,
     margin_top: f32,
     margin_bottom: f32,
     margin_left: f32,
@@ -47,11 +50,36 @@ fn export_legend_plan(plot: &Plot, base_area: Rect, width: f32) -> Option<Export
     let title_width = title
         .as_ref()
         .map(|title| title.chars().count() as f32 * 6.5);
+    let controls = plot.legend.show_controls;
+    let show_all_width = if controls {
+        legend_layout::SHOW_ALL_LABEL.chars().count() as f32 * 8.0
+            + legend_layout::BUTTON_PADDING * 2.0
+    } else {
+        0.0
+    };
+    let hide_all_width = if controls {
+        legend_layout::HIDE_ALL_LABEL.chars().count() as f32 * 8.0
+            + legend_layout::BUTTON_PADDING * 2.0
+    } else {
+        0.0
+    };
+    let header_width = match (title_width, controls) {
+        (Some(title), true) => Some(
+            title
+                + legend_layout::HEADER_GAP
+                + show_all_width
+                + legend_layout::BUTTON_GAP
+                + hide_all_width,
+        ),
+        (Some(title), false) => Some(title),
+        (None, true) => Some(show_all_width + legend_layout::BUTTON_GAP + hide_all_width),
+        (None, false) => None,
+    };
     if matches!(
         plot.legend.position,
         LegendPosition::Left | LegendPosition::Right
     ) {
-        let title_height = if title_width.is_some() {
+        let title_height = if header_width.is_some() {
             legend_layout::ROW_HEIGHT + legend_layout::TITLE_GAP
         } else {
             0.0
@@ -63,14 +91,14 @@ fn export_legend_plan(plot: &Plot, base_area: Rect, width: f32) -> Option<Export
         let auto_width = legend_layout::PADDING * 2.0
             + legend_layout::SWATCH
             + legend_layout::GAP
-            + text_width.max(title_width.unwrap_or(0.0))
+            + text_width.max(header_width.unwrap_or(0.0))
             + if scrollable {
                 legend_layout::SCROLLBAR_WIDTH
             } else {
                 0.0
             };
         let panel_width = plot.legend.width.unwrap_or(auto_width);
-        let layout = legend_layout::dock(title_width, entries.len(), panel_width);
+        let layout = legend_layout::dock(header_width, entries.len(), panel_width);
         let (margin_left, margin_right) = if plot.legend.position == LegendPosition::Left {
             (layout.width + 8.0 + 8.0, 0.0)
         } else {
@@ -80,6 +108,9 @@ fn export_legend_plan(plot: &Plot, base_area: Rect, width: f32) -> Option<Export
             entries,
             title,
             layout,
+            controls,
+            show_all_width,
+            hide_all_width,
             margin_top: 0.0,
             margin_bottom: 0.0,
             margin_left,
@@ -97,7 +128,7 @@ fn export_legend_plan(plot: &Plot, base_area: Rect, width: f32) -> Option<Export
         ),
     };
     let layout = legend_layout::layout(
-        title_width,
+        header_width,
         text_width,
         entries.len(),
         plot.legend.orientation == LegendOrientation::Horizontal,
@@ -122,6 +153,9 @@ fn export_legend_plan(plot: &Plot, base_area: Rect, width: f32) -> Option<Export
         entries,
         title,
         layout,
+        controls,
+        show_all_width,
+        hide_all_width,
         margin_top,
         margin_bottom,
         margin_left,
@@ -157,6 +191,9 @@ fn export_legend_plan_in_area(plot: &Plot, area: Rect) -> Option<ExportLegendPla
         entries,
         title,
         layout,
+        controls: false,
+        show_all_width: 0.0,
+        hide_all_width: 0.0,
         margin_top: 0.0,
         margin_bottom: 0.0,
         margin_left: 0.0,
@@ -519,6 +556,43 @@ fn shape_to_svg(shape: &PlotShape) -> String {
     }
 }
 
+fn legend_controls_svg(
+    plan: &ExportLegendPlan,
+    x: f32,
+    y: f32,
+    width: f32,
+    theme: PlotTheme,
+) -> String {
+    if !plan.controls {
+        return String::new();
+    }
+    let button_y = y + legend_layout::PADDING;
+    let hide_x = x + width - legend_layout::PADDING - plan.hide_all_width;
+    let show_x = hide_x - legend_layout::BUTTON_GAP - plan.show_all_width;
+    let mut output = String::new();
+    for (label, button_x, button_width) in [
+        (legend_layout::SHOW_ALL_LABEL, show_x, plan.show_all_width),
+        (legend_layout::HIDE_ALL_LABEL, hide_x, plan.hide_all_width),
+    ] {
+        let _ = write!(
+            output,
+            "<rect x=\"{button_x:.2}\" y=\"{button_y:.2}\" width=\"{button_width:.2}\" height=\"{:.2}\" rx=\"4\" fill=\"{}\" fill-opacity=\"0.4\" stroke=\"{}\" stroke-opacity=\"0.7\"/>",
+            legend_layout::BUTTON_HEIGHT,
+            hex(theme.axis),
+            hex(theme.foreground)
+        );
+        let _ = write!(
+            output,
+            "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" dominant-baseline=\"middle\" font-family=\"sans-serif\" font-size=\"10\" fill=\"{}\">{}</text>",
+            button_x + button_width * 0.5,
+            button_y + legend_layout::BUTTON_HEIGHT * 0.5,
+            hex(theme.foreground),
+            escape(label)
+        );
+    }
+    output
+}
+
 fn dock_legend_to_svg(
     plot: &Plot,
     area: Rect,
@@ -549,6 +623,7 @@ fn dock_legend_to_svg(
             escape(title)
         );
     }
+    output.push_str(&legend_controls_svg(plan, x, y, width, theme));
     let viewport_top = y + legend_layout::PADDING + layout.title_height;
     let viewport_height =
         (panel_height - legend_layout::PADDING * 2.0 - layout.title_height).max(1.0);
@@ -593,8 +668,7 @@ fn dock_legend_to_svg(
     output.push_str("</g>");
     if has_scrollbar {
         let track_x = x + width - legend_layout::PADDING - 4.0;
-        let thumb_height = (viewport_height * viewport_height / content_height.max(1.0))
-            .clamp(16.0, viewport_height);
+        let thumb_height = legend_layout::scrollbar_thumb_height(viewport_height, content_height);
         let _ = write!(
             output,
             "<rect x=\"{track_x:.2}\" y=\"{viewport_top:.2}\" width=\"4\" height=\"{viewport_height:.2}\" fill=\"{}\" fill-opacity=\"0.28\"/>",
@@ -665,6 +739,7 @@ fn legend_to_svg(
             escape(title)
         );
     }
+    output.push_str(&legend_controls_svg(plan, x, y, width, theme));
     for (cell_index, cell) in layout.cells.iter().enumerate() {
         for (item_index, entry_index) in cell.iter().enumerate() {
             let (row_index, column_index) = if layout.horizontal {
@@ -776,6 +851,8 @@ mod tests {
         assert!(output.contains("Main Title"));
         assert!(output.contains("Plot Subtitle"));
         assert!(output.contains("Legend Title"));
+        assert!(output.contains("全部显示"));
+        assert!(output.contains("全部隐藏"));
     }
 
     #[test]
@@ -796,5 +873,24 @@ mod tests {
         let clip_close = output.find("</g>").unwrap();
         let legend = output.find("Outside Legend").unwrap();
         assert!(clip_close < legend);
+    }
+
+    #[test]
+    fn exports_legend_controls_can_be_disabled() {
+        let plot = Plot::new("no-controls")
+            .legend(Legend::right().show_controls(false))
+            .build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 1.0, 0.0, 1.0));
+                ui.line(
+                    Line::new(PlotPoints::from(vec![
+                        PlotPoint::new(0.0, 0.0),
+                        PlotPoint::new(1.0, 1.0),
+                    ]))
+                    .name("line"),
+                );
+            });
+        let output = svg(&plot, 640.0, 480.0);
+        assert!(!output.contains("全部显示"));
+        assert!(!output.contains("全部隐藏"));
     }
 }

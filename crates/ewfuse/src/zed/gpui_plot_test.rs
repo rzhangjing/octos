@@ -187,6 +187,9 @@ fn build_plot(graph_type: GraphType) -> Plot {
             legend = legend.width(width);
         }
     }
+    if let Ok(value) = std::env::var("ZED_GPUI_PLOT_TEST_LEGEND_CONTROLS") {
+        legend = legend.show_controls(value != "0");
+    }
     let mut plot = Plot::new(graph_type.element_id())
         .theme(PlotTheme::dark())
         .legend(legend)

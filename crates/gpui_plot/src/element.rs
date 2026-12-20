@@ -130,6 +130,7 @@ impl Element for PlotElement {
         let interactions = self.plot.interactions;
         let has_3d = self.plot.has_3d();
         let uses_data_bounds = self.plot.uses_data_bounds();
+        let legend_indices = self.plot.legend_entry_indices();
         let on_selection = self.plot.on_selection.clone();
         let on_legend_toggle = self.plot.on_legend_toggle.clone();
         let on_bounds_change = self.plot.on_bounds_change.clone();
@@ -166,6 +167,38 @@ impl Element for PlotElement {
                         drop(state);
                         if let Some(callback) = &on_legend_toggle {
                             callback(index, hidden);
+                        }
+                        cx.notify(view);
+                        return;
+                    }
+                }
+                if event.button == MouseButton::Left {
+                    if state
+                        .legend_show_all_hit
+                        .is_some_and(|rect| rect_contains(rect, screen))
+                    {
+                        let changed = state.set_legend_visibility(&legend_indices, false);
+                        state.drag = None;
+                        drop(state);
+                        if let Some(callback) = &on_legend_toggle {
+                            for (index, hidden) in changed {
+                                callback(index, hidden);
+                            }
+                        }
+                        cx.notify(view);
+                        return;
+                    }
+                    if state
+                        .legend_hide_all_hit
+                        .is_some_and(|rect| rect_contains(rect, screen))
+                    {
+                        let changed = state.set_legend_visibility(&legend_indices, true);
+                        state.drag = None;
+                        drop(state);
+                        if let Some(callback) = &on_legend_toggle {
+                            for (index, hidden) in changed {
+                                callback(index, hidden);
+                            }
                         }
                         cx.notify(view);
                         return;
@@ -267,7 +300,16 @@ impl Element for PlotElement {
             let hitbox = hitbox.clone();
             move |event: &MouseMoveEvent, _phase, window, cx| {
                 let screen = pos2(event.position.x.as_f32(), event.position.y.as_f32());
-                memory.borrow_mut().cursor = Some(screen);
+                {
+                    let mut state = memory.borrow_mut();
+                    state.cursor = Some(screen);
+                    state.legend_show_all_hovered = state
+                        .legend_show_all_hit
+                        .is_some_and(|rect| rect_contains(rect, screen));
+                    state.legend_hide_all_hovered = state
+                        .legend_hide_all_hit
+                        .is_some_and(|rect| rect_contains(rect, screen));
+                }
                 if hitbox.is_hovered(window) && memory.borrow().drag.is_none() {
                     cx.notify(view);
                 }
@@ -368,7 +410,12 @@ impl Element for PlotElement {
         window.on_mouse_event({
             let memory = memory.clone();
             move |_: &MouseExitEvent, _phase, _window, cx| {
-                memory.borrow_mut().cursor = None;
+                {
+                    let mut state = memory.borrow_mut();
+                    state.cursor = None;
+                    state.legend_show_all_hovered = false;
+                    state.legend_hide_all_hovered = false;
+                }
                 cx.notify(view);
             }
         });
