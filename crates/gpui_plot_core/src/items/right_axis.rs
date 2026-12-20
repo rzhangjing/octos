@@ -81,7 +81,7 @@ impl PlotItem for RightAxis {
         transform: &PlotTransform,
         radius: f32,
     ) -> Option<PlotHit> {
-        let rect = transform.rect();
+        let rect = transform.base_rect();
         let x = rect.max.x;
         let bounds = transform.bounds();
         ticks(bounds.min_y, bounds.max_y, self.tick_count)
@@ -104,7 +104,7 @@ impl PlotItem for RightAxis {
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
-        let rect = transform.rect();
+        let rect = transform.base_rect();
         let x = rect.max.x;
         shapes.push(PlotShape::Line {
             points: vec![emath::pos2(x, rect.min.y), emath::pos2(x, rect.max.y)],

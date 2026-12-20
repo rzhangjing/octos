@@ -10,6 +10,8 @@ pub struct PlotTransform {
     bounds: PlotBounds,
     rect: Rect,
     camera: (f32, f32),
+    camera_zoom: f32,
+    view_rect: Option<Rect>,
 }
 
 impl PlotTransform {
@@ -19,6 +21,8 @@ impl PlotTransform {
             bounds,
             rect,
             camera: (0.0, 0.0),
+            camera_zoom: 1.0,
+            view_rect: None,
         }
     }
 
@@ -33,6 +37,37 @@ impl PlotTransform {
         self.camera
     }
 
+    /// 设置 3D 相机缩放。
+    pub fn with_camera_zoom(mut self, zoom: f32) -> Self {
+        self.camera_zoom = if zoom.is_finite() {
+            zoom.clamp(0.1, 10.0)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// 当前 3D 相机缩放。
+    pub fn camera_zoom(&self) -> f32 {
+        self.camera_zoom
+    }
+
+    /// 设置非笛卡尔图表视口矩形。
+    pub fn with_view_rect(mut self, view_rect: Option<Rect>) -> Self {
+        self.view_rect = view_rect;
+        self
+    }
+
+    /// 当前非笛卡尔图表视口矩形。
+    pub fn view_rect(&self) -> Option<Rect> {
+        self.view_rect
+    }
+
+    /// 原始绘图区矩形，不包含非笛卡尔缩放/平移。
+    pub fn base_rect(&self) -> Rect {
+        self.rect
+    }
+
     /// 当前数据范围。
     pub fn bounds(&self) -> PlotBounds {
         self.bounds
@@ -40,7 +75,7 @@ impl PlotTransform {
 
     /// 当前屏幕矩形。
     pub fn rect(&self) -> Rect {
-        self.rect
+        self.view_rect.unwrap_or(self.rect)
     }
 
     /// 数据点 → 屏幕点。
@@ -132,5 +167,17 @@ mod tests {
             assert!((roundtrip.x - point.x).abs() < 1e-4);
             assert!((roundtrip.y - point.y).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn view_rect_and_camera_zoom_are_exposed() {
+        let base = transform();
+        let view = Rect::from_min_max(pos2(20.0, 30.0), pos2(100.0, 80.0));
+        let transform = base.with_view_rect(Some(view)).with_camera_zoom(2.0);
+        assert_eq!(transform.rect(), view);
+        assert_eq!(transform.base_rect(), base.rect());
+        assert_eq!(transform.camera_zoom(), 2.0);
+        assert_eq!(transform.view_rect(), Some(view));
+        assert_eq!(transform.with_camera_zoom(f32::NAN).camera_zoom(), 1.0);
     }
 }

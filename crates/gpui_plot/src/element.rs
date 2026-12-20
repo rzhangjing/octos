@@ -13,6 +13,10 @@ use crate::{
     plot::{DragState, Plot, SharedPlotMemory, new_memory},
 };
 
+fn rect_contains(rect: emath::Rect, point: emath::Pos2) -> bool {
+    point.x >= rect.min.x && point.x <= rect.max.x && point.y >= rect.min.y && point.y <= rect.max.y
+}
+
 /// GPUI 中的 Plot 元素。
 pub struct PlotElement {
     plot: Plot,
@@ -119,9 +123,13 @@ impl Element for PlotElement {
             return;
         };
         let view = window.current_view();
-        let plot_rect = paint::plot_area(bounds, paint::heading_extra_top(&self.plot));
+        let plot_rect = memory
+            .borrow()
+            .plot_area
+            .unwrap_or_else(|| paint::plot_area(bounds, paint::heading_extra_top(&self.plot)));
         let interactions = self.plot.interactions;
-        let has_3d = self.plot.items.iter().any(|item| item.is_3d());
+        let has_3d = self.plot.has_3d();
+        let uses_data_bounds = self.plot.uses_data_bounds();
         let on_selection = self.plot.on_selection.clone();
         let on_legend_toggle = self.plot.on_legend_toggle.clone();
         let on_bounds_change = self.plot.on_bounds_change.clone();
@@ -164,11 +172,61 @@ impl Element for PlotElement {
                     }
                 }
                 if event.button == MouseButton::Left {
+                    if let Some(thumb) = state.legend_scrollbar_thumb {
+                        if rect_contains(thumb, screen) {
+                            let track_height = state
+                                .legend_scrollbar_track
+                                .map(|track| track.height())
+                                .unwrap_or(0.0);
+                            state.drag = Some(DragState::LegendScroll {
+                                start_y: screen.y,
+                                start_scroll: state.legend_scroll,
+                                track_height,
+                                thumb_height: thumb.height(),
+                                max_scroll: state.legend_scroll_max,
+                            });
+                            drop(state);
+                            cx.notify(view);
+                            return;
+                        }
+                    }
+                    if let Some(track) = state.legend_scrollbar_track {
+                        if rect_contains(track, screen) {
+                            let step = state
+                                .legend_scroll_area
+                                .map(|area| area.height() * 0.8)
+                                .unwrap_or(0.0);
+                            let above_thumb = state
+                                .legend_scrollbar_thumb
+                                .map(|thumb| screen.y < thumb.min.y)
+                                .unwrap_or(false);
+                            let scroll = if above_thumb {
+                                state.legend_scroll - step
+                            } else {
+                                state.legend_scroll + step
+                            };
+                            state.legend_scroll = scroll.clamp(0.0, state.legend_scroll_max);
+                            drop(state);
+                            cx.notify(view);
+                            return;
+                        }
+                    }
+                    if state
+                        .legend_area
+                        .is_some_and(|area| rect_contains(area, screen))
+                    {
+                        return;
+                    }
+                }
+                if event.button == MouseButton::Left {
                     if event.click_count >= 2 && interactions.reset {
                         let reset = state.initial_bounds;
                         state.bounds = reset;
                         state.camera_yaw = 0.0;
                         state.camera_pitch = 0.0;
+                        state.camera_zoom = 1.0;
+                        state.view_rect = None;
+                        state.legend_scroll = 0.0;
                         state.selection = None;
                         state.drag = None;
                         drop(state);
@@ -192,6 +250,7 @@ impl Element for PlotElement {
                         state.drag = Some(DragState::Pan {
                             start_screen: screen,
                             start_bounds: state.bounds,
+                            start_view: state.view_rect,
                         });
                     }
                 } else if event.button == MouseButton::Right && interactions.box_zoom {
@@ -224,22 +283,31 @@ impl Element for PlotElement {
                     DragState::Pan {
                         start_screen,
                         start_bounds,
+                        start_view,
                     } => {
                         if event.pressed_button != Some(MouseButton::Left) {
                             return;
                         }
                         let dx = f64::from(screen.x - start_screen.x);
                         let dy = f64::from(screen.y - start_screen.y);
-                        let width = f64::from(plot_rect.width().max(1.0));
-                        let height = f64::from(plot_rect.height().max(1.0));
-                        let x_offset = dx / width * start_bounds.width();
-                        let y_offset = dy / height * start_bounds.height();
-                        state.bounds = PlotBounds::new(
-                            start_bounds.min_x - x_offset,
-                            start_bounds.max_x - x_offset,
-                            start_bounds.min_y + y_offset,
-                            start_bounds.max_y + y_offset,
-                        );
+                        if uses_data_bounds {
+                            let width = f64::from(plot_rect.width().max(1.0));
+                            let height = f64::from(plot_rect.height().max(1.0));
+                            let x_offset = dx / width * start_bounds.width();
+                            let y_offset = dy / height * start_bounds.height();
+                            state.bounds = PlotBounds::new(
+                                start_bounds.min_x - x_offset,
+                                start_bounds.max_x - x_offset,
+                                start_bounds.min_y + y_offset,
+                                start_bounds.max_y + y_offset,
+                            );
+                        } else {
+                            let view = start_view.unwrap_or(plot_rect);
+                            state.view_rect = Some(emath::Rect::from_min_max(
+                                pos2(view.min.x + dx as f32, view.min.y + dy as f32),
+                                pos2(view.max.x + dx as f32, view.max.y + dy as f32),
+                            ));
+                        }
                         drop(state);
                         cx.notify(view);
                     }
@@ -260,7 +328,7 @@ impl Element for PlotElement {
                         }
                         let dx = screen.x - start_screen.x;
                         let dy = screen.y - start_screen.y;
-                        state.camera_yaw = start_camera.0 + dx * 0.01;
+                        state.camera_yaw = start_camera.0 - dx * 0.01;
                         state.camera_pitch = (start_camera.1 + dy * 0.01).clamp(-1.2, 1.2);
                         drop(state);
                         cx.notify(view);
@@ -270,6 +338,26 @@ impl Element for PlotElement {
                             start,
                             current: screen,
                         });
+                        drop(state);
+                        cx.notify(view);
+                    }
+                    DragState::LegendScroll {
+                        start_y,
+                        start_scroll,
+                        track_height,
+                        thumb_height,
+                        max_scroll,
+                    } => {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            return;
+                        }
+                        let range = track_height - thumb_height;
+                        let scroll = if range > 0.0 {
+                            start_scroll + (screen.y - start_y) / range * max_scroll
+                        } else {
+                            start_scroll
+                        };
+                        state.legend_scroll = scroll.clamp(0.0, max_scroll);
                         drop(state);
                         cx.notify(view);
                     }
@@ -298,14 +386,24 @@ impl Element for PlotElement {
                     let screen_width = (current.x - start.x).abs();
                     let screen_height = (current.y - start.y).abs();
                     if screen_width > 4.0 && screen_height > 4.0 {
-                        let state_bounds = memory.borrow().bounds;
-                        let transform = PlotTransform::new(state_bounds, plot_rect);
-                        let a = transform.plot_from_screen(start);
-                        let b = transform.plot_from_screen(current);
-                        let zoomed = PlotBounds::new(a.x, b.x, a.y, b.y);
-                        memory.borrow_mut().bounds = zoomed;
-                        if let Some(callback) = &on_bounds_change {
-                            callback(zoomed);
+                        if has_3d {
+                            // 3D 图的框选缩放由滚轮相机缩放负责，这里不修改数据范围。
+                        } else if uses_data_bounds {
+                            let state_bounds = memory.borrow().bounds;
+                            let transform = PlotTransform::new(state_bounds, plot_rect);
+                            let a = transform.plot_from_screen(start);
+                            let b = transform.plot_from_screen(current);
+                            let zoomed = PlotBounds::new(a.x, b.x, a.y, b.y);
+                            memory.borrow_mut().bounds = zoomed;
+                            if let Some(callback) = &on_bounds_change {
+                                callback(zoomed);
+                            }
+                        } else {
+                            let zoomed = emath::Rect::from_min_max(
+                                pos2(start.x.min(current.x), start.y.min(current.y)),
+                                pos2(start.x.max(current.x), start.y.max(current.y)),
+                            );
+                            memory.borrow_mut().view_rect = Some(zoomed);
                         }
                     }
                     cx.notify(view);
@@ -347,7 +445,7 @@ impl Element for PlotElement {
             let memory = memory.clone();
             let on_bounds_change = on_bounds_change.clone();
             move |event: &ScrollEvent, _phase, window, cx| {
-                if !interactions.scroll_zoom || !hitbox.is_hovered(window) {
+                if !hitbox.is_hovered(window) {
                     return;
                 }
                 let delta = match event.delta {
@@ -357,9 +455,49 @@ impl Element for PlotElement {
                 if delta == 0.0 {
                     return;
                 }
-                let factor = (f64::from(delta) * 0.0018).exp().clamp(0.1, 10.0);
                 let cursor = pos2(event.position.x.as_f32(), event.position.y.as_f32());
                 let mut state = memory.borrow_mut();
+                let over_legend = state
+                    .legend_area
+                    .is_some_and(|area| rect_contains(area, cursor))
+                    || state
+                        .legend_scrollbar_track
+                        .is_some_and(|track| rect_contains(track, cursor));
+                if over_legend {
+                    if state.legend_scroll_max > 0.0 {
+                        state.legend_scroll =
+                            (state.legend_scroll - delta * 0.6).clamp(0.0, state.legend_scroll_max);
+                        drop(state);
+                        cx.notify(view);
+                    }
+                    return;
+                }
+                if !interactions.scroll_zoom {
+                    return;
+                }
+                let factor = (f64::from(delta) * 0.0018).exp().clamp(0.1, 10.0);
+                if has_3d {
+                    state.camera_zoom = (state.camera_zoom * factor as f32).clamp(0.25, 4.0);
+                    drop(state);
+                    cx.notify(view);
+                    return;
+                }
+                if !uses_data_bounds {
+                    let view_rect = state.view_rect.unwrap_or(plot_rect);
+                    let width = view_rect.width().max(1.0);
+                    let height = view_rect.height().max(1.0);
+                    let u = ((cursor.x - view_rect.min.x) / width).clamp(0.0, 1.0);
+                    let v = ((cursor.y - view_rect.min.y) / height).clamp(0.0, 1.0);
+                    let new_width = (width / factor as f32).max(1.0);
+                    let new_height = (height / factor as f32).max(1.0);
+                    state.view_rect = Some(emath::Rect::from_min_size(
+                        pos2(cursor.x - u * new_width, cursor.y - v * new_height),
+                        emath::vec2(new_width, new_height),
+                    ));
+                    drop(state);
+                    cx.notify(view);
+                    return;
+                }
                 let old = state.bounds;
                 let transform = PlotTransform::new(old, plot_rect);
                 let anchor = transform.plot_from_screen(cursor);

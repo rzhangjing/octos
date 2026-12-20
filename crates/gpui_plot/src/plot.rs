@@ -540,6 +540,7 @@ pub(crate) enum DragState {
     Pan {
         start_screen: Pos2,
         start_bounds: PlotBounds,
+        start_view: Option<Rect>,
     },
     BoxZoom {
         start: Pos2,
@@ -552,6 +553,13 @@ pub(crate) enum DragState {
     Select {
         start: Pos2,
         current: Pos2,
+    },
+    LegendScroll {
+        start_y: f32,
+        start_scroll: f32,
+        track_height: f32,
+        thumb_height: f32,
+        max_scroll: f32,
     },
 }
 
@@ -567,10 +575,28 @@ pub struct PlotMemory {
     pub(crate) hidden: Vec<bool>,
     /// 图例条目命中区域：(屏幕矩形, 系列索引)。
     pub(crate) legend_hits: Vec<(Rect, usize)>,
+    /// 图例滚动位置。
+    pub(crate) legend_scroll: f32,
+    /// 整个图例面板区域。
+    pub(crate) legend_area: Option<Rect>,
+    /// 图例可滚动条目区域。
+    pub(crate) legend_scroll_area: Option<Rect>,
+    /// 图例滚动条轨道。
+    pub(crate) legend_scrollbar_track: Option<Rect>,
+    /// 图例滚动条滑块。
+    pub(crate) legend_scrollbar_thumb: Option<Rect>,
+    /// 图例最大滚动距离。
+    pub(crate) legend_scroll_max: f32,
     pub(crate) last_legend_toggle: Option<(Pos2, std::time::Instant)>,
     /// 3D 相机附加旋转。
     pub(crate) camera_yaw: f32,
     pub(crate) camera_pitch: f32,
+    /// 3D 相机缩放。
+    pub(crate) camera_zoom: f32,
+    /// 非笛卡尔图表的视口矩形（缩放/平移）。
+    pub(crate) view_rect: Option<Rect>,
+    /// 当前绘图区矩形，供交互命中使用。
+    pub(crate) plot_area: Option<Rect>,
     pub(crate) selection: Option<PlotBounds>,
     pub(crate) cursor: Option<Pos2>,
     pub(crate) last_shared_x: Option<(f64, f64)>,
@@ -585,9 +611,18 @@ impl PlotMemory {
             drag: None,
             hidden: Vec::new(),
             legend_hits: Vec::new(),
+            legend_scroll: 0.0,
+            legend_area: None,
+            legend_scroll_area: None,
+            legend_scrollbar_track: None,
+            legend_scrollbar_thumb: None,
+            legend_scroll_max: 0.0,
             last_legend_toggle: None,
             camera_yaw: 0.0,
             camera_pitch: 0.0,
+            camera_zoom: 1.0,
+            view_rect: None,
+            plot_area: None,
             selection: None,
             cursor: None,
             last_shared_x: None,
@@ -726,6 +761,24 @@ impl Plot {
         self.interactions
     }
 
+    /// 是否包含 3D 图元。
+    pub(crate) fn has_3d(&self) -> bool {
+        self.items.iter().any(|item| item.is_3d())
+            || self
+                .overlays
+                .iter()
+                .any(|overlay| overlay.items.iter().any(|item| item.is_3d()))
+    }
+
+    /// 是否使用数据范围进行缩放/平移。
+    pub(crate) fn uses_data_bounds(&self) -> bool {
+        self.items.iter().any(|item| item.bounds().is_some())
+            || self
+                .overlays
+                .iter()
+                .any(|overlay| overlay.items.iter().any(|item| item.bounds().is_some()))
+    }
+
     /// 添加图元。
     pub fn item(mut self, item: impl PlotItem) -> Self {
         let item: Box<dyn PlotItem> = Box::new(item);
@@ -748,7 +801,7 @@ impl Plot {
                 let mut overlay = Plot::new(right_id);
                 overlay.items.push(item);
                 overlay.items.push(Box::new(RightAxis::new()));
-                overlay.legend = Legend::top_right();
+                overlay.legend = Legend::inside_top_right();
                 overlay.shared_x = Some(handle);
                 self.overlays.push(overlay);
             }
@@ -773,7 +826,7 @@ impl Plot {
                 let mut overlay = Plot::new(top_id);
                 overlay.items.push(item);
                 overlay.items.push(Box::new(TopAxis::new()));
-                overlay.legend = Legend::top_right();
+                overlay.legend = Legend::inside_top_right();
                 overlay.shared_y = Some(handle);
                 self.overlays.push(overlay);
             }
@@ -788,7 +841,7 @@ impl Plot {
         let mut overlay = Plot::new(format!("{}::right", self.id));
         overlay.items.push(Box::new(item));
         overlay.items.push(Box::new(RightAxis::new()));
-        overlay.legend = Legend::top_right();
+        overlay.legend = Legend::inside_top_right();
         let handle = self
             .shared_x
             .clone()
@@ -804,7 +857,7 @@ impl Plot {
         let mut overlay = Plot::new(format!("{}::top", self.id));
         overlay.items.push(Box::new(item));
         overlay.items.push(Box::new(TopAxis::new()));
-        overlay.legend = Legend::top_right();
+        overlay.legend = Legend::inside_top_right();
         let handle = self
             .shared_y
             .clone()
@@ -876,7 +929,7 @@ impl Plot {
             let mut overlay = Plot::new(format!("{}::right", self.id));
             overlay.items = ui.right_items;
             overlay.items.push(Box::new(RightAxis::new()));
-            overlay.legend = Legend::top_right();
+            overlay.legend = Legend::inside_top_right();
             let handle = self
                 .shared_x
                 .clone()

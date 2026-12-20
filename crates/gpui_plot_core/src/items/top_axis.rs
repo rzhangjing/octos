@@ -81,7 +81,7 @@ impl PlotItem for TopAxis {
         transform: &PlotTransform,
         radius: f32,
     ) -> Option<PlotHit> {
-        let rect = transform.rect();
+        let rect = transform.base_rect();
         let y = rect.min.y;
         let bounds = transform.bounds();
         ticks(bounds.min_x, bounds.max_x, self.tick_count)
@@ -104,7 +104,7 @@ impl PlotItem for TopAxis {
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
-        let rect = transform.rect();
+        let rect = transform.base_rect();
         let y = rect.min.y;
         shapes.push(PlotShape::Line {
             points: vec![emath::pos2(rect.min.x, y), emath::pos2(rect.max.x, y)],

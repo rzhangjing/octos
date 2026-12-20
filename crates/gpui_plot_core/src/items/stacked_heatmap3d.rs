@@ -122,7 +122,7 @@ impl PlotItem for StackedHeatmap3D {
             return None;
         }
         let rect = transform.rect();
-        let scale = rect.width().min(rect.height()) * 0.34;
+        let scale = rect.width().min(rect.height()) * 0.34 * transform.camera_zoom();
         let (camera_yaw, camera_pitch) = transform.camera();
         let yaw = self.yaw + camera_yaw;
         let pitch = self.pitch + camera_pitch;
@@ -191,7 +191,7 @@ impl PlotItem for StackedHeatmap3D {
             return;
         }
         let rect = transform.rect();
-        let scale = rect.width().min(rect.height()) * 0.34;
+        let scale = rect.width().min(rect.height()) * 0.34 * transform.camera_zoom();
         let (camera_yaw, camera_pitch) = transform.camera();
         let yaw = self.yaw + camera_yaw;
         let pitch = self.pitch + camera_pitch;

@@ -92,6 +92,10 @@ impl PlotItem for Function3D {
         None
     }
 
+    fn is_3d(&self) -> bool {
+        true
+    }
+
     fn find_closest(
         &self,
         cursor: emath::Pos2,

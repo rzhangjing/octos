@@ -119,7 +119,7 @@ impl PlotItem for FloatingBars3D {
     ) -> Option<PlotHit> {
         let (min_x, max_x, min_y, max_y, min_z, max_z) = self.ranges()?;
         let rect = transform.rect();
-        let scale = rect.width().min(rect.height()) * 0.34;
+        let scale = rect.width().min(rect.height()) * 0.34 * transform.camera_zoom();
         let (camera_yaw, camera_pitch) = transform.camera();
         let yaw = self.yaw + camera_yaw;
         let pitch = self.pitch + camera_pitch;
@@ -162,7 +162,7 @@ impl PlotItem for FloatingBars3D {
             return;
         };
         let rect = transform.rect();
-        let scale = rect.width().min(rect.height()) * 0.34;
+        let scale = rect.width().min(rect.height()) * 0.34 * transform.camera_zoom();
         let (camera_yaw, camera_pitch) = transform.camera();
         let yaw = self.yaw + camera_yaw;
         let pitch = self.pitch + camera_pitch;

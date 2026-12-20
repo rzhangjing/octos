@@ -10,8 +10,159 @@ use crate::{
     Plot,
     axis::ticks,
     legend::{LegendOrientation, LegendPosition},
+    legend_layout::{self, LegendLayout},
     theme::PlotTheme,
 };
+
+struct ExportLegendPlan {
+    entries: Vec<(String, Color32)>,
+    title: Option<String>,
+    layout: LegendLayout,
+    margin_top: f32,
+    margin_bottom: f32,
+    margin_left: f32,
+    margin_right: f32,
+}
+
+fn export_legend_entries(plot: &Plot) -> Vec<(String, Color32)> {
+    plot.items
+        .iter()
+        .filter_map(|item| Some((item.name()?.to_owned(), item.color()?)))
+        .collect()
+}
+
+fn export_legend_plan(plot: &Plot, base_area: Rect, width: f32) -> Option<ExportLegendPlan> {
+    if !plot.legend.visible {
+        return None;
+    }
+    let entries = export_legend_entries(plot);
+    if entries.is_empty() {
+        return None;
+    }
+    let title = plot.legend.title.clone();
+    let text_width = entries
+        .iter()
+        .map(|(name, _)| name.chars().count() as f32 * 6.5)
+        .fold(0.0_f32, f32::max);
+    let title_width = title
+        .as_ref()
+        .map(|title| title.chars().count() as f32 * 6.5);
+    if matches!(
+        plot.legend.position,
+        LegendPosition::Left | LegendPosition::Right
+    ) {
+        let title_height = if title_width.is_some() {
+            legend_layout::ROW_HEIGHT + legend_layout::TITLE_GAP
+        } else {
+            0.0
+        };
+        let content_height = legend_layout::PADDING * 2.0
+            + title_height
+            + entries.len() as f32 * legend_layout::ROW_HEIGHT;
+        let scrollable = content_height > base_area.height();
+        let auto_width = legend_layout::PADDING * 2.0
+            + legend_layout::SWATCH
+            + legend_layout::GAP
+            + text_width.max(title_width.unwrap_or(0.0))
+            + if scrollable {
+                legend_layout::SCROLLBAR_WIDTH
+            } else {
+                0.0
+            };
+        let panel_width = plot.legend.width.unwrap_or(auto_width);
+        let layout = legend_layout::dock(title_width, entries.len(), panel_width);
+        let (margin_left, margin_right) = if plot.legend.position == LegendPosition::Left {
+            (layout.width + 8.0 + 8.0, 0.0)
+        } else {
+            (0.0, layout.width + 8.0 + 8.0)
+        };
+        return Some(ExportLegendPlan {
+            entries,
+            title,
+            layout,
+            margin_top: 0.0,
+            margin_bottom: 0.0,
+            margin_left,
+            margin_right,
+        });
+    }
+    let (max_width, max_height) = match plot.legend.position {
+        position if position.is_outside() => (
+            (width - 16.0).max(120.0),
+            (base_area.height() * 0.35).max(60.0),
+        ),
+        _ => (
+            (base_area.width() * 0.5).max(120.0),
+            (base_area.height() * 0.5).max(60.0),
+        ),
+    };
+    let layout = legend_layout::layout(
+        title_width,
+        text_width,
+        entries.len(),
+        plot.legend.orientation == LegendOrientation::Horizontal,
+        max_width,
+        max_height,
+    );
+    let (margin_top, margin_bottom, margin_left, margin_right) =
+        if plot.legend.position.is_outside() {
+            match plot.legend.position {
+                LegendPosition::TopLeft | LegendPosition::Top | LegendPosition::TopRight => {
+                    (layout.height + 8.0 + 8.0, 0.0, 0.0, 0.0)
+                }
+                LegendPosition::BottomLeft
+                | LegendPosition::Bottom
+                | LegendPosition::BottomRight => (0.0, layout.height + 8.0 + 8.0, 0.0, 0.0),
+                _ => (0.0, 0.0, 0.0, 0.0),
+            }
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+    Some(ExportLegendPlan {
+        entries,
+        title,
+        layout,
+        margin_top,
+        margin_bottom,
+        margin_left,
+        margin_right,
+    })
+}
+
+fn export_legend_plan_in_area(plot: &Plot, area: Rect) -> Option<ExportLegendPlan> {
+    if !plot.legend.visible {
+        return None;
+    }
+    let entries = export_legend_entries(plot);
+    if entries.is_empty() {
+        return None;
+    }
+    let title = plot.legend.title.clone();
+    let text_width = entries
+        .iter()
+        .map(|(name, _)| name.chars().count() as f32 * 6.5)
+        .fold(0.0_f32, f32::max);
+    let title_width = title
+        .as_ref()
+        .map(|title| title.chars().count() as f32 * 6.5);
+    let layout = legend_layout::layout(
+        title_width,
+        text_width,
+        entries.len(),
+        plot.legend.orientation == LegendOrientation::Horizontal,
+        (area.width() * 0.5).max(120.0),
+        (area.height() * 0.5).max(60.0),
+    );
+    Some(ExportLegendPlan {
+        entries,
+        title,
+        layout,
+        margin_top: 0.0,
+        margin_bottom: 0.0,
+        margin_left: 0.0,
+        margin_right: 0.0,
+    })
+}
 
 /// 将 Plot 导出为 SVG。
 pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
@@ -19,15 +170,35 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
     let height = height.max(64.0);
     let left = 58.0;
     let right = 20.0;
-    let top = 26.0
+    let base_top = 26.0
         + if plot.title.is_some() { 18.0 } else { 0.0 }
         + if plot.subtitle.is_some() { 16.0 } else { 0.0 };
-    let bottom = 44.0;
-    let area = Rect::from_min_max(
-        pos2(left, top),
+    let base_bottom = 44.0;
+    let base_area = Rect::from_min_max(
+        pos2(left, base_top),
         pos2(
             (width - right).max(left + 1.0),
-            (height - bottom).max(top + 1.0),
+            (height - base_bottom).max(base_top + 1.0),
+        ),
+    );
+    let legend_plan = export_legend_plan(plot, base_area, width);
+    let (margin_top, margin_bottom, margin_left, margin_right) = legend_plan
+        .as_ref()
+        .map(|plan| {
+            (
+                plan.margin_top,
+                plan.margin_bottom,
+                plan.margin_left,
+                plan.margin_right,
+            )
+        })
+        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+    let top = base_top + margin_top;
+    let area = Rect::from_min_max(
+        pos2(left + margin_left, top),
+        pos2(
+            (width - right - margin_right).max(left + margin_left + 1.0),
+            (height - base_bottom - margin_bottom).max(top + 1.0),
         ),
     );
     let mut bounds = plot.initial_bounds();
@@ -171,6 +342,7 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
     }
 
     let _ = write!(output, "<g clip-path=\"url(#gpui-plot-area)\">");
+    let mut overlay_legends = String::new();
     let mut shapes = Vec::new();
     for item in &plot.items {
         item.shapes(&transform, &mut shapes);
@@ -200,14 +372,28 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
         for shape in &overlay_shapes {
             output.push_str(&shape_to_svg(shape));
         }
-        if overlay.legend.visible {
-            output.push_str(&legend_to_svg(overlay, area, overlay.theme));
+        if let Some(plan) = export_legend_plan_in_area(overlay, area) {
+            overlay_legends.push_str(&legend_to_svg(
+                overlay,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(width, height)),
+                area,
+                &plan,
+                overlay.theme,
+            ));
         }
     }
-    if plot.legend.visible {
-        output.push_str(&legend_to_svg(plot, area, theme));
+    output.push_str("</g>");
+    output.push_str(&overlay_legends);
+    if let Some(plan) = &legend_plan {
+        output.push_str(&legend_to_svg(
+            plot,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(width, height)),
+            area,
+            plan,
+            theme,
+        ));
     }
-    output.push_str("</g></svg>");
+    output.push_str("</svg>");
     output
 }
 
@@ -333,49 +519,133 @@ fn shape_to_svg(shape: &PlotShape) -> String {
     }
 }
 
-fn legend_to_svg(plot: &Plot, area: Rect, theme: PlotTheme) -> String {
-    let entries = plot
-        .items
-        .iter()
-        .filter_map(|item| Some((item.name()?.to_owned(), item.color()?)))
-        .collect::<Vec<_>>();
-    if entries.is_empty() {
-        return String::new();
-    }
-    let row = 17.0;
-    let padding = 7.0;
-    let swatch = 10.0;
-    let entry_gap = 12.0;
-    let title = plot.legend.title.as_deref();
-    let title_width = title.map(|title| title.len() as f32 * 6.5).unwrap_or(0.0);
-    let text_width = entries
-        .iter()
-        .map(|(name, _)| name.len() as f32 * 6.5)
-        .fold(0.0_f32, f32::max);
-    let horizontal = plot.legend.orientation == LegendOrientation::Horizontal;
-    let content_width = if horizontal {
-        padding * 2.0
-            + entries.len() as f32 * (swatch + 6.0 + text_width)
-            + entries.len().saturating_sub(1) as f32 * entry_gap
+fn dock_legend_to_svg(
+    plot: &Plot,
+    area: Rect,
+    plan: &ExportLegendPlan,
+    theme: PlotTheme,
+) -> String {
+    let layout = &plan.layout;
+    let width = layout.width;
+    let panel_height = area.height().max(1.0);
+    let x = if plot.legend.position == LegendPosition::Left {
+        area.min.x - 58.0 - 8.0 - width
     } else {
-        padding * 2.0 + swatch + 6.0 + text_width
+        area.max.x + 8.0
     };
-    let width = content_width.max(padding * 2.0 + title_width);
-    let title_height = if title.is_some() { row + 2.0 } else { 0.0 };
-    let height = padding * 2.0
-        + title_height
-        + if horizontal {
-            row
-        } else {
-            row * entries.len() as f32
-        };
-    let margin = 8.0;
-    let (x, y) = match plot.legend.position {
-        LegendPosition::TopLeft => (area.min.x + margin, area.min.y + margin),
-        LegendPosition::TopRight => (area.max.x - width - margin, area.min.y + margin),
-        LegendPosition::BottomLeft => (area.min.x + margin, area.max.y - height - margin),
-        LegendPosition::BottomRight => (area.max.x - width - margin, area.max.y - height - margin),
+    let y = area.min.y;
+    let mut output = format!(
+        "<rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{width:.2}\" height=\"{panel_height:.2}\" fill=\"{}\" fill-opacity=\"0.85\" stroke=\"{}\" stroke-width=\"1\"/>",
+        hex(theme.background),
+        hex(theme.axis)
+    );
+    if let Some(title) = plan.title.as_deref() {
+        let _ = write!(
+            output,
+            "<text x=\"{:.2}\" y=\"{:.2}\" dominant-baseline=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"{}\">{}</text>",
+            x + legend_layout::PADDING,
+            y + legend_layout::PADDING + legend_layout::ROW_HEIGHT * 0.5,
+            hex(theme.foreground),
+            escape(title)
+        );
+    }
+    let viewport_top = y + legend_layout::PADDING + layout.title_height;
+    let viewport_height =
+        (panel_height - legend_layout::PADDING * 2.0 - layout.title_height).max(1.0);
+    let content_height = plan.entries.len() as f32 * legend_layout::ROW_HEIGHT;
+    let has_scrollbar = content_height > viewport_height + 0.5;
+    let scrollbar_width = if has_scrollbar {
+        legend_layout::SCROLLBAR_WIDTH
+    } else {
+        0.0
     };
+    let viewport_width = (width - legend_layout::PADDING * 2.0 - scrollbar_width).max(1.0);
+    let viewport_x = x + legend_layout::PADDING;
+    let _ = write!(
+        output,
+        "<clipPath id=\"gpui-plot-legend-viewport\"><rect x=\"{viewport_x:.2}\" y=\"{viewport_top:.2}\" width=\"{viewport_width:.2}\" height=\"{viewport_height:.2}\"/></clipPath>"
+    );
+    output.push_str("<g clip-path=\"url(#gpui-plot-legend-viewport)\">");
+    for (row, (name, color)) in plan.entries.iter().enumerate() {
+        let row_y = viewport_top + row as f32 * legend_layout::ROW_HEIGHT;
+        if row_y + legend_layout::ROW_HEIGHT <= viewport_top
+            || row_y >= viewport_top + viewport_height
+        {
+            continue;
+        }
+        let cy = row_y + legend_layout::ROW_HEIGHT * 0.5;
+        let _ = write!(
+            output,
+            "<rect x=\"{viewport_x:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\"/>",
+            cy - legend_layout::SWATCH * 0.5,
+            legend_layout::SWATCH,
+            legend_layout::SWATCH,
+            hex(*color)
+        );
+        let _ = write!(
+            output,
+            "<text x=\"{:.2}\" y=\"{cy:.2}\" dominant-baseline=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"{}\">{}</text>",
+            viewport_x + legend_layout::SWATCH + legend_layout::GAP,
+            hex(theme.foreground),
+            escape(name)
+        );
+    }
+    output.push_str("</g>");
+    if has_scrollbar {
+        let track_x = x + width - legend_layout::PADDING - 4.0;
+        let thumb_height = (viewport_height * viewport_height / content_height.max(1.0))
+            .clamp(16.0, viewport_height);
+        let _ = write!(
+            output,
+            "<rect x=\"{track_x:.2}\" y=\"{viewport_top:.2}\" width=\"4\" height=\"{viewport_height:.2}\" fill=\"{}\" fill-opacity=\"0.28\"/>",
+            hex(theme.axis)
+        );
+        let _ = write!(
+            output,
+            "<rect x=\"{track_x:.2}\" y=\"{viewport_top:.2}\" width=\"4\" height=\"{thumb_height:.2}\" fill=\"{}\" fill-opacity=\"0.67\"/>",
+            hex(theme.foreground)
+        );
+    }
+    output
+}
+
+fn legend_to_svg(
+    plot: &Plot,
+    bounds: Rect,
+    area: Rect,
+    plan: &ExportLegendPlan,
+    theme: PlotTheme,
+) -> String {
+    if matches!(
+        plot.legend.position,
+        LegendPosition::Left | LegendPosition::Right
+    ) {
+        return dock_legend_to_svg(plot, area, plan, theme);
+    }
+    let layout = &plan.layout;
+    let width = layout.width;
+    let height = layout.height;
+    let (mut x, mut y) = match plot.legend.position {
+        LegendPosition::TopLeft => (bounds.min.x + 8.0, area.min.y - 8.0 - height),
+        LegendPosition::Top => (bounds.center().x - width * 0.5, area.min.y - 8.0 - height),
+        LegendPosition::TopRight => (bounds.max.x - width - 8.0, area.min.y - 8.0 - height),
+        LegendPosition::BottomLeft => (bounds.min.x + 8.0, area.max.y + 44.0 + 8.0),
+        LegendPosition::Bottom => (bounds.center().x - width * 0.5, area.max.y + 44.0 + 8.0),
+        LegendPosition::BottomRight => (bounds.max.x - width - 8.0, area.max.y + 44.0 + 8.0),
+        LegendPosition::Left => (
+            area.min.x - 58.0 - 8.0 - width,
+            area.center().y - height * 0.5,
+        ),
+        LegendPosition::Right => (area.max.x + 8.0, area.center().y - height * 0.5),
+        LegendPosition::InsideTopLeft => (area.min.x + 8.0, area.min.y + 8.0),
+        LegendPosition::InsideTopRight => (area.max.x - width - 8.0, area.min.y + 8.0),
+        LegendPosition::InsideBottomLeft => (area.min.x + 8.0, area.max.y - height - 8.0),
+        LegendPosition::InsideBottomRight => (area.max.x - width - 8.0, area.max.y - height - 8.0),
+    };
+    let max_x = (bounds.max.x - width - 4.0).max(bounds.min.x + 4.0);
+    let max_y = (bounds.max.y - height - 4.0).max(bounds.min.y + 4.0);
+    x = x.clamp(bounds.min.x + 4.0, max_x);
+    y = y.clamp(bounds.min.y + 4.0, max_y);
     let mut output = format!(
         "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\" fill-opacity=\"0.85\" stroke=\"{}\" stroke-width=\"1\"/>",
         x,
@@ -385,41 +655,48 @@ fn legend_to_svg(plot: &Plot, area: Rect, theme: PlotTheme) -> String {
         hex(theme.background),
         hex(theme.axis)
     );
-    if let Some(title) = title {
+    if let Some(title) = plan.title.as_deref() {
         let _ = write!(
             output,
             "<text x=\"{:.2}\" y=\"{:.2}\" dominant-baseline=\"middle\" font-family=\"sans-serif\" font-size=\"12\" fill=\"{}\">{}</text>",
-            x + padding,
-            y + padding + row * 0.5,
+            x + legend_layout::PADDING,
+            y + legend_layout::PADDING + legend_layout::ROW_HEIGHT * 0.5,
             hex(theme.foreground),
             escape(title)
         );
     }
-    for (index, (name, color)) in entries.iter().enumerate() {
-        let entry_x = if horizontal {
-            x + padding + index as f32 * (swatch + 6.0 + text_width + entry_gap)
-        } else {
-            x + padding
-        };
-        let cy = if horizontal {
-            y + padding + title_height + row * 0.5
-        } else {
-            y + padding + title_height + row * index as f32 + row * 0.5
-        };
-        let _ = write!(
-            output,
-            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{swatch:.2}\" height=\"{swatch:.2}\" fill=\"{}\"/>",
-            entry_x,
-            cy - swatch * 0.5,
-            hex(*color)
-        );
-        let _ = write!(
-            output,
-            "<text x=\"{:.2}\" y=\"{cy:.2}\" dominant-baseline=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"{}\">{}</text>",
-            entry_x + swatch + 6.0,
-            hex(theme.foreground),
-            escape(name)
-        );
+    for (cell_index, cell) in layout.cells.iter().enumerate() {
+        for (item_index, entry_index) in cell.iter().enumerate() {
+            let (row_index, column_index) = if layout.horizontal {
+                (cell_index, item_index)
+            } else {
+                (item_index, cell_index)
+            };
+            let row_y = y
+                + legend_layout::PADDING
+                + layout.title_height
+                + row_index as f32 * legend_layout::ROW_HEIGHT;
+            let entry_x = x
+                + legend_layout::PADDING
+                + column_index as f32 * (layout.entry_width + legend_layout::ENTRY_GAP);
+            let (name, color) = &plan.entries[*entry_index];
+            let cy = row_y + legend_layout::ROW_HEIGHT * 0.5;
+            let _ = write!(
+                output,
+                "<rect x=\"{entry_x:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\"/>",
+                cy - legend_layout::SWATCH * 0.5,
+                legend_layout::SWATCH,
+                legend_layout::SWATCH,
+                hex(*color)
+            );
+            let _ = write!(
+                output,
+                "<text x=\"{:.2}\" y=\"{cy:.2}\" dominant-baseline=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"{}\">{}</text>",
+                entry_x + legend_layout::SWATCH + legend_layout::GAP,
+                hex(theme.foreground),
+                escape(name)
+            );
+        }
     }
     output
 }
@@ -499,5 +776,25 @@ mod tests {
         assert!(output.contains("Main Title"));
         assert!(output.contains("Plot Subtitle"));
         assert!(output.contains("Legend Title"));
+    }
+
+    #[test]
+    fn exports_legend_outside_plot_clip_group() {
+        let plot = Plot::new("legend")
+            .legend(Legend::top_left().title("Outside Legend"))
+            .build(|ui| {
+                ui.set_bounds(PlotBounds::new(0.0, 1.0, 0.0, 1.0));
+                ui.line(
+                    Line::new(PlotPoints::from(vec![
+                        PlotPoint::new(0.0, 0.0),
+                        PlotPoint::new(1.0, 1.0),
+                    ]))
+                    .name("line"),
+                );
+            });
+        let output = svg(&plot, 640.0, 480.0);
+        let clip_close = output.find("</g>").unwrap();
+        let legend = output.find("Outside Legend").unwrap();
+        assert!(clip_close < legend);
     }
 }

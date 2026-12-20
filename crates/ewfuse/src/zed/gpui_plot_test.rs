@@ -165,7 +165,7 @@ impl Render for GpuiPlotTestView {
                     )
                     .child(
                         div()
-                            .h(px(300.))
+                            .flex_1()
                             .min_h_0()
                             .child(GraphPage::new().add_plot(plot)),
                     ),
@@ -175,12 +175,17 @@ impl Render for GpuiPlotTestView {
 
 fn build_plot(graph_type: GraphType) -> Plot {
     let mut legend = if std::env::var("ZED_GPUI_PLOT_TEST_LEGEND_TITLE").as_deref() == Ok("1") {
-        Legend::top_left().title("Plot Legend")
+        Legend::right().title("Plot Legend")
     } else {
-        Legend::top_left()
+        Legend::right()
     };
     if std::env::var("ZED_GPUI_PLOT_TEST_LEGEND_HORIZONTAL").as_deref() == Ok("1") {
         legend = legend.horizontal();
+    }
+    if let Ok(width) = std::env::var("ZED_GPUI_PLOT_TEST_LEGEND_WIDTH") {
+        if let Ok(width) = width.parse::<f32>() {
+            legend = legend.width(width);
+        }
     }
     let mut plot = Plot::new(graph_type.element_id())
         .theme(PlotTheme::dark())
@@ -5065,6 +5070,22 @@ fn build_plot(graph_type: GraphType) -> Plot {
     if std::env::var("ZED_GPUI_PLOT_TEST_TOP_AXIS").is_ok_and(|value| value != "0") {
         plot = plot.top_axis(TopAxis::new().label("Top X"));
     }
+    if std::env::var("ZED_GPUI_PLOT_TEST_LEGEND_STRESS").as_deref() == Ok("1") {
+        plot = plot.build(|ui| {
+            for index in 0..40 {
+                let color = Color32::from_rgb(
+                    60 + (index * 37 % 180) as u8,
+                    80 + (index * 53 % 150) as u8,
+                    90 + (index * 71 % 140) as u8,
+                );
+                ui.line(
+                    Line::new(line_points(0.0, 10.0, 12, 0.3, (index as f64 * 0.2).sin()))
+                        .color(color)
+                        .name(format!("stress series {index}")),
+                );
+            }
+        });
+    }
     plot
 }
 
@@ -5152,7 +5173,7 @@ impl Render for GpuiPlotDoubleYView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let primary = Plot::new("double-primary-plot")
             .axes(true)
-            .legend(Legend::top_left())
+            .legend(Legend::right())
             .build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 10.0, 0.0, 100.0));
                 let points = (0..40)
@@ -5195,18 +5216,16 @@ impl Render for GpuiPlotDoubleYView {
 
 impl Render for GpuiPlotZoomView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let base = Plot::new("zoom-base")
-            .legend(Legend::top_left())
-            .build(|ui| {
-                ui.set_bounds(PlotBounds::new(0.0, 10.0, -2.5, 2.5));
-                let points = (0..100)
-                    .map(|index| {
-                        let x = index as f64 * 0.1;
-                        PlotPoint::new(x, (x * 1.3).sin() * 1.5)
-                    })
-                    .collect::<Vec<_>>();
-                ui.line(Line::new(points).name("main"));
-            });
+        let base = Plot::new("zoom-base").legend(Legend::right()).build(|ui| {
+            ui.set_bounds(PlotBounds::new(0.0, 10.0, -2.5, 2.5));
+            let points = (0..100)
+                .map(|index| {
+                    let x = index as f64 * 0.1;
+                    PlotPoint::new(x, (x * 1.3).sin() * 1.5)
+                })
+                .collect::<Vec<_>>();
+            ui.line(Line::new(points).name("main"));
+        });
         let inset = Plot::new("zoom-inset")
             .legend(Legend::hidden())
             .build(|ui| {
@@ -5297,9 +5316,10 @@ pub fn open(cx: &mut App) {
             appears_transparent: false,
             traffic_light_position: None,
         }),
-        window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(700.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(1400.), px(900.)), cx)),
         kind: WindowKind::Normal,
         focus: true,
+        is_resizable: true,
         ..Default::default()
     };
     match cx.open_window(options, |_, cx| cx.new(|_| GpuiPlotTestView::new())) {

@@ -1,17 +1,46 @@
 //! 图例配置。
 
-/// 图例在绘图区中的位置。
+/// 图例位置；默认与 ECharts 类似，放置在绘图区外侧。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LegendPosition {
-    /// 右上角。
+    /// 绘图区上方左侧。
+    TopLeft,
+    /// 绘图区上方居中。
+    Top,
+    /// 绘图区上方右侧。
     #[default]
     TopRight,
-    /// 左上角。
-    TopLeft,
-    /// 右下角。
-    BottomRight,
-    /// 左下角。
+    /// 绘图区左侧。
+    Left,
+    /// 绘图区右侧。
+    Right,
+    /// 绘图区下方左侧。
     BottomLeft,
+    /// 绘图区下方居中。
+    Bottom,
+    /// 绘图区下方右侧。
+    BottomRight,
+    /// 绘图区内部左上角。
+    InsideTopLeft,
+    /// 绘图区内部右上角。
+    InsideTopRight,
+    /// 绘图区内部左下角。
+    InsideBottomLeft,
+    /// 绘图区内部右下角。
+    InsideBottomRight,
+}
+
+impl LegendPosition {
+    /// 是否位于绘图区外侧并占用布局空间。
+    pub fn is_outside(&self) -> bool {
+        !matches!(
+            self,
+            Self::InsideTopLeft
+                | Self::InsideTopRight
+                | Self::InsideBottomLeft
+                | Self::InsideBottomRight
+        )
+    }
 }
 
 /// 图例排列方向。
@@ -25,7 +54,7 @@ pub enum LegendOrientation {
 }
 
 /// 图例配置。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Legend {
     /// 是否显示。
     pub visible: bool,
@@ -35,11 +64,13 @@ pub struct Legend {
     pub title: Option<String>,
     /// 排列方向。
     pub orientation: LegendOrientation,
+    /// 图例面板宽度；None 时按符号和最长文本自动计算。
+    pub width: Option<f32>,
 }
 
 impl Default for Legend {
     fn default() -> Self {
-        Self::top_right()
+        Self::right()
     }
 }
 
@@ -51,6 +82,7 @@ impl Legend {
             position: LegendPosition::TopRight,
             title: None,
             orientation: LegendOrientation::Vertical,
+            width: None,
         }
     }
 
@@ -61,6 +93,95 @@ impl Legend {
             position: LegendPosition::TopRight,
             title: None,
             orientation: LegendOrientation::Vertical,
+            width: None,
+        }
+    }
+
+    /// 上方居中图例。
+    pub const fn top() -> Self {
+        Self {
+            visible: true,
+            position: LegendPosition::Top,
+            title: None,
+            orientation: LegendOrientation::Vertical,
+            width: None,
+        }
+    }
+
+    /// 下方居中图例。
+    pub const fn bottom() -> Self {
+        Self {
+            visible: true,
+            position: LegendPosition::Bottom,
+            title: None,
+            orientation: LegendOrientation::Vertical,
+            width: None,
+        }
+    }
+
+    /// 左侧图例。
+    pub const fn left() -> Self {
+        Self {
+            visible: true,
+            position: LegendPosition::Left,
+            title: None,
+            orientation: LegendOrientation::Vertical,
+            width: None,
+        }
+    }
+
+    /// 右侧图例。
+    pub const fn right() -> Self {
+        Self {
+            visible: true,
+            position: LegendPosition::Right,
+            title: None,
+            orientation: LegendOrientation::Vertical,
+            width: None,
+        }
+    }
+
+    /// 绘图区内部右上角图例。
+    pub const fn inside_top_right() -> Self {
+        Self {
+            visible: true,
+            position: LegendPosition::InsideTopRight,
+            title: None,
+            orientation: LegendOrientation::Vertical,
+            width: None,
+        }
+    }
+
+    /// 绘图区内部左上角图例。
+    pub const fn inside_top_left() -> Self {
+        Self {
+            visible: true,
+            position: LegendPosition::InsideTopLeft,
+            title: None,
+            orientation: LegendOrientation::Vertical,
+            width: None,
+        }
+    }
+
+    /// 绘图区内部左下角图例。
+    pub const fn inside_bottom_left() -> Self {
+        Self {
+            visible: true,
+            position: LegendPosition::InsideBottomLeft,
+            title: None,
+            orientation: LegendOrientation::Vertical,
+            width: None,
+        }
+    }
+
+    /// 绘图区内部右下角图例。
+    pub const fn inside_bottom_right() -> Self {
+        Self {
+            visible: true,
+            position: LegendPosition::InsideBottomRight,
+            title: None,
+            orientation: LegendOrientation::Vertical,
+            width: None,
         }
     }
 
@@ -71,6 +192,7 @@ impl Legend {
             position: LegendPosition::TopLeft,
             title: None,
             orientation: LegendOrientation::Vertical,
+            width: None,
         }
     }
 
@@ -81,6 +203,7 @@ impl Legend {
             position: LegendPosition::BottomRight,
             title: None,
             orientation: LegendOrientation::Vertical,
+            width: None,
         }
     }
 
@@ -91,6 +214,7 @@ impl Legend {
             position: LegendPosition::BottomLeft,
             title: None,
             orientation: LegendOrientation::Vertical,
+            width: None,
         }
     }
 
@@ -123,6 +247,12 @@ impl Legend {
         self.orientation = LegendOrientation::Horizontal;
         self
     }
+
+    /// 设置图例区域宽度（像素）。
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width.max(1.0));
+        self
+    }
 }
 
 #[cfg(test)]
@@ -139,10 +269,16 @@ mod tests {
         let horizontal = legend.horizontal();
         assert_eq!(horizontal.orientation, LegendOrientation::Horizontal);
         let moved = horizontal
-            .position(LegendPosition::BottomRight)
+            .position(LegendPosition::InsideBottomRight)
             .visible(false);
-        assert_eq!(moved.position, LegendPosition::BottomRight);
+        assert_eq!(moved.position, LegendPosition::InsideBottomRight);
         assert!(!moved.visible);
         assert_eq!(Legend::hidden().title, None);
+        assert!(LegendPosition::Top.is_outside());
+        assert!(!LegendPosition::InsideTopRight.is_outside());
+        let sized = Legend::right().width(160.0);
+        assert_eq!(sized.position, LegendPosition::Right);
+        assert_eq!(sized.width, Some(160.0));
+        assert_eq!(Legend::default().position, LegendPosition::Right);
     }
 }

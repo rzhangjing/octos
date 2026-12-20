@@ -91,7 +91,7 @@ impl PlotItem for Rug {
     }
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
-        let rect = transform.rect();
+        let rect = transform.base_rect();
         for value in self
             .values
             .iter()
@@ -133,7 +133,7 @@ impl PlotItem for Rug {
         transform: &PlotTransform,
         radius: f32,
     ) -> Option<PlotHit> {
-        let rect = transform.rect();
+        let rect = transform.base_rect();
         let mut best: Option<(f32, PlotHit)> = None;
         for value in self
             .values

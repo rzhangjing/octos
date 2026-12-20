@@ -9,6 +9,7 @@ mod element;
 mod export;
 mod graph_page;
 mod legend;
+mod legend_layout;
 mod paint;
 mod pdf;
 mod plot;

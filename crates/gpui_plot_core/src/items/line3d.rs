@@ -92,7 +92,7 @@ impl PlotItem for Line3D {
 
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>) {
         let rect = transform.rect();
-        let scale = rect.width().min(rect.height()) * 0.34;
+        let scale = rect.width().min(rect.height()) * 0.34 * transform.camera_zoom();
         let (camera_yaw, camera_pitch) = transform.camera();
         let yaw = self.yaw + camera_yaw;
         let pitch = self.pitch + camera_pitch;
@@ -184,7 +184,7 @@ impl PlotItem for Line3D {
         radius: f32,
     ) -> Option<PlotHit> {
         let rect = transform.rect();
-        let scale = rect.width().min(rect.height()) * 0.34;
+        let scale = rect.width().min(rect.height()) * 0.34 * transform.camera_zoom();
         let (camera_yaw, camera_pitch) = transform.camera();
         let yaw = self.yaw + camera_yaw;
         let pitch = self.pitch + camera_pitch;
