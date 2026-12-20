@@ -22,7 +22,7 @@ pub use element::PlotElement;
 pub use export::svg;
 pub use graph_page::{GraphPage, Layer, NormalizedRect, PageLayout, Template};
 pub use legend::{Legend, LegendPosition};
-pub use plot::{Plot, PlotInteractions, PlotUi};
+pub use plot::{Plot, PlotAreaAlignment, PlotInteractions, PlotUi};
 pub use theme::PlotTheme;
 
 pub use gpui_plot_core::{

@@ -5167,6 +5167,7 @@ impl Render for GpuiPlotPageView {
             .add_layer(Layer::new(build_plot(GraphType::Scatter)))
             .add_layer(Layer::new(build_plot(GraphType::Column)))
             .add_layer(Layer::new(build_plot(GraphType::Pie)))
+            .align_plot_areas()
             .link_x_with(self.shared_x.clone())
             .link_y_with(self.shared_y.clone())
     }

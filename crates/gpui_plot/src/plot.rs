@@ -1,6 +1,7 @@
 //! Plot 容器、构建上下文和运行时状态。
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -102,6 +103,50 @@ pub struct PlotInteractions {
     pub rotate_3d: bool,
     /// Shift + 左键拖动选择数据区域。
     pub selection: bool,
+}
+
+/// 多个 Plot 共享的图显区域水平对齐状态。
+#[derive(Clone, Debug, Default)]
+pub struct PlotAreaAlignment {
+    entries: HashMap<String, (f32, f32)>,
+    left: f32,
+    right: f32,
+}
+
+impl PlotAreaAlignment {
+    /// 创建对齐状态。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 创建可由多个 Plot 共享的对齐状态。
+    pub fn shared() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self::new()))
+    }
+
+    /// 当前共享的左侧内边距。
+    pub fn left(&self) -> f32 {
+        self.left
+    }
+
+    /// 当前共享的右侧内边距。
+    pub fn right(&self) -> f32 {
+        self.right
+    }
+
+    pub(crate) fn update(&mut self, id: &str, left: f32, right: f32) -> (f32, f32, bool) {
+        self.entries.insert(id.to_owned(), (left, right));
+        let mut max_left = 0.0_f32;
+        let mut max_right = 0.0_f32;
+        for &(entry_left, entry_right) in self.entries.values() {
+            max_left = max_left.max(entry_left);
+            max_right = max_right.max(entry_right);
+        }
+        let changed = max_left != self.left || max_right != self.right;
+        self.left = max_left;
+        self.right = max_right;
+        (max_left, max_right, changed)
+    }
 }
 
 impl Default for PlotInteractions {
@@ -718,6 +763,7 @@ pub struct Plot {
     pub(crate) overlays: Vec<Plot>,
     pub(crate) shared_x: Option<Arc<Mutex<PlotBounds>>>,
     pub(crate) shared_y: Option<Arc<Mutex<PlotBounds>>>,
+    pub(crate) area_alignment: Option<Arc<Mutex<PlotAreaAlignment>>>,
 }
 
 impl Plot {
@@ -744,6 +790,7 @@ impl Plot {
             overlays: Vec::new(),
             shared_x: None,
             shared_y: None,
+            area_alignment: None,
         }
     }
 
@@ -1020,6 +1067,12 @@ impl Plot {
     /// 与其它 Plot 共享 X 轴范围。
     pub fn share_x(mut self, handle: Arc<Mutex<PlotBounds>>) -> Self {
         self.shared_x = Some(handle);
+        self
+    }
+
+    /// 与其它 Plot 对齐图显区域（左/右留白取组内最大值）。
+    pub fn align_plot_area(mut self, handle: Arc<Mutex<PlotAreaAlignment>>) -> Self {
+        self.area_alignment = Some(handle);
         self
     }
 
@@ -1542,6 +1595,16 @@ mod tests {
         assert!(!memory.is_hidden(0));
         assert!(!memory.is_hidden(2));
         assert!(memory.set_legend_visibility(&[0, 1, 2], false).is_empty());
+    }
+
+    #[test]
+    fn plot_area_alignment_uses_max_insets() {
+        let mut alignment = PlotAreaAlignment::new();
+        assert_eq!(alignment.update("a", 48.0, 80.0), (48.0, 80.0, true));
+        assert_eq!(alignment.update("b", 60.0, 60.0), (60.0, 80.0, true));
+        assert_eq!(alignment.update("a", 40.0, 70.0), (60.0, 70.0, true));
+        assert_eq!(alignment.left(), 60.0);
+        assert_eq!(alignment.right(), 70.0);
     }
 }
 

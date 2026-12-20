@@ -280,18 +280,34 @@ pub(crate) fn paint_plot(
 ) {
     let extra_top = heading_extra_top(plot);
     let plan = legend_plan(plot, bounds, extra_top, window);
-    let area = match &plan {
-        Some(plan) => plot_area_with_legend(
-            bounds,
-            extra_top,
-            plan.margin_top,
-            plan.margin_bottom,
-            plan.margin_left,
-            plan.margin_right,
-        ),
-        None => plot_area(bounds, extra_top),
+    let (margin_top, margin_bottom) = plan
+        .as_ref()
+        .map(|plan| (plan.margin_top, plan.margin_bottom))
+        .unwrap_or((0.0, 0.0));
+    let own_left = LEFT_GUTTER + plan.as_ref().map(|plan| plan.margin_left).unwrap_or(0.0);
+    let own_right = RIGHT_MARGIN + plan.as_ref().map(|plan| plan.margin_right).unwrap_or(0.0);
+    let (left_inset, right_inset, alignment_changed) = if let Some(handle) = &plot.area_alignment {
+        let (left, right, changed) = {
+            let mut alignment = handle.lock().unwrap_or_else(|error| error.into_inner());
+            alignment.update(plot.id.as_ref(), own_left, own_right)
+        };
+        (left, right, changed)
+    } else {
+        (own_left, own_right, false)
     };
+    let area = plot_area_with_legend(
+        bounds,
+        extra_top,
+        margin_top,
+        margin_bottom,
+        left_inset - LEFT_GUTTER,
+        right_inset - RIGHT_MARGIN,
+    );
     memory.plot_area = Some(area);
+    if alignment_changed {
+        let view = window.current_view();
+        cx.notify(view);
+    }
     paint_plot_in_area(
         plot,
         memory,

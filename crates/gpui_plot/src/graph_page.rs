@@ -6,7 +6,7 @@ use gpui::{Div, IntoElement, ParentElement as _, Pixels, Size, Styled as _, div,
 use gpui_plot_core::{ColumnValues, DataTable, GraphType, PlotBounds, Project};
 pub use gpui_plot_core::{NormalizedRect, PageLayout, Template};
 
-use crate::{DataPlot, Plot};
+use crate::{DataPlot, Plot, PlotAreaAlignment};
 
 /// 页面中的一个图层。
 pub struct Layer {
@@ -377,6 +377,22 @@ impl GraphPage {
         self
     }
 
+    /// 让页面内所有图层使用相同的图显区域水平留白。
+    pub fn align_plot_areas(self) -> Self {
+        self.align_plot_areas_with(PlotAreaAlignment::shared())
+    }
+
+    /// 使用给定的对齐状态对齐页面内所有图层。
+    pub fn align_plot_areas_with(
+        mut self,
+        handle: std::sync::Arc<std::sync::Mutex<PlotAreaAlignment>>,
+    ) -> Self {
+        for layer in &mut self.layers {
+            layer.plot.area_alignment = Some(handle.clone());
+        }
+        self
+    }
+
     /// 让页面内所有图层共享 Y 轴范围。
     pub fn link_y(self) -> Self {
         let initial = self
@@ -726,6 +742,18 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(
             page.layers[0].plot.shared_x.as_ref().unwrap(),
             page.layers[1].plot.shared_x.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn align_plot_areas_shares_all_layer_handles() {
+        let page = GraphPage::new()
+            .add_plot(plot("one"))
+            .add_plot(plot("two"))
+            .align_plot_areas();
+        assert!(std::sync::Arc::ptr_eq(
+            page.layers[0].plot.area_alignment.as_ref().unwrap(),
+            page.layers[1].plot.area_alignment.as_ref().unwrap()
         ));
     }
 
