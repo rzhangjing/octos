@@ -425,7 +425,7 @@ pub fn run_all(points: usize, clusters: usize, seed: u64) -> String {
             }
         }
     }
-    out.push_str("\n");
+    out.push('\n');
     // 表格与分块摘要之间空一行，便于人眼区分两种视图。
     for outcome in summaries {
         out.push_str(&outcome.render());

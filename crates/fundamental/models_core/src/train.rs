@@ -404,7 +404,7 @@ pub fn batch(images: &Tensor<4>, labels: &Tensor<1, Int>, start: usize, end: usi
             0..IMAGE_SIZE,
             0..IMAGE_SIZE,
         ]),
-        targets: labels.clone().slice([start..end]),
+        targets: labels.clone().slice(start..end),
     }
 }
 
@@ -556,10 +556,11 @@ pub fn train(
 
     // 写盘前再检查一次：被取消的运行不能留下半训练的检查点。
     check_cancel(cancel)?;
-    if let Some(parent) = args.checkpoint.parent() {
-        if !parent.as_os_str().is_empty() {
+    match args.checkpoint.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
             fs::create_dir_all(parent)?;
         }
+        _ => {}
     }
     model
         .clone()

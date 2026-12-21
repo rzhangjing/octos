@@ -33,6 +33,14 @@ unexpected_cfgs = { level = "allow" }
 [workspace.dependencies]
 burn = { version = "0.22", default-features = false }
 burn-ndarray = "0.22"
+# CubeCL 0.11.4 matches the version resolved by Burn 0.22 in this workspace.
+# The CUDA and ROCm/HIP backends pull the LLVM bundler, so consumers opt into
+# them through their own `cuda` / `rocm` features.
+cubecl = "0.11.4"
+cubecl-cuda = "0.11.4"
+cubecl-hip = "0.11.4"
+cubecl-hip-sys = "7.14.6085002"
+cudarc = "0.19.10"
 bytemuck = { version = "1", features = ["derive"] }
 data_access = { path = "data_access" }
 data_core = { path = "data_core" }

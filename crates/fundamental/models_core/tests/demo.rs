@@ -215,7 +215,7 @@ fn single_training_step() {
     let dataset = data::train_dataset(3);
 
     let images = slice_images(&dataset, &device, 0, 8);
-    let labels = label_tensor(&dataset, &device).slice([0..8]);
+    let labels = label_tensor(&dataset, &device).slice(0..8);
 
     let output = model.step(models_core::Batch {
         images,

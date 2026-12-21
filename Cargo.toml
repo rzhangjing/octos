@@ -340,6 +340,13 @@ large_enum_variant = "allow"
 nonminimal_bool = "allow"
 
 [workspace.dependencies]
+# CubeCL GPU stack for modules that call CUDA or ROCm/HIP directly.
+# Keep these versions aligned with `crates/fundamental/Cargo.toml`.
+cubecl = "0.11.4"
+cubecl-cuda = "0.11.4"
+cubecl-hip = "0.11.4"
+cubecl-hip-sys = "7.14.6085002"
+cudarc = "0.19.10"
 # #2234/45c — echo-free interactive secret input (safe termios wrapper; the workspace denies unsafe_code, blocking a hand-rolled termios arm)
 rpassword = "7"
 # Internal crates

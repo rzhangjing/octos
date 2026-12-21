@@ -34,6 +34,7 @@
 //! - [`model`]：`CnnTransformer` 模块及其 `TrainStep` 实现。
 //! - [`train`]：训练 / 评估循环、取消与检查点。
 //! - [`cluster`]：同一份点云上的 K-Means / DBSCAN / OPTICS / GMM / HDBSCAN 演示。
+//! - [`cubecl_example`]：CubeCL 官方 GELU 示例，可直接选择 CUDA 或 ROCm/HIP 设备。
 //!
 //! # 前端约定
 //!
@@ -55,6 +56,9 @@
 /// 具体算法实现位于根工作区的 `clustering` crate，本模块只做桥接。
 pub mod cluster;
 
+/// CubeCL 官方 GELU 示例及其设备选择辅助函数。
+pub mod cubecl_example;
+
 /// 确定性合成数据：4 个类别的 8x8 单通道图像，全部由种子生成。
 pub mod data;
 
@@ -70,6 +74,12 @@ pub mod train;
 
 /// 常用的聚类类型与入口（算法枚举、摘要、结果与运行函数）。
 pub use cluster::{Algo, ClusterSummary, Outcome, run_cluster};
+
+/// CubeCL 官方 GELU 示例的入口与参考结果。
+pub use cubecl_example::{
+    GELU_EXPECTED, GELU_INPUT, GELU_VECTOR_SIZE, run_gelu_example, run_official_gelu_example,
+    select_gpu_device,
+};
 
 /// 数据相关常量与数据集类型。
 pub use data::{Dataset, IMAGE_SIZE, NUM_CLASSES};

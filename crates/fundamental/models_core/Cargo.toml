@@ -20,6 +20,13 @@ burn = { workspace = true, features = [
     "ndarray",
 ] }
 burn-ndarray.workspace = true
+# CubeCL kernels are always available. The GPU runtimes are opt-in below
+# because they require the LLVM bundler and native CUDA/ROCm drivers.
+cubecl.workspace = true
+cubecl-cuda = { workspace = true, optional = true }
+cubecl-hip = { workspace = true, optional = true }
+cubecl-hip-sys = { workspace = true, optional = true }
+cudarc = { workspace = true, optional = true }
 # The clustering algorithms live in the root workspace's
 # `crates/fundamental/clustering` crate. `nightly-kmeans` is off by default: the
 # root workspace builds on the pinned stable toolchain. `crates/models` turns it
@@ -33,6 +40,12 @@ serde.workspace = true
 
 [features]
 default = []
+# CUDA runtime + cudarc, including the LLVM-backed PTX compiler.
+cuda = ["cubecl/cuda", "dep:cubecl-cuda", "dep:cudarc"]
+# ROCm/HIP runtime + HIP bindings, including the LLVM-backed AMDGPU compiler.
+rocm = ["cubecl/rocm", "dep:cubecl-hip", "dep:cubecl-hip-sys"]
+# Convenience feature for enabling both GPU backends.
+gpu = ["cuda", "rocm"]
 # Mirrors `clustering/nightly-kmeans`. Only the separate `crates/models`
 # workspace enables it, because that workspace opts into RUSTC_BOOTSTRAP.
 nightly-kmeans = ["clustering/nightly-kmeans"]

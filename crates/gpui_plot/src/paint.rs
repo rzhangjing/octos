@@ -356,73 +356,6 @@ fn paint_plot_in_area(
                     Some((1.0, Color32::from_rgb(244, 135, 113))),
                 );
             }
-
-            if hovered
-                && memory.drag.is_none()
-                && area.contains(memory.cursor.unwrap_or(pos2(-1.0, -1.0)))
-            {
-                if let Some(cursor) = memory.cursor {
-                    let mut hit = plot
-                        .items
-                        .iter()
-                        .filter_map(|item| item.find_closest(cursor, &transform, 12.0))
-                        .min_by(|a, b| {
-                            let da = (a.screen.x - cursor.x).hypot(a.screen.y - cursor.y);
-                            let db = (b.screen.x - cursor.x).hypot(b.screen.y - cursor.y);
-                            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-                        });
-                    for overlay in &plot.overlays {
-                        let overlay_transform = PlotTransform::new(overlay.initial_bounds(), area)
-                            .with_camera(memory.camera_yaw, memory.camera_pitch)
-                            .with_camera_zoom(memory.camera_zoom)
-                            .with_view_rect(memory.view_rect);
-                        if let Some(overlay_hit) = overlay
-                            .items
-                            .iter()
-                            .filter_map(|item| item.find_closest(cursor, &overlay_transform, 12.0))
-                            .min_by(|a, b| {
-                                let da = (a.screen.x - cursor.x).hypot(a.screen.y - cursor.y);
-                                let db = (b.screen.x - cursor.x).hypot(b.screen.y - cursor.y);
-                                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-                            })
-                        {
-                            let overlay_distance = (overlay_hit.screen.x - cursor.x)
-                                .hypot(overlay_hit.screen.y - cursor.y);
-                            let replace = hit.as_ref().is_none_or(|current| {
-                                overlay_distance
-                                    < (current.screen.x - cursor.x)
-                                        .hypot(current.screen.y - cursor.y)
-                            });
-                            if replace {
-                                hit = Some(overlay_hit);
-                            }
-                        }
-                    }
-                    if let Some(hit) = hit {
-                        let label = hit.label;
-                        let text =
-                            shape_text(&label, color_to_hsla(theme.foreground), px(11.0), window);
-                        let width = text.width().as_f32() + 12.0;
-                        let origin = point(px(hit.screen.x + 8.0), px(hit.screen.y - 24.0));
-                        paint_quad(
-                            window,
-                            Bounds::new(origin, size(px(width), px(20.0))),
-                            3.0,
-                            Color32::from_rgb(32, 32, 36),
-                            Some((1.0, Color32::from_rgb(90, 90, 96))),
-                        );
-                        paint_text(
-                            &label,
-                            origin + point(px(6.0), px(3.0)),
-                            color_to_hsla(theme.foreground),
-                            px(11.0),
-                            TextAlign::Left,
-                            window,
-                            cx,
-                        );
-                    }
-                }
-            }
         },
     );
 
@@ -457,7 +390,8 @@ fn paint_plot_in_area(
         );
     }
 
-    if hovered && plot.show_tooltips {
+    // 悬停标签统一由这里绘制，避免在主图内容裁剪块里再叠一套旧提示。
+    if hovered && plot.show_tooltips && memory.drag.is_none() {
         paint_hover(plot, memory, area, window, cx);
     }
     if let Some(shared_x) = &plot.shared_x {
