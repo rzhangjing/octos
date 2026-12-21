@@ -486,7 +486,7 @@ impl GlobeCamera {
         // 视图与投影都在 f64 下相乘，只有最终的乘积降为 f32（见 `view_proj_f32`）。
         let view = DMat4::look_at_rh(eye_vec, DVec3::ZERO, up);
         let proj = DMat4::perspective_rh(
-            (self.fov_y_deg * DEG_TO_RAD) as f64,
+            self.fov_y_deg * DEG_TO_RAD,
             aspect.max(0.01),
             near as f64,
             far as f64,

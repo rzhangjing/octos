@@ -689,13 +689,13 @@ fn append_tile_styled(
         }
         let Some(meta) = tile.point_meta.get(index) else {
             // 没有元数据（理论上不该发生）时保留原样，避免丢图形。
-            destination.points.push(point.clone());
+            destination.points.push(*point);
             room -= 1;
             continue;
         };
         let Some(layer_style) = style.style_for(meta) else {
             // 该图层未配置样式：按解码器的原始外观追加。
-            destination.points.push(point.clone());
+            destination.points.push(*point);
             room -= 1;
             continue;
         };
@@ -704,7 +704,7 @@ fn append_tile_styled(
             dropped += 1;
             continue;
         }
-        let mut styled = point.clone();
+        let mut styled = *point;
         if let Some(color) = layer_style.color {
             styled.color = color;
         }

@@ -113,14 +113,14 @@ pub mod layers;
 pub mod line;
 /// 点标记图元。
 pub mod point;
+/// 距离环图元（同心环 + 辐射线 + 轴向刻度）。
+pub mod range_rings;
 /// 矩形图元。
 pub mod rectangle;
 /// 搜索区域图元（多边形/平行带/扇区/聚类圆）。
 pub mod search_area;
 /// 扇区图元（圆或环形扇区）。
 pub mod sector;
-/// 距离环图元（同心环 + 辐射线 + 轴向刻度）。
-pub mod range_rings;
 
 // 统一重导出常用类型，调用方通常只需 `use crate::scene::plot::*`。
 pub use arc::ArcElement;
@@ -139,8 +139,8 @@ pub use label::LabelElement;
 pub use layers::{BlendMode, Group, GroupId, Layer, LayerId, Layers};
 pub use line::{LineArrow, LineElement};
 pub use point::{PointElement, PointShape};
-pub use rectangle::RectangleElement;
 pub use range_rings::RangeRingsElement;
+pub use rectangle::RectangleElement;
 pub use search_area::{SearchAreaElement, SearchAreaKind};
 pub use sector::SectorElement;
 
@@ -3465,7 +3465,8 @@ impl PlotDocument {
                 // 距离环按最外环做命中判定：点击环内任意位置都算选中。
                 PlotElement::RangeRings(rings) => {
                     let all = rings.rings();
-                    all.last().is_some_and(|outer| area_hit(outer, point, &project))
+                    all.last()
+                        .is_some_and(|outer| area_hit(outer, point, &project))
                 }
                 PlotElement::Label(_) => false,
             };
@@ -9486,7 +9487,7 @@ mod element_tests {
         let layer = document.layers().default_layer();
         for index in 0..128 {
             let id = document.add_point(layer, 116.0 + index as f64 * 0.001, 39.0, 8.0);
-            assert!(document.set_element_order(id, index as i32));
+            assert!(document.set_element_order(id, index));
         }
         let geometry = PlotGeometry::from_document(&document, Ellipsoid::WGS84);
         assert_eq!(geometry.points.len(), 128);

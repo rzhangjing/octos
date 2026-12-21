@@ -138,7 +138,10 @@ fn main() -> ExitCode {
             // 索引是只读操作：即使有解析失败，也照样输出已提取到的类型，
             // 并把失败信息一并带上（JSON 走 `parseErrors`，紧凑格式不展示）。
             let r = api::load(&root);
-            print!("{}", api::ls(&r.cards, module.as_deref(), format, &r.errors));
+            print!(
+                "{}",
+                api::ls(&r.cards, module.as_deref(), format, &r.errors)
+            );
             // 索引命令不承担合规判断：即使有解析失败也退出 0，
             // 失败信息已经随输出交给调用方。
             ExitCode::SUCCESS

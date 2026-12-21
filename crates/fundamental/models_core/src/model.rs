@@ -7,7 +7,9 @@ use burn::nn::attention::{MhaInput, MultiHeadAttention, MultiHeadAttentionConfig
 use burn::nn::conv::{Conv2d, Conv2dConfig};
 use burn::nn::loss::CrossEntropyLossConfig;
 use burn::nn::pool::{MaxPool2d, MaxPool2dConfig};
-use burn::nn::{Dropout, DropoutConfig, LayerNorm, LayerNormConfig, Linear, LinearConfig, PaddingConfig2d, Relu};
+use burn::nn::{
+    Dropout, DropoutConfig, LayerNorm, LayerNormConfig, Linear, LinearConfig, PaddingConfig2d, Relu,
+};
 use burn::prelude::*;
 use burn::train::{ClassificationOutput, TrainOutput, TrainStep};
 
@@ -148,7 +150,10 @@ impl CnnTransformer {
     /// 输入输出都是 `[batch, TOKENS, D_MODEL]`，形状不变，因此可以直接串联。
     /// post-norm 的写法是 `norm(x + sublayer(x))`，与 pre-norm 相反。
     fn encode(&self, tokens: Tensor<3>) -> Tensor<3> {
-        let attn = self.attn.forward(MhaInput::self_attn(tokens.clone())).context;
+        let attn = self
+            .attn
+            .forward(MhaInput::self_attn(tokens.clone()))
+            .context;
         let x = self.norm1.forward(tokens + attn);
 
         let ff = self.ffn1.forward(x.clone());
@@ -204,7 +209,10 @@ impl CnnTransformer {
             ("pool2 (2x2)", self.pool.num_params()),
             ("mha (d_model=16, heads=4)", self.attn.num_params()),
             ("norm1", self.norm1.num_params()),
-            ("ffn (16->32->16)", self.ffn1.num_params() + self.ffn2.num_params()),
+            (
+                "ffn (16->32->16)",
+                self.ffn1.num_params() + self.ffn2.num_params(),
+            ),
             ("norm2", self.norm2.num_params()),
             ("classifier (16->4)", self.classifier.num_params()),
         ]

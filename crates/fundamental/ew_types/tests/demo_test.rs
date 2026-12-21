@@ -87,7 +87,11 @@ fn extracts_struct_with_field_metadata() {
     assert_eq!(status.default.as_deref(), Some("Pending"));
 
     // created_at 的单位写成 UTC，而非中文单位，验证单位段原样保留。
-    let created = order.fields.iter().find(|f| f.name == "created_at").unwrap();
+    let created = order
+        .fields
+        .iter()
+        .find(|f| f.name == "created_at")
+        .unwrap();
     assert_eq!(created.unit.as_deref(), Some("UTC"));
 }
 
@@ -101,9 +105,17 @@ fn extracts_ctor_and_checks() {
     let ctor = order.ctor.as_ref().expect("应识别到 try_new");
     assert_eq!(ctor.name, "try_new");
     // 签名只保留参数名与返回类型，`Self` 应已被替换为 `Order`。
-    assert!(ctor.sig.contains("Result<Order, OrderError>"), "sig = {}", ctor.sig);
+    assert!(
+        ctor.sig.contains("Result<Order, OrderError>"),
+        "sig = {}",
+        ctor.sig
+    );
     // `# 错误` 段有两条：空明细与币种不一致。
-    assert!(ctor.checks.len() >= 2, "应取到 # 错误 段：{:?}", ctor.checks);
+    assert!(
+        ctor.checks.len() >= 2,
+        "应取到 # 错误 段：{:?}",
+        ctor.checks
+    );
 }
 
 /// 两种流转写法都应解析成边。
@@ -182,12 +194,10 @@ fn parses_branch_transitions_and_alias() {
         2,
         "Created 应有两条出边：Authorized 与 Failed"
     );
-    assert!(
-        state
-            .transitions
-            .iter()
-            .any(|t| t.from == "Created" && t.to == "Failed")
-    );
+    assert!(state
+        .transitions
+        .iter()
+        .any(|t| t.from == "Created" && t.to == "Failed"));
 
     // Failed 的载荷：reason 与 retryable 各带一段注释。
     let failed = state
@@ -319,7 +329,10 @@ fn refs_finds_referencing_types() {
         .map(|v| v["from"].as_str().unwrap().to_string())
         .collect();
     assert!(names.iter().any(|n| n == "Order"), "Order 引用了 Money");
-    assert!(names.iter().any(|n| n == "LineItem"), "LineItem 引用了 Money");
+    assert!(
+        names.iter().any(|n| n == "LineItem"),
+        "LineItem 引用了 Money"
+    );
 }
 
 /// 查不到类型时必须报错，而不是返回"最像"的卡片。

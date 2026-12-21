@@ -58,7 +58,10 @@ impl Report {
     /// # 返回
     /// `level == "error"` 的违规条数；为 0 才表示真正合规。
     pub fn errors(&self) -> usize {
-        self.violations.iter().filter(|v| v.level == "error").count()
+        self.violations
+            .iter()
+            .filter(|v| v.level == "error")
+            .count()
     }
 
     /// 警告级违规数量。

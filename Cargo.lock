@@ -2547,6 +2547,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bincode"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36eaf5d7b090263e8150820482d5d93cd964a81e4019913c972f4edcc6edb740"
+dependencies = [
+ "bincode_derive",
+ "serde",
+ "unty",
+]
+
+[[package]]
+name = "bincode_derive"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf95709a440f45e986983918d0e8a1f30a9b1df04918fc828670606804ac3c09"
+dependencies = [
+ "virtue",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.69.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4406,6 +4426,7 @@ name = "clustering"
 version = "0.1.0"
 dependencies = [
  "hdbscan",
+ "kmeans",
  "linfa",
  "linfa-clustering",
  "ndarray 0.16.1",
@@ -5730,7 +5751,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.6",
 ]
 
 [[package]]
@@ -6780,6 +6801,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
+name = "data_access"
+version = "2.0.3-rc.13"
+dependencies = [
+ "data_core",
+ "parking_lot",
+]
+
+[[package]]
+name = "data_core"
+version = "2.0.3-rc.13"
+dependencies = [
+ "parking_lot",
+ "slotmap",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "db"
 version = "0.1.0"
 dependencies = [
@@ -7234,6 +7272,10 @@ checksum = "71958f69fb2de856c5dd51ac9377e986ca1aa5919f931bf5395a807277f889a0"
 dependencies = [
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "demo"
+version = "0.1.0"
 
 [[package]]
 name = "der"
@@ -8785,6 +8827,44 @@ version = "2.0.3-rc.13"
 dependencies = [
  "ew_gis",
  "ew_gis_icons",
+]
+
+[[package]]
+name = "ew_operate_record"
+version = "0.2.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+]
+
+[[package]]
+name = "ew_ordpack"
+version = "0.1.0"
+dependencies = [
+ "bincode 2.0.1",
+ "ew_ordpack_derive",
+]
+
+[[package]]
+name = "ew_ordpack_derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "ew_types"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -13118,7 +13198,7 @@ version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c255bdf46e07fb840d120a36dcc81f385140d7191c76a7391672675c01a55d"
 dependencies = [
- "bincode",
+ "bincode 1.3.3",
  "byteorder",
  "heed-traits",
  "serde",
@@ -14236,7 +14316,7 @@ version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6fb8251fb7bcd9ccd3725ed8deae9fe7db8e586495c9eb5b0c52e6233e5e75ea"
 dependencies = [
- "bincode",
+ "bincode 1.3.3",
  "crossbeam-channel",
  "fnv",
  "lazy_static",
@@ -14843,6 +14923,19 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
+
+[[package]]
+name = "kmeans"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7385c79dde3277c0ce751fc29530a321c08e4f2461297db95546fb55b29efd6b"
+dependencies = [
+ "aligned-vec",
+ "num",
+ "num-traits",
+ "rand 0.8.8",
+ "rayon",
+]
 
 [[package]]
 name = "konst"
@@ -17155,6 +17248,10 @@ dependencies = [
  "burn-ndarray",
  "clustering",
  "cubecl",
+ "cubecl-cuda",
+ "cubecl-hip",
+ "cubecl-hip-sys",
+ "cudarc",
  "ndarray 0.16.1",
  "rand 0.9.5",
  "serde",
@@ -19060,7 +19157,7 @@ dependencies = [
 name = "octos-memory"
 version = "2.1.0-rc.1"
 dependencies = [
- "bincode",
+ "bincode 1.3.3",
  "chrono",
  "eyre",
  "fs2",
@@ -28920,6 +29017,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "track_association"
+version = "2.0.3-rc.13"
+dependencies = [
+ "track_core",
+ "track_fusion",
+]
+
+[[package]]
+name = "track_core"
+version = "2.0.3-rc.13"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "track_fusion"
+version = "2.0.3-rc.13"
+dependencies = [
+ "track_core",
+]
+
+[[package]]
 name = "tracy-client"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -30234,6 +30353,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "unty"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
+
+[[package]]
 name = "ureq"
 version = "2.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -30676,6 +30801,12 @@ dependencies = [
  "gpui-pre",
  "settings",
 ]
+
+[[package]]
+name = "virtue"
+version = "0.0.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "051eb1abcf10076295e815102942cc58f9d5e3b4560e46e53c21e8ff6f3af7b1"
 
 [[package]]
 name = "voice"

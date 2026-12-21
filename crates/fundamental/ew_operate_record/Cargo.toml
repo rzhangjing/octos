@@ -18,3 +18,5 @@ time = { version = "0.3", features = ["formatting"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 tempfile = "3"
 time = { version = "0.3", features = ["formatting"] }
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "ew_gis_test"
-version.workspace = true
+version = "2.0.3-rc.13"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,3 +16,5 @@ path = "src/lib.rs"
 [dependencies]
 ew_gis = { path = "../ew_gis" }
 ew_gis_icons = { path = "../ew_gis_icons" }
+[lints]
+workspace = true

@@ -363,7 +363,7 @@ fn option_and_result() {
 #[test]
 fn nested_containers() {
     /// 覆盖嵌套容器与 `Result` 的测试用类型别名。
-type Nested = HashMap<String, Vec<Option<Result<u32, String>>>>;
+    type Nested = HashMap<String, Vec<Option<Result<u32, String>>>>;
     let mut value = Nested::new();
     value.insert(
         "k".into(),

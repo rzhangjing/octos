@@ -1736,7 +1736,7 @@ impl Viewer {
             return false;
         }
         let center_lonlat = [lon_sum / count as f64, lat_sum / count as f64];
-        let transaction = self.plot.document_mut().begin_element_edit(ids.clone()) > 0;
+        let transaction = self.plot.document_mut().begin_element_edit(ids) > 0;
         self.transform_drag = Some(TransformDrag {
             kind,
             originals,

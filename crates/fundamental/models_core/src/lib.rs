@@ -91,6 +91,5 @@ pub use model::{Batch, CnnTransformer};
 ///
 /// `DEFAULT_CHECKPOINT` 是默认检查点路径，`ModelsError` 是统一错误类型。
 pub use train::{
-    DEFAULT_CHECKPOINT, EvalResult, ModelsError, TestArgs, TrainArgs, TrainSummary, evaluate,
-    train,
+    DEFAULT_CHECKPOINT, EvalResult, ModelsError, TestArgs, TrainArgs, TrainSummary, evaluate, train,
 };

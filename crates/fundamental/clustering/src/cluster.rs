@@ -445,12 +445,7 @@ pub fn run_all(points: usize, clusters: usize, seed: u64) -> String {
 /// 流程：生成点云 -> 计时开始 -> 分派到具体算法得到标签 -> 计时结束 ->
 /// 校验标签长度 -> [`summarize`] 统计簇/噪声/质心 -> [`silhouette`] 评分。
 /// 数据生成不计时，评分计入 `elapsed` 之外（`elapsed` 在评分前就取好了）。
-pub fn execute(
-    algo: Algo,
-    points: usize,
-    clusters: usize,
-    seed: u64,
-) -> Result<Outcome, String> {
+pub fn execute(algo: Algo, points: usize, clusters: usize, seed: u64) -> Result<Outcome, String> {
     if points < 2 {
         return Err("at least 2 points are required".to_owned());
     }
@@ -469,12 +464,10 @@ pub fn execute(
             }
             #[cfg(not(feature = "nightly-kmeans"))]
             {
-                return Err(
-                    "the kmeans crate 2.0.2 needs nightly features \
+                return Err("the kmeans crate 2.0.2 needs nightly features \
                      (`#![feature(portable_simd)]`); build with `--features nightly-kmeans` \
                      and RUSTC_BOOTSTRAP=1"
-                        .to_owned(),
-                );
+                    .to_owned());
             }
         }
         Algo::LinfaKmeans => run_linfa_kmeans(&data, k, seed)?,
@@ -538,8 +531,7 @@ fn run_kmeans_crate(data: &SyntheticData, k: usize, seed: u64) -> Result<Vec<i32
         .iter()
         .flat_map(|point| [point[0], point[1]])
         .collect();
-    let kmean: CrateKMeans<f64, 8, _> =
-        CrateKMeans::new(&flat, data.len(), 2, EuclideanDistance);
+    let kmean: CrateKMeans<f64, 8, _> = CrateKMeans::new(&flat, data.len(), 2, EuclideanDistance);
     let mut best: Option<(f64, Vec<i32>)> = None;
     for attempt in 0..5u64 {
         // 每次重启换一个派生种子，保证“可复现的多样性”。
@@ -667,7 +659,9 @@ fn run_linfa_gmm(data: &SyntheticData, k: usize, seed: u64) -> Result<Vec<i32>, 
 ///
 /// `smartcore` 只接受 `Vec<Vec<f64>>` 行式输入，构造失败时返回带原因的字符串
 /// （例如某行列数不一致）。
-fn dense_matrix(points: &[[f64; 2]]) -> Result<smartcore::linalg::basic::matrix::DenseMatrix<f64>, String> {
+fn dense_matrix(
+    points: &[[f64; 2]],
+) -> Result<smartcore::linalg::basic::matrix::DenseMatrix<f64>, String> {
     let rows: Vec<Vec<f64>> = points.iter().map(|point| point.to_vec()).collect();
     smartcore::linalg::basic::matrix::DenseMatrix::from_2d_vec(&rows)
         .map_err(|error| format!("smartcore DenseMatrix build failed: {error}"))
@@ -699,7 +693,7 @@ fn run_smartcore_kmeans(data: &SyntheticData, k: usize, seed: u64) -> Result<Vec
 /// 该实现的 `predict` 用 `0` 表示噪声、`1..=k` 表示簇号；这里统一归一化成
 /// `-1` 与 `0..k`，使所有算法的摘要可以横向比较。
 fn run_smartcore_dbscan(data: &SyntheticData) -> Result<Vec<i32>, String> {
-    use smartcore::cluster::dbscan::{DBSCANParameters, DBSCAN};
+    use smartcore::cluster::dbscan::{DBSCAN, DBSCANParameters};
     use smartcore::linalg::basic::matrix::DenseMatrix;
     use smartcore::metrics::distance::euclidian::Euclidian;
 
@@ -707,10 +701,9 @@ fn run_smartcore_dbscan(data: &SyntheticData) -> Result<Vec<i32>, String> {
     let parameters = DBSCANParameters::default()
         .with_eps(DENSITY_EPS)
         .with_min_samples(DENSITY_MIN_POINTS);
-    let model = DBSCAN::<f64, i32, DenseMatrix<f64>, Vec<i32>, Euclidian<f64>>::fit(
-        &matrix, parameters,
-    )
-    .map_err(|error| format!("smartcore DBSCAN fit failed: {error}"))?;
+    let model =
+        DBSCAN::<f64, i32, DenseMatrix<f64>, Vec<i32>, Euclidian<f64>>::fit(&matrix, parameters)
+            .map_err(|error| format!("smartcore DBSCAN fit failed: {error}"))?;
     let labels = model
         .predict(&matrix)
         .map_err(|error| format!("smartcore DBSCAN predict failed: {error}"))?;
@@ -793,7 +786,9 @@ fn summarize(labels: &[i32], points: &[[f64; 2]]) -> (Vec<Group>, usize) {
 /// 负值表示点被分到了比“最近的其他簇”更远的位置。
 pub fn silhouette(points: &[[f64; 2]], labels: &[i32]) -> f64 {
     // 只保留非噪声点：`-1` 既不属于任何簇，也无法参与 a/b 的比较。
-    let labelled: Vec<usize> = (0..points.len()).filter(|&index| labels[index] >= 0).collect();
+    let labelled: Vec<usize> = (0..points.len())
+        .filter(|&index| labels[index] >= 0)
+        .collect();
     let mut cluster_sizes: BTreeMap<i32, usize> = BTreeMap::new();
     for &index in &labelled {
         *cluster_sizes.entry(labels[index]).or_insert(0) += 1;
@@ -886,8 +881,18 @@ mod tests {
         assert_eq!(first.truth, second.truth);
         assert_eq!(first.outliers, second.outliers);
         assert_eq!(first.len(), 200);
-        assert_eq!(first.outliers.iter().filter(|&&outlier| outlier).count(), 10);
-        assert_eq!(first.truth.iter().filter(|&&blob| blob != usize::MAX).count(), 190);
+        assert_eq!(
+            first.outliers.iter().filter(|&&outlier| outlier).count(),
+            10
+        );
+        assert_eq!(
+            first
+                .truth
+                .iter()
+                .filter(|&&blob| blob != usize::MAX)
+                .count(),
+            190
+        );
 
         let other = synthetic(200, 3, 8);
         assert_ne!(first.points, other.points);

@@ -263,11 +263,52 @@ impl Card {
 fn collect_idents(ty: &str, out: &mut Vec<String>) {
     // 内置标量、标准库容器与 Rust 关键字：它们不是项目内类型，反查时会被噪声淹没。
     const SKIP: &[&str] = &[
-        "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
-        "f32", "f64", "bool", "char", "str", "String", "Vec", "Option", "Result", "Box", "Arc",
-        "Rc", "Cow", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "VecDeque", "Duration",
-        "Instant", "SystemTime", "Self", "self", "dyn", "impl", "mut", "ref", "and", "where",
-        "Result", "Ok", "Err", "Some", "None",
+        "i8",
+        "i16",
+        "i32",
+        "i64",
+        "i128",
+        "isize",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "u128",
+        "usize",
+        "f32",
+        "f64",
+        "bool",
+        "char",
+        "str",
+        "String",
+        "Vec",
+        "Option",
+        "Result",
+        "Box",
+        "Arc",
+        "Rc",
+        "Cow",
+        "HashMap",
+        "BTreeMap",
+        "HashSet",
+        "BTreeSet",
+        "VecDeque",
+        "Duration",
+        "Instant",
+        "SystemTime",
+        "Self",
+        "self",
+        "dyn",
+        "impl",
+        "mut",
+        "ref",
+        "and",
+        "where",
+        "Result",
+        "Ok",
+        "Err",
+        "Some",
+        "None",
     ];
     let mut cur = String::new();
     for ch in ty.chars() {
@@ -286,7 +327,11 @@ fn collect_idents(ty: &str, out: &mut Vec<String>) {
     }
     // 收尾：最后一个标识符后面没有分隔符，需要单独结算。
     if !cur.is_empty() {
-        let is_type_like = cur.chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+        let is_type_like = cur
+            .chars()
+            .next()
+            .map(|c| c.is_uppercase())
+            .unwrap_or(false);
         if is_type_like && !SKIP.contains(&cur.as_str()) {
             out.push(cur);
         }

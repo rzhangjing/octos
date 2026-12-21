@@ -1,6 +1,6 @@
 [package]
 name = "ew_gis_icons"
-version.workspace = true
+version = "2.0.3-rc.13"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,3 +16,5 @@ path = "src/lib.rs"
 [dependencies]
 image = { workspace = true }
 thiserror = { workspace = true }
+[lints]
+workspace = true

@@ -388,8 +388,9 @@ impl std::fmt::Debug for LazyMenu {
 pub struct MenuShortcut(pub String);
 
 /// 菜单条件的布尔表达式。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Condition {
+    #[default]
     Always,
     Never,
     All(Vec<Condition>),
@@ -424,12 +425,6 @@ impl Condition {
             Self::Capability(capability) => ctx.capabilities.contains(capability),
             Self::Modifier(expected) => ctx.modifiers == *expected,
         }
-    }
-}
-
-impl Default for Condition {
-    fn default() -> Self {
-        Self::Always
     }
 }
 

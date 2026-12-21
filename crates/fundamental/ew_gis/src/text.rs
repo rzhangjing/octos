@@ -275,7 +275,7 @@ impl TextEngine {
                 if name.to_lowercase().starts_with("msyh") {
                     family = Family::Name("Microsoft YaHei");
                 } else {
-                    family = Family::Name(Box::leak(name.clone().into_boxed_str()));
+                    family = Family::Name(Box::leak(name.into_boxed_str()));
                 }
                 font_label = path.display().to_string();
             }

@@ -300,6 +300,7 @@ fn downsample_half(src: &[u8], src_size: u32) -> Vec<u8> {
 
 /// 写一级 mip。行宽不足 256 字节的级（32 及以下）逐行填充到
 /// [`wgpu::COPY_BYTES_PER_ROW_ALIGNMENT`]，否则 `write_texture` 会拒绝。
+#[allow(clippy::manual_is_multiple_of)] // Keep MSRV at Rust 1.85.
 fn write_level(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,

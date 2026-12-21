@@ -1,5 +1,9 @@
 # 0048：集成 zed 的 `crates/fundamental`（EW GIS / Model Test）
 
+> 后续变更（2026-12-21）：`crates/fundamental` 已并入根 workspace，
+> `crates/fundamental/Cargo.toml` 和 `crates/fundamental/Cargo.lock` 已移除，
+> 根 workspace 统一使用根 `Cargo.lock`。下面保留的是首次集成时的历史记录。
+
 ## 集成方式（与 zed 相同）
 
 zed 的做法是：`crates/fundamental` 保留自己的 workspace 根，zed 根用 `exclude` 把它排除，

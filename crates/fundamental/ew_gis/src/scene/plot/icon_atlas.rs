@@ -88,7 +88,7 @@ impl IconAtlas {
         let width = bitmap.width;
         let height = bitmap.height;
         let (x, y) = self.allocate(width, height)?;
-        let aligned_row = ((width * 4 + 255) / 256) * 256;
+        let aligned_row = (width * 4).div_ceil(256) * 256;
         let mut padded = vec![0u8; aligned_row as usize * height as usize];
         for row in 0..height {
             for col in 0..width {

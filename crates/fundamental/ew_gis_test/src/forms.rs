@@ -375,7 +375,7 @@ fn test_fields() -> Vec<FieldSpec> {
 
 fn geometry_fields(category: Category) -> Vec<FieldSpec> {
     use Category::*;
-    let shared_position = vec![
+    let shared_position = [
         FieldSpec::float("lon", "中心/锚点经度", "116", -180.0, 180.0).help("WGS84 经度"),
         FieldSpec::float("lat", "中心/锚点纬度", "39", -90.0, 90.0).help("WGS84 纬度"),
     ];

@@ -398,12 +398,9 @@ pub fn label_tensor(dataset: &Dataset, device: &Device) -> Tensor<1, Int> {
 /// 调用方必须保证 `start < end <= len`，否则张量切片会 panic。
 pub fn batch(images: &Tensor<4>, labels: &Tensor<1, Int>, start: usize, end: usize) -> Batch {
     Batch {
-        images: images.clone().slice([
-            start..end,
-            0..data::CHANNELS,
-            0..IMAGE_SIZE,
-            0..IMAGE_SIZE,
-        ]),
+        images: images
+            .clone()
+            .slice([start..end, 0..data::CHANNELS, 0..IMAGE_SIZE, 0..IMAGE_SIZE]),
         targets: labels.clone().slice(start..end),
     }
 }
@@ -635,10 +632,7 @@ pub fn evaluate(
         })?;
 
     progress(&format!("device           : {device:?}"));
-    progress(&format!(
-        "checkpoint       : {}",
-        args.checkpoint.display()
-    ));
+    progress(&format!("checkpoint       : {}", args.checkpoint.display()));
     progress(&format!("parameters       : {}", model.num_params()));
     progress(&format!(
         "test set         : {} samples, seed {}",

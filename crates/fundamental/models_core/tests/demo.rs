@@ -30,8 +30,8 @@ use burn::train::TrainStep;
 use models_core::data::{self, Dataset};
 use models_core::model::CnnTransformer;
 use models_core::train::{
-    DEFAULT_CHECKPOINT, TrainArgs, batch, image_tensor, inference_device, label_tensor,
-    training_device, train,
+    DEFAULT_CHECKPOINT, TrainArgs, batch, image_tensor, inference_device, label_tensor, train,
+    training_device,
 };
 
 // ---------------------------------------------------------------------------
@@ -167,7 +167,11 @@ fn checkpoint_round_trip_preserves_parameters() {
     let loaded = CnnTransformer::new(&device)
         .try_load_file(&original)
         .expect("load");
-    loaded.clone().into_record().save(&reloaded).expect("re-save");
+    loaded
+        .clone()
+        .into_record()
+        .save(&reloaded)
+        .expect("re-save");
 
     // 新模型的参数与已训练模型不同，因此两个记录逐字节相同就说明
     // 检查点确实带上了每一个参数。
@@ -233,7 +237,11 @@ fn single_training_step() {
     assert_eq!(eval.samples, dataset.len());
     assert!((0.0..=1.0).contains(&eval.accuracy));
     let total: usize = eval.confusion.iter().flatten().sum();
-    assert_eq!(total, dataset.len(), "confusion matrix must cover the split");
+    assert_eq!(
+        total,
+        dataset.len(),
+        "confusion matrix must cover the split"
+    );
 }
 
 /// `Dataset::batches` 必须不重不漏地覆盖全部样本，且切片形状正确。
@@ -300,7 +308,11 @@ fn cancelling_mid_training_stops_before_the_checkpoint() {
     let worker = std::thread::spawn(move || {
         let args = TrainArgs::new(100, 32, 42, 3e-3, worker_checkpoint);
         let mut lines = Vec::new();
-        let result = train(&args, &mut |line| lines.push(line.to_owned()), &worker_cancel);
+        let result = train(
+            &args,
+            &mut |line| lines.push(line.to_owned()),
+            &worker_cancel,
+        );
         (result, lines)
     });
 

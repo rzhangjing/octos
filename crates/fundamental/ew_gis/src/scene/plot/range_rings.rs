@@ -105,7 +105,8 @@ impl RangeRingsElement {
             let mut ring = Vec::with_capacity(RING_SEGMENTS + 1);
             for i in 0..RING_SEGMENTS {
                 let az = std::f64::consts::TAU * i as f64 / RING_SEGMENTS as f64;
-                let (lon, lat) = sphere_offset(self.lon, self.lat, radius * az.sin(), radius * az.cos());
+                let (lon, lat) =
+                    sphere_offset(self.lon, self.lat, radius * az.sin(), radius * az.cos());
                 ring.push([lon, lat]);
             }
             // 显式闭合，避免渲染阶段依赖首尾自动相连。
@@ -218,10 +219,7 @@ mod tests {
         for (index, ring) in element.rings().iter().enumerate() {
             let expected = element.step_m * (index + 1) as f64;
             let sample = ring[7];
-            let distance = crate::math::geo::distance_m(
-                [element.lon, element.lat],
-                sample,
-            );
+            let distance = crate::math::geo::distance_m([element.lon, element.lat], sample);
             assert!(
                 (distance - expected).abs() < 2_000.0,
                 "ring {index}: {distance} m vs {expected} m"
@@ -236,10 +234,7 @@ mod tests {
         assert_eq!(spokes.len(), 12);
         for spoke in &spokes {
             let start = spoke.first().unwrap();
-            let distance = crate::math::geo::distance_m(
-                [element().lon, element().lat],
-                *start,
-            );
+            let distance = crate::math::geo::distance_m([element().lon, element().lat], *start);
             assert!(distance < 1_000.0, "spoke must start at the centre");
         }
     }

@@ -25,8 +25,7 @@ use crate::train::ModelsError;
 ///
 /// 调用方（CLI、窗口）只需依赖 `models_core`，无需直接引用 `clustering`。
 pub use clustering::{
-    Algo, Group, Outcome, SyntheticData, execute, run, run_all, silhouette, synthetic,
-    table_header,
+    Algo, Group, Outcome, SyntheticData, execute, run, run_all, silhouette, synthetic, table_header,
 };
 
 /// 一次 [`run_cluster`] 调用的结果。

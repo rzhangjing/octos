@@ -50,3 +50,5 @@ windows = { version = "0.62.2", optional = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_System_Threading",
 ] }
+[lints]
+workspace = true

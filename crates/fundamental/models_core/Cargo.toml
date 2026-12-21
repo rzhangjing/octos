@@ -35,7 +35,7 @@ cudarc = { workspace = true, optional = true }
 # documented error row.
 clustering.workspace = true
 ndarray.workspace = true
-rand.workspace = true
+rand = "0.9"
 serde.workspace = true
 
 [features]
@@ -49,3 +49,5 @@ gpu = ["cuda", "rocm"]
 # Mirrors `clustering/nightly-kmeans`. Only the separate `crates/models`
 # workspace enables it, because that workspace opts into RUSTC_BOOTSTRAP.
 nightly-kmeans = ["clustering/nightly-kmeans"]
+[lints]
+workspace = true

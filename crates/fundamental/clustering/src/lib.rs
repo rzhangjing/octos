@@ -28,6 +28,5 @@ pub mod cluster;
 /// 这样调用方（CLI 与模型测试窗口）只需 `use clustering::...`，
 /// 不必关心实现位于 [`cluster`] 子模块。
 pub use cluster::{
-    Algo, Group, Outcome, SyntheticData, execute, run, run_all, silhouette, synthetic,
-    table_header,
+    Algo, Group, Outcome, SyntheticData, execute, run, run_all, silhouette, synthetic, table_header,
 };

@@ -31,3 +31,5 @@ unchecked = []
 # members cannot carry profile tables; the root `Cargo.toml` already sets
 # exactly those values in `[profile.release]` (`lto = "thin"`,
 # `codegen-units = 1`), so benchmark numbers are unchanged.
+[lints]
+workspace = true

@@ -232,20 +232,15 @@ impl FieldCatalog {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum AttributeValue {
+    #[default]
     Unset,
     Text(String),
     Enum(String),
     Integer(i64),
     Number(f64),
     Bool(bool),
-}
-
-impl Default for AttributeValue {
-    fn default() -> Self {
-        Self::Unset
-    }
 }
 
 impl AttributeValue {

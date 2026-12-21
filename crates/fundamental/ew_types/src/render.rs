@@ -86,7 +86,11 @@ pub fn card_compact(card: &Card) -> String {
                 "    {} | {} | {} | 单位:{} | 范围:{} | 默认值:{}{}{}\n",
                 f.name,
                 f.ty,
-                if f.meaning.is_empty() { "-" } else { &f.meaning },
+                if f.meaning.is_empty() {
+                    "-"
+                } else {
+                    &f.meaning
+                },
                 opt(&f.unit),
                 opt(&f.range),
                 opt(&f.default),

@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-# fundamental keeps its own workspace root; gpui/gpui-kit crates are vendored under crates/ and excluded from this workspace.
+# fundamental is part of this workspace; gpui/gpui-kit and other vendored
+# sub-workspaces remain excluded.
 exclude = [
     "crates/admin",
     "crates/dameng",
-    "crates/fundamental",
     "crates/topcoat",
     "crates/gpui-pre",
     "crates/gpui-pre-platform",
@@ -310,6 +310,23 @@ members = [
     "crates/desktop/tooling/perf",
     "crates/desktop/tooling/xtask",
     "crates/ewfuse",
+    # fundamental (merged into the root workspace)
+    "crates/fundamental/clustering",
+    "crates/fundamental/models_core",
+    "crates/fundamental/ew_ordpack",
+    "crates/fundamental/ew_ordpack/ew_ordpack_derive",
+    "crates/fundamental/ew_operate_record",
+    "crates/fundamental/ew_types",
+    "crates/fundamental/ew_types/demo",
+    "crates/fundamental/ew_gis",
+    "crates/fundamental/ew_gis_test",
+    "crates/fundamental/ew_gis_control",
+    "crates/fundamental/ew_gis_icons",
+    "crates/fundamental/data_core",
+    "crates/fundamental/data_access",
+    "crates/fundamental/track_core",
+    "crates/fundamental/track_fusion",
+    "crates/fundamental/track_association",
 ]
 [workspace.package]
 # desktop/zed 的 crate 继承 publish/edition
@@ -341,7 +358,7 @@ nonminimal_bool = "allow"
 
 [workspace.dependencies]
 # CubeCL GPU stack for modules that call CUDA or ROCm/HIP directly.
-# Keep these versions aligned with `crates/fundamental/Cargo.toml`.
+# Keep these versions aligned across the workspace.
 cubecl = "0.11.4"
 cubecl-cuda = "0.11.4"
 cubecl-hip = "0.11.4"
@@ -386,13 +403,13 @@ itoa = "1.0.19"
 lazy_static = "1.5.1"
 linux-raw-sys = "0.12.1"
 lock_api = "0.5.0"
-log = "0.4.35"
+log = { version = "0.4.35", features = ["kv_unstable_serde", "serde"] }
 memchr = "2.8.4"
 miniz_oxide = "0.9.1"
 mio = "1.2.6"
 num-traits = "0.2.19"
 once_cell = "1.21.4"
-parking_lot = "0.13.0"
+parking_lot = "0.12"
 parking_lot_core = "0.10.0"
 percent-encoding = "2.3.2"
 pin-project-lite = "0.2.19"
@@ -424,6 +441,27 @@ unicode-ident = "1.0.27"
 version_check = "0.9.5"
 winnow = "1.0.5"
 zerocopy = "0.8.66"
+# Dependencies inherited from the former `crates/fundamental` workspace.
+burn = { version = "0.22", default-features = false }
+burn-ndarray = "0.22"
+bytemuck = { version = "1", features = ["derive"] }
+clustering = { path = "crates/fundamental/clustering" }
+data_access = { path = "crates/fundamental/data_access" }
+data_core = { path = "crates/fundamental/data_core" }
+glam = { version = "0.32", features = ["serde"] }
+hdbscan = "0.12.0"
+kmeans = "2.0.2"
+linfa-clustering = "0.8.1"
+ndarray = "0.16"
+pollster = "0.4.0"
+slotmap = "1.1"
+smartcore = "0.7.0"
+track_association = { path = "crates/fundamental/track_association" }
+track_core = { path = "crates/fundamental/track_core" }
+track_fusion = { path = "crates/fundamental/track_fusion" }
+ureq = "2"
+wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false, features = ["std", "dx12", "vulkan", "metal", "wgsl"] }
+winit = "0.30.13"
 # #2234/45c — echo-free interactive secret input (safe termios wrapper; the workspace denies unsafe_code, blocking a hand-rolled termios arm)
 rpassword = "7"
 # Internal crates
@@ -452,7 +490,7 @@ codex-linux-sandbox = { git = "https://github.com/openai/codex", path = "codex-r
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
 # Serialization
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_norway = "0.9"
 toml = "0.8"
@@ -516,7 +554,23 @@ similar = "2"
 # Office file manipulation (DOCX/PPTX/XLSX are ZIP+XML)
 zip = "9.2.2"
 quick-xml = "0.37"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "dds",
+    "exr",
+    "ff",
+    "gif",
+    "hdr",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "rayon",
+    "tga",
+    "tiff",
+    "webp",
+] }
 # PDF text extraction (pure Rust; read_file auto-detects %PDF- magic)
 # Includes lopdf >=0.42's bounded object parser (RUSTSEC-2026-0187).
 pdf-extract = "0.12.1"

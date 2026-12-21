@@ -343,7 +343,7 @@ fn layout_once(
             quads.len()
         );
         // 作者指定的偏移即为首选位置（相对锚点的像素偏移）。
-        let preferred = [spec.offset_px[0] as f32, spec.offset_px[1] as f32];
+        let preferred = [spec.offset_px[0], spec.offset_px[1]];
 
         // 避让：按候选偏移依次尝试，返回第一个既不越界也不重叠的位置。
         let Some(origin) = place(preferred, base, size, screen, &occupied) else {

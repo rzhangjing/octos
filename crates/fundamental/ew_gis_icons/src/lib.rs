@@ -27,6 +27,8 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, IconError>;
 
+type IconWinner = (PathBuf, IconFileName, Arc<[u8]>, u32, u32);
+
 /// Reserved built-in asset id. Library number 0 is never produced by the
 /// filename convention, so it cannot collide with a managed library.
 pub const DEFAULT_ICON_ASSET_ID: IconAssetId = IconAssetId::new(0, 0);
@@ -293,8 +295,7 @@ impl IconManager {
 
     pub fn scan(&mut self) -> IconScanReport {
         let mut report = IconScanReport::default();
-        let mut winners: BTreeMap<IconAssetId, (PathBuf, IconFileName, Arc<[u8]>, u32, u32)> =
-            BTreeMap::new();
+        let mut winners: BTreeMap<IconAssetId, IconWinner> = BTreeMap::new();
         let mut paths = Vec::new();
         collect_pngs(&self.config.root, self.config.recursive, &mut paths);
         paths.sort();

@@ -624,8 +624,6 @@ mod tests {
     /// 测试统一使用的视口尺寸（16:9）。
     const SCREEN: [f32; 2] = [1600.0, 900.0];
 
-    /// 以演示中心为相机中心构造平面投影；`height` 是视点高度（米）。
-
     /// 由给定球面相机构造球面投影（椭球固定 WGS84）。
     fn globe_projection(camera: &GlobeCamera) -> ScreenProjection {
         ScreenProjection::globe(
@@ -892,7 +890,7 @@ mod tests {
         assert_eq!(hit.kind, ShapeKind::Point);
 
         // 删掉点后点击落到线上，再删掉线则落到多边形上。
-        let mut document = document.clone();
+        let mut document = document;
         document.select(document.id_by_ordinal(0));
         document.delete_selected().expect("point deleted");
         let hit = pick(&document, &projection, cursor).expect("line wins");

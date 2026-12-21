@@ -53,7 +53,11 @@ pub struct ExtractResult {
 /// 没有 `src/` 时退回扫根本身，方便扫描单文件脚本或非 cargo 布局。
 pub fn collect_files(root: &Path) -> Vec<PathBuf> {
     let src = root.join("src");
-    let base = if src.is_dir() { src } else { root.to_path_buf() };
+    let base = if src.is_dir() {
+        src
+    } else {
+        root.to_path_buf()
+    };
     let mut out = Vec::new();
     walk(&base, &mut out);
     out.sort();
@@ -71,7 +75,9 @@ pub fn collect_files(root: &Path) -> Vec<PathBuf> {
 /// 避免把构建产物与依赖缓存里的源码当成本项目类型。
 /// 其它隐藏目录（如 `.config`）会被正常遍历：它们可能含合法的源码模块。
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();

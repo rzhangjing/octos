@@ -27,3 +27,5 @@ default = []
 # off for the default root-workspace gates, which use the pinned stable
 # toolchain. See README.md.
 nightly-kmeans = ["dep:kmeans"]
+[lints]
+workspace = true

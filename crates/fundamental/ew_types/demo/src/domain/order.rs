@@ -140,11 +140,7 @@ impl Order {
     /// # 错误
     /// - `items` 为空时返回 [`OrderError::EmptyItems`]
     /// - 明细币种与总额不一致时返回 [`OrderError::CurrencyMismatch`]
-    pub fn try_new(
-        id: OrderId,
-        items: Vec<LineItem>,
-        total: Money,
-    ) -> Result<Self, OrderError> {
+    pub fn try_new(id: OrderId, items: Vec<LineItem>, total: Money) -> Result<Self, OrderError> {
         if items.is_empty() {
             return Err(OrderError::EmptyItems);
         }

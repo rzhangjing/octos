@@ -15,12 +15,13 @@ function Fail($message) {
     $script:fail = 1
 }
 
-# 1) 根 manifest 不再 exclude 任何成员
+# 1) 根 manifest 只 exclude 已知的独立子工作区
 $rootManifest = Get-Content (Join-Path $repo "Cargo.toml") -Raw
 if ($rootManifest -match '(?m)^exclude\s*=\s*\[([^\]]*)\]') {
-    # 允许的例外：fundamental（独立 workspace 根）与 crates/gpui*（本地 vendor 的 gpui/gpui-kit）
+    # fundamental 已并入根 workspace；允许的例外是其它独立子工作区与本地 vendor 的 gpui/gpui-kit。
     $items = $Matches[1] -split ',' | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ }
-    $bad = $items | Where-Object { $_ -ne 'crates/fundamental' -and $_ -notmatch '^crates/gpui' }
+    $allowed = @('crates/admin', 'crates/dameng', 'crates/topcoat')
+    $bad = $items | Where-Object { $_ -notin $allowed -and $_ -notmatch '^crates/gpui' }
     if ($bad) {
         Fail ("根 Cargo.toml 包含非预期的 exclude: " + ($bad -join ", "))
     }
@@ -33,7 +34,7 @@ $nested = Get-ChildItem (Join-Path $repo "crates") -Recurse -Filter Cargo.toml -
     Where-Object {
         $_.FullName -notmatch '\\target\\' -and
         $_.FullName -notmatch '\\tooling\\lints\\' -and
-        $_.FullName -notmatch '\\crates\\fundamental\\'
+        $_.FullName -notmatch '\\crates\\(admin|dameng|topcoat|gpui[^\\]*)\\'
     } |
     Select-String -Pattern '^\[workspace\]' -List
 if ($nested) {
@@ -41,7 +42,7 @@ if ($nested) {
 }
 
 # 3) 没有遗留的子 workspace 锁文件
-foreach ($lock in @("crates/desktop/Cargo.lock", "crates/ewfuse/Cargo.lock")) {
+foreach ($lock in @("crates/desktop/Cargo.lock", "crates/ewfuse/Cargo.lock", "crates/fundamental/Cargo.lock")) {
     if (Test-Path (Join-Path $repo $lock)) {
         Fail "存在遗留锁文件 $lock（应只保留根 Cargo.lock）"
     }
@@ -56,10 +57,10 @@ try {
     } else {
         $meta = $json | ConvertFrom-Json
         $members = $meta.workspace_members.Count
-        if ($members -ne 265) {
-            Fail "workspace 成员数 = $members（期望 265：octos 41 + desktop 219 + tooling 4 + ewfuse 1）"
+        if ($members -ne 291) {
+            Fail "workspace 成员数 = $members（期望 291：根 workspace 275 + fundamental 15 + ew_types/demo 1）"
         } else {
-            Write-Host "OK: 单一 workspace，265 个成员"
+            Write-Host "OK: 单一 workspace，291 个成员"
         }
     }
 } finally {

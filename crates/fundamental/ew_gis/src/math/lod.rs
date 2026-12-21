@@ -224,7 +224,7 @@ pub fn select(
     let frustum = view.frustum();
     let eye = view.eye_vec3();
     let occluder = HorizonOccluder::new(eye, config.ellipsoid);
-    let half_fov = (camera.fov_y_deg as f64).to_radians() * 0.5;
+    let half_fov = camera.fov_y_deg.to_radians() * 0.5;
     // 焦距（像素）：屏幕半高除以 tan(半 FOV)，把角度换算成像素。
     let focal_px = (viewport_height_px.max(1.0) * 0.5) / half_fov.tan();
 
@@ -246,10 +246,7 @@ pub fn select(
         }
     }
 
-    loop {
-        let Some(index) = best_split_candidate(&nodes, config, prev_split) else {
-            break;
-        };
+    while let Some(index) = best_split_candidate(&nodes, config, prev_split) {
         // 一次切分把一个节点变成最多四个；先要求能容纳三个额外节点，才能保证
         // 可见数量始终在预算之内。候选测试放在前面，好让 `budget_limited`
         // 只在真的发生截断时才被置位。

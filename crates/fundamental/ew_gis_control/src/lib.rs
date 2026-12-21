@@ -337,9 +337,7 @@ impl ControlTree {
             return Err(ControlError::InvalidBusinessId);
         }
         if self.elements.contains_key(&element.business_id) {
-            return Err(ControlError::DuplicateBusinessId(
-                element.business_id.clone(),
-            ));
+            return Err(ControlError::DuplicateBusinessId(element.business_id));
         }
         let element = self.normalize_element(element)?;
         let key = element.business_id.clone();
@@ -1086,14 +1084,14 @@ impl ControlTree {
             None => return node,
         };
         let field_key = ControlNodeKey::Field {
-            parent: Box::new(key.clone()),
+            parent: Box::new(key),
             field,
         };
         let field_hidden = hidden || self.hidden_nodes.contains(&field_key);
         let field_color = self.styles.get(&field_key).copied().or(color);
         let mut field_level = ControlNode {
             key: field_key.clone(),
-            label: field_def.label.clone(),
+            label: field_def.label,
             kind: ControlNodeKind::Field { field },
             children: Vec::new(),
             total_elements: elements.len(),

@@ -125,6 +125,7 @@ pub fn ls(cards: &[Card], module: Option<&str>, fmt: Format, parse_errors: &[Str
 /// 1. 精确同名，直接采用；
 /// 2. 否则按全名 / 大小写不敏感名匹配；
 /// 3. 再否则按"名字包含关键字"兜底；
+///
 /// 三步都只做筛选、不做打分，因此结果多于一个时宁可报错也不选"最像"的那个。
 pub fn get(cards: &[Card], name: &str, fmt: Format) -> Result<String, String> {
     let exact: Vec<&Card> = cards.iter().filter(|c| c.name == name).collect();
