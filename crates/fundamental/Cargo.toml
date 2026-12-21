@@ -41,6 +41,10 @@ cubecl-cuda = "0.11.4"
 cubecl-hip = "0.11.4"
 cubecl-hip-sys = "7.14.6085002"
 cudarc = "0.19.10"
+# Bitfield structs and bindings generated from existing C headers.
+# `bindgen` is normally used from `[build-dependencies]` in a crate's build.rs.
+modular-bitfield = "0.13.1"
+bindgen = "0.72.1"
 bytemuck = { version = "1", features = ["derive"] }
 data_access = { path = "data_access" }
 data_core = { path = "data_core" }

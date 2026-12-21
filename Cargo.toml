@@ -347,6 +347,10 @@ cubecl-cuda = "0.11.4"
 cubecl-hip = "0.11.4"
 cubecl-hip-sys = "7.14.6085002"
 cudarc = "0.19.10"
+# Bitfield structs and bindings generated from existing C headers.
+# `bindgen` is normally used from `[build-dependencies]` in a crate's build.rs.
+modular-bitfield = "0.13.1"
+bindgen = "0.72.1"
 # #2234/45c — echo-free interactive secret input (safe termios wrapper; the workspace denies unsafe_code, blocking a hand-rolled termios arm)
 rpassword = "7"
 # Internal crates
