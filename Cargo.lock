@@ -9116,6 +9116,7 @@ dependencies = [
  "uuid",
  "vim",
  "vim_mode_setting",
+ "visual_assets",
  "watch",
  "web_search",
  "web_search_providers",
@@ -31224,6 +31225,14 @@ name = "virtue"
 version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "051eb1abcf10076295e815102942cc58f9d5e3b4560e46e53c21e8ff6f3af7b1"
+
+[[package]]
+name = "visual_assets"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "voice"

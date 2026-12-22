@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 120" role="img" aria-label="玻璃翼影标题装饰">
+  <g fill="none" stroke="currentColor" stroke-linejoin="round">
+    <path d="M24 82C104 80 170 58 238 26C224 52 220 72 236 94C170 86 98 88 24 82Z" fill="currentColor" fill-opacity=".08" stroke-width="1.4"/>
+    <path d="M24 82C112 80 180 62 238 26" stroke-width=".7" opacity=".45"/>
+    <path d="M776 82C696 80 630 58 562 26C576 52 580 72 564 94C630 86 702 88 776 82Z" fill="currentColor" fill-opacity=".08" stroke-width="1.4"/>
+    <path d="M776 82C688 80 620 62 562 26" stroke-width=".7" opacity=".45"/>
+    <path d="M294 60H506" stroke-width="1.1"/>
+    <path d="M322 48L338 36L354 48L338 60Z" stroke-width="1"/>
+    <path d="M446 60L462 48L478 60L462 72Z" stroke-width="1"/>
+    <path d="M400 48l12-12 12 12-12 12z" fill="currentColor" fill-opacity=".45" stroke-width="1"/>
+    <path d="M338 94L400 104L462 94" stroke-width=".7" opacity=".4"/>
+    <circle cx="280" cy="60" r="2.2" fill="currentColor" stroke="none"/>
+    <circle cx="520" cy="60" r="2.2" fill="currentColor" stroke="none"/>
+  </g>
+</svg>

@@ -79,6 +79,8 @@ actions!(
         OpenAdminDemo,
         /// Opens the ECharts integration test window.
         OpenEChartsTest,
+        /// Opens the visual-assets component test window.
+        OpenVisualAssetsTest,
         /// Opens the GPUI plot test window.
         OpenGpuiPlotTest,
         /// Views open source licenses.

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 120" role="img" aria-label="折金翼展标题装饰">
+  <g fill="none" stroke="currentColor" stroke-linejoin="round">
+    <path d="M22 66L146 44L214 60L128 82Z" fill="currentColor" fill-opacity=".1" stroke-width="1.2"/>
+    <path d="M22 66L96 74L146 44" stroke-width=".8" opacity=".5"/>
+    <path d="M778 66L654 44L586 60L672 82Z" fill="currentColor" fill-opacity=".1" stroke-width="1.2"/>
+    <path d="M778 66L704 74L654 44" stroke-width=".8" opacity=".5"/>
+    <path d="M274 60L328 30H472L526 60L472 90H328Z" stroke-width="1.5"/>
+    <path d="M322 60H478" stroke-width=".7" opacity=".65"/>
+    <path d="M400 30V90" stroke-width=".7" opacity=".35"/>
+    <path d="M414 60l14-14 14 14-14 14z" fill="currentColor" fill-opacity=".55" stroke-width="1"/>
+    <path d="M230 60h24M546 60h24" stroke-width="1.2"/>
+    <circle cx="230" cy="60" r="2.2" fill="currentColor" stroke="none"/>
+    <circle cx="570" cy="60" r="2.2" fill="currentColor" stroke="none"/>
+  </g>
+</svg>

@@ -20,6 +20,7 @@ mod open_url_modal;
 mod quick_action_bar;
 pub mod remote_debug;
 pub mod telemetry_log;
+pub mod visual_assets_test;
 #[cfg(all(target_os = "macos", feature = "visual-tests"))]
 pub mod visual_tests;
 #[cfg(target_os = "windows")]
@@ -348,6 +349,9 @@ pub fn init(cx: &mut App) {
     .on_action(|_: &zed_actions::OpenAdminDemo, cx| {
         admin_demo::open(cx);
     })
+    .on_action(|_: &zed_actions::OpenVisualAssetsTest, cx| {
+        visual_assets_test::open_later(cx);
+    })
     .on_action(|_: &zed_actions::OpenEChartsTest, cx| {
         // 从弹出菜单直接创建 WebView2 窗口会嵌套消息循环；延后到独立事件循环任务。
         chart_test::open_later(cx);
@@ -368,6 +372,7 @@ pub fn init(cx: &mut App) {
     model_test::init(cx);
     admin_demo::init(cx);
     dameng::init(cx);
+    visual_assets_test::init(cx);
 }
 
 fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {

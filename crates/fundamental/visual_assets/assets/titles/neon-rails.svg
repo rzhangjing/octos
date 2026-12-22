@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 120" role="img" aria-label="霓虹导轨标题装饰">
+  <g fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M20 42H780" stroke-width="1.4" opacity=".7"/>
+    <path d="M20 78H780" stroke-width="1.4" opacity=".7"/>
+    <path d="M42 50H200M600 50H758" stroke-width=".7" opacity=".35"/>
+    <path d="M42 70H200M600 70H758" stroke-width=".7" opacity=".35"/>
+    <path d="M248 60L282 38H518L552 60L518 82H282Z" stroke-width="1.3"/>
+    <path d="M282 42H518M282 78H518" stroke-width=".6" opacity=".4"/>
+    <path d="M330 60h140" stroke-width="2.2"/>
+    <path d="M390 60l10-10 10 10-10 10zM380 60l10-10 10 10-10 10z" fill="currentColor" stroke="none" opacity=".65"/>
+    <path d="M222 60h26M552 60h26" stroke-width="1.1"/>
+    <circle cx="248" cy="42" r="2.5" fill="currentColor" stroke="none"/>
+    <circle cx="552" cy="78" r="2.5" fill="currentColor" stroke="none"/>
+  </g>
+</svg>

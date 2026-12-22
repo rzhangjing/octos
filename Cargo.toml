@@ -315,6 +315,7 @@ members = [
     "crates/fundamental/models_core",
     "crates/fundamental/ew_ordpack",
     "crates/fundamental/ew_ordpack/ew_ordpack_derive",
+    "crates/fundamental/visual_assets",
     "crates/fundamental/ew_operate_record",
     "crates/fundamental/ew_types",
     "crates/fundamental/ew_types/demo",

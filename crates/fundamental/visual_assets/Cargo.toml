@@ -1,0 +1,16 @@
+[package]
+name = "visual_assets"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "Data-driven visual asset component library with themeable SVG/HTML rendering"
+readme = "README.md"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

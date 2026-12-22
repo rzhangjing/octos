@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 120" role="img" aria-label="极光丝带标题装饰">
+  <g fill="none" stroke="currentColor" stroke-linecap="round">
+    <path d="M24 60H256" stroke-width="1.2" opacity=".65"/>
+    <path d="M24 67H184" stroke-width=".8" opacity=".3"/>
+    <path d="M544 60H776" stroke-width="1.2" opacity=".65"/>
+    <path d="M616 67H776" stroke-width=".8" opacity=".3"/>
+    <path d="M292 60C312 28 344 24 400 24S488 28 508 60C488 92 456 96 400 96S312 92 292 60Z" stroke-width="1.4"/>
+    <path d="M322 60C336 42 368 36 400 36S464 42 478 60C464 78 432 84 400 84S336 78 322 60Z" stroke-width=".7" opacity=".45"/>
+    <circle cx="400" cy="60" r="4" fill="currentColor" stroke="none"/>
+    <circle cx="252" cy="60" r="2" fill="currentColor" stroke="none"/>
+    <circle cx="548" cy="60" r="2" fill="currentColor" stroke="none"/>
+    <path d="M270 60l12-6v12zM530 60l-12-6v12z" fill="currentColor" fill-opacity=".6" stroke="none"/>
+  </g>
+</svg>

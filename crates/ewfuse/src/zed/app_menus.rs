@@ -316,6 +316,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Dameng", zed_actions::OpenDameng),
                 MenuItem::action("Admin Demo", zed_actions::OpenAdminDemo),
                 MenuItem::action("ECharts Test", zed_actions::OpenEChartsTest),
+                MenuItem::action("Visual Assets Test", zed_actions::OpenVisualAssetsTest),
                 #[cfg(debug_assertions)]
                 MenuItem::action("GPUI Plot Test", zed_actions::OpenGpuiPlotTest),
                 MenuItem::separator(),
