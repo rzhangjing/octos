@@ -2,10 +2,11 @@
 //!
 //! 运行：`cargo run --example demo_versioning`
 //!
-//! 结构体必须显式选择 `packed` 或 `compat`：
+//! 结构体必须显式选择 `compat`、`json` 或 `struct` 之一；本示例聚焦 `compat`：
 //!
-//! * `packed`：按声明顺序直接写字段，布局固定，不支持增删字段；
 //! * `compat`：写入字段数与 8 字节负载长度，支持尾部追加字段的双向兼容。
+//! * `json`：纯 JSON；见 `demo_json`。
+//! * `struct`：固定宽度字段 + `u32le` 负载长度；见 `demo_struct`。
 //!
 //! 使用 `compat` 做演进时遵守两条约定：
 //!
@@ -18,12 +19,8 @@
 //! |---|---|---|---|
 //! | 重命名字段 | 任意 | 是（字节不变） | 是 |
 //! | 尾部追加字段 + `default` | `compat` | 是（取默认值） | 是（跳过未知尾部） |
-//! | 尾部追加字段 | `packed` | 否 | 否 |
 //! | 插入 / 重排字段 | 任意 | 否（错位） | 否 |
 //! | 改变字段类型 | 任意 | 否 | 否 |
-//! | 固定枚举变体 tag | `packed` | 已有变体的 tag 稳定 | 已有变体的 tag 稳定 |
-//!
-//! 枚举只支持 `packed`，不能做字段演进；需要稳定时固定已有变体的 tag。
 
 use ew_ordpack::{Decode, Encode};
 
@@ -71,27 +68,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let downgraded: C1 = ew_ordpack::from_slice(&bytes)?;
     println!("C2 -> C1 : {downgraded:?} (compat 跳过 score)");
 
-    // 3) 指纹：只哈希结构，不含字段名。
+    // 3) 指纹：包含模式与字段形状，不含字段名（JSON 模式另当别论）。
     println!("C1 fingerprint = {:#018x}", C1::FINGERPRINT);
     println!("C2 fingerprint = {:#018x}", C2::FINGERPRINT);
     assert_ne!(C1::FINGERPRINT, C2::FINGERPRINT);
-
-    // 4) 枚举变体号可以钉死，避免以后插入变体导致漂移。
-    /// 变体号被显式固定的枚举。
-    #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
-    enum Event {
-        /// 声明顺序第 0 个，默认 tag 为 0。
-        Tick,
-        /// 固定 tag 为 7，因此之后在 `Tick` 与它之间插入变体也不会改变其字节。
-        #[ordpack(tag = 7)]
-        Key(u32),
-    }
-
-    println!("Event::Tick  = {:?}", ew_ordpack::to_vec(&Event::Tick)?);
-    println!("Event::Key(1)= {:?}", ew_ordpack::to_vec(&Event::Key(1))?);
-    // 单字段变体的首字节就是 tag。
-    assert_eq!(ew_ordpack::to_vec(&Event::Key(1))?[0], 7);
 
     Ok(())
 }

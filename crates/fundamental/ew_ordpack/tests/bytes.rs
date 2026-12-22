@@ -84,7 +84,7 @@ fn bytes_borrowed_is_zero_copy() {
 fn bytes_in_struct() {
     /// 模拟一帧数据：ID + 变长载荷 + 定长校验和。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct Frame {
         /// 帧号。
         id: u32,

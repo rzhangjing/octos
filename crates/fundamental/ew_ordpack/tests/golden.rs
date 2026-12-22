@@ -34,11 +34,11 @@ use ew_ordpack::{Decode, Encode};
 // 也必须同步变更（见 `FORMAT_VERSION`）。
 // ---------------------------------------------------------------------------
 
-/// 两个 `i32` 字段：验证 zigzag 与 packed 顺序字段布局。
+/// 两个 `i32` 字段：验证 zigzag 与 `compat` 头部布局。
 ///
-/// 布局：zigzag(x) + zigzag(y)，没有字段数头。
+/// 布局：字段数 + 负载长度 + zigzag(x) + zigzag(y)。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Point {
     /// 横坐标。
     x: i32,
@@ -48,9 +48,9 @@ struct Point {
 
 /// 混合字段：`u64` + `String` + `bool`，代表最常见的业务结构。
 ///
-/// 布局：varint(id) + `varint(len)` + UTF-8 + `0x00/0x01`。
+/// 布局：compat 头部 + varint(id) + `varint(len)` + UTF-8 + `0x00/0x01`。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct User {
     /// 用户 ID（小值只占 1 字节）。
     id: u64,
@@ -60,13 +60,14 @@ struct User {
     active: bool,
 }
 
-/// 三种变体形态的枚举，用于固定 packed 枚举的「tag + 字段」布局。
+/// 三种变体形态的 JSON 枚举（需要 `json` feature）。
 ///
 /// * `Tick`：只有 tag；
 /// * `Key(u8)`：tag + 1 字节；
 /// * `Resize { w, h }`：tag + 两个 varint。
-#[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[cfg(feature = "json")]
+#[derive(Encode, Decode, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+#[ordpack(json)]
 enum Event {
     /// 单元变体。
     Tick,
@@ -76,20 +77,25 @@ enum Event {
     Resize { w: u16, h: u16 },
 }
 
-/// `Point { x: 1, y: -2 }` 的黄金字节。
+/// `Point { x: 1, y: -2 }` 的 compat 黄金字节。
 ///
 /// 逐字节解读：
+/// * `02 00` —— 2 个字段；
+/// * `02 00 00 00 00 00 00 00` —— 负载 2 字节；
 /// * `0x02` —— zigzag(1) = 2；
 /// * `0x03` —— zigzag(-2) = 3。
 #[test]
 fn golden_point() {
     let bytes = ew_ordpack::to_vec(&Point { x: 1, y: -2 }).unwrap();
-    assert_eq!(bytes, vec![0x02, 0x03]);
+    assert_eq!(
+        bytes,
+        vec![0x02, 0x00, 0x02, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x03]
+    );
 }
 
 /// `User { id: 1, name: "ab", active: true }` 的黄金字节。
 ///
-/// 布局：`01`（id）+ `02 61 62`（"ab"）+ `01`（true）。
+/// 布局：compat 头部 + `01`（id）+ `02 61 62`（"ab"）+ `01`（true）。
 /// 注意**没有任何字段名 / 字段 id**：解码器完全靠类型定义还原布局。
 #[test]
 fn golden_user() {
@@ -99,25 +105,31 @@ fn golden_user() {
         active: true,
     };
     let bytes = ew_ordpack::to_vec(&user).unwrap();
-    assert_eq!(bytes, vec![0x01, 0x02, 0x61, 0x62, 0x01]);
+    assert_eq!(
+        bytes,
+        vec![0x03, 0x00, 0x05, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x02, 0x61, 0x62, 0x01]
+    );
 }
 
-/// 枚举的黄金字节：验证 packed 枚举不写字段数头。
+/// 枚举的 JSON 黄金字节（需要 `json` feature）。
 ///
-/// * `Tick` → `00`：仅 tag 0；
-/// * `Key(65)` → `01 41`：tag 1 + 字节 `0x41`；
-/// * `Resize { w: 800, h: 600 }` → `02 A0 06 D8 04`：
-///   tag 2 + varint(800)=`A0 06` + varint(600)=`D8 04`。
+/// * `Tick` → `"Tick"`；
+/// * `Key(65)` → `{"Key":65}`；
+/// * `Resize { w: 800, h: 600 }` → `{"Resize":{"w":800,"h":600}}`。
+#[cfg(feature = "json")]
 #[test]
 fn golden_enum() {
-    assert_eq!(ew_ordpack::to_vec(&Event::Tick).unwrap(), vec![0x00]);
+    assert_eq!(
+        ew_ordpack::to_vec(&Event::Tick).unwrap(),
+        br#""Tick""#.to_vec()
+    );
     assert_eq!(
         ew_ordpack::to_vec(&Event::Key(65)).unwrap(),
-        vec![0x01, 0x41]
+        br#"{"Key":65}"#.to_vec()
     );
     assert_eq!(
         ew_ordpack::to_vec(&Event::Resize { w: 800, h: 600 }).unwrap(),
-        vec![0x02, 0xA0, 0x06, 0xD8, 0x04]
+        br#"{"Resize":{"w":800,"h":600}}"#.to_vec()
     );
 }
 

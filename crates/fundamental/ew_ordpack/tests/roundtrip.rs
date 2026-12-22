@@ -13,9 +13,9 @@
 //! 回归保险：
 //!
 //! * 结构体：具名、元组、newtype、单元，以及它们的嵌套；
-//! * 枚举：单元、具名、单字段、多字段元组，以及递归枚举；
+//! * 枚举（JSON 模式，需要 `json` feature）：单元、具名、单字段、多字段元组；
 //! * 泛型：类型参数、`const` 参数、借用生命周期参数；
-//! * 属性：`skip`、`packed`、`compat`、`with`、`default`、`tag`。
+//! * 属性：`skip`、`default`、`sort`，以及 `compat` / `struct` / `json` 模式。
 //!
 //! # 本文件刻意不覆盖的内容
 //!
@@ -27,6 +27,8 @@
 //! * **长度前缀兼容**：`tests/compat.rs`；
 //! * **流式读取**：`tests/streaming.rs`；
 //! * **关闭边界检查的路径**：`tests/unchecked.rs`。
+//! * **固定宽度结构体**：`tests/struct_mode.rs`；
+//! * **纯 JSON 模式**：`tests/json.rs`（需要 `json` feature）。
 //!
 //! # 新增用例的写法
 //!
@@ -48,7 +50,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use ew_ordpack::{Decode, Encode};
 
 // 阅读顺序提示：本文件的测试大致按「类型复杂度」递进——标量 → 字符串 →
-// 借用 → 容器 → 杂项类型 → 结构体形态 → 枚举 → 泛型 → 自定义编解码器 →
+// 借用 → 容器 → 杂项类型 → 结构体形态 → 枚举（JSON）→ 泛型 →
 // 字段属性 → 版本兼容 → 错误 → 缓冲区接口 → 指纹 → 零拷贝。
 //
 // 每个 `#[test]` 上方的文档说明的是「这条测试守护什么契约」，而不是复述代码。
@@ -118,7 +120,7 @@ fn strings_roundtrip() {
 
 /// 借用字段的结构体：`&'a str` / `&'a [u8]` 直接从输入缓冲区解码。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Borrowed<'a> {
     /// 借用字符串（零拷贝）。
     name: &'a str,
@@ -140,8 +142,8 @@ fn borrowed_roundtrip() {
     let decoded: Borrowed<'_> = ew_ordpack::from_slice(&bytes).unwrap();
     assert_eq!(decoded, value);
     // 解码出的字符串是输入缓冲区的切片，而不是新分配的内存。
-    // packed 布局：长度(1 字节) + "borrowed"。
-    assert_eq!(decoded.name.as_ptr(), bytes[1..].as_ptr());
+    // compat 布局：10 字节头 + 长度前缀(1 字节) + "borrowed"。
+    assert_eq!(decoded.name.as_ptr(), bytes[11..].as_ptr());
 }
 
 /// 容器往返：序列、可选、数组、元组、双端队列、映射、集合。
@@ -215,26 +217,24 @@ fn misc_types_roundtrip() {
     assert_eq!(roundtrip(&PathBuf::from("/tmp/a")), PathBuf::from("/tmp/a"));
 }
 
-// 结构体形态与线格式的对应关系（这是「零字段元数据」最直观的体现）：
+// 结构体形态与字段区布局的对应关系（这是「零字段元数据」最直观的体现）：
 //
-// | 声明 | 线上的样子 |
+// | 声明 | 字段区 |
 // |---|---|
-// | `struct Named { a: u32, b: String }`（packed） | a + b，无字段数头 |
-// | `struct Tuple(u8, i16)`（packed） | a + b，无字段数头 |
-// | `struct Newtype(u64)`（packed） | 只有 u64 本身 |
-// | `struct Unit;`（packed） | 0 字节 |
+// | `struct Named { a: u32, b: String }`（compat） | a + b |
+// | `struct Tuple(u8, i16)`（compat） | a + b |
+// | `struct Newtype(u64)`（compat） | 只有 u64 本身 |
+// | `struct Unit;`（compat） | 空字段区 |
 //
-// 也就是说：**具名与元组结构体线格式完全相同**，字段名从头到尾没有出现。
-// 唯一会改变布局的是「字段个数与顺序」，这正是「重命名字段不破坏兼容性、
-// 而重排字段会破坏兼容性」的原因。需要版本演进时使用 `compat`，它会额外
-// 写入字段数与 `u64le` 长度头。
+// compat 会在字段区前写 10 字节头部；字段区本身完全按声明顺序、没有字段名。
+// **具名与元组结构体的字段区完全相同**；重命名字段不改变字段区字节，重排字段会。
 
 /// 四种结构体形态（具名、元组、newtype、单元）以及它们的嵌套。
 #[test]
 fn struct_forms_roundtrip() {
-    /// 具名字段结构体：packed 无字段数头。
+    /// 具名字段结构体。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct Named {
         /// 第一个字段。
         a: u32,
@@ -244,22 +244,22 @@ fn struct_forms_roundtrip() {
 
     /// 元组结构体：字段名被省略，只按位置写。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct Tuple(u8, i16);
 
-    /// 单字段元组结构体（newtype）：packed 直接写字段。
+    /// 单字段元组结构体（newtype）。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct Newtype(u64);
 
-    /// 单元结构体：packed 时编码为 0 字节。
+    /// 单元结构体。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct Unit;
 
-    /// 嵌套结构体：验证 packed 内层结构没有额外头部。
+    /// 嵌套结构体：验证 compat 内层结构继续按自己的头部编码。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct Nested {
         /// 内层具名结构体。
         point: Named,
@@ -280,8 +280,11 @@ fn struct_forms_roundtrip() {
     assert_eq!(roundtrip(&Tuple(1, -2)), Tuple(1, -2));
     assert_eq!(roundtrip(&Newtype(7)), Newtype(7));
     assert_eq!(roundtrip(&Unit), Unit);
-    // packed newtype：7 直接编码成一个 varint。
-    assert_eq!(ew_ordpack::to_vec(&Newtype(7)).unwrap(), vec![7]);
+    // compat newtype：字段数 1、负载长度 1，随后是 varint(7)。
+    assert_eq!(
+        ew_ordpack::to_vec(&Newtype(7)).unwrap(),
+        vec![1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7]
+    );
     assert_eq!(
         roundtrip(&Nested {
             point: Named {
@@ -302,12 +305,13 @@ fn struct_forms_roundtrip() {
 
 /// 枚举的四种变体形态：单元、具名字段、单字段、多字段。
 ///
-/// packed 枚举编码为 `varint(变体号)` + 该变体的字段，所有变体都没有字段数头。
+/// 枚举现在只支持 JSON 模式，由 serde 决定变体的 JSON 表示。
+#[cfg(feature = "json")]
 #[test]
 fn enum_roundtrip() {
     /// 消息枚举，覆盖全部变体形态。
-    #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[derive(Encode, Decode, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    #[ordpack(json)]
     enum Message {
         /// 无载荷变体。
         Quit,
@@ -334,7 +338,7 @@ fn enum_roundtrip() {
 fn generics_roundtrip() {
     /// 携带泛型字段的结构体。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct Wrapper<T> {
         /// 泛型字段。
         value: T,
@@ -354,56 +358,12 @@ fn generics_roundtrip() {
     );
 }
 
-/// 自定义编解码器（固定 4 字节小端），用于测试 `#[ordpack(with)]`。
-mod hex {
-    use ew_ordpack::{Decoder, Encoder, Error, Reader, Writer};
-
-    /// 把 `u32` 写成 4 字节小端原始字节。
-    pub fn encode<W: Writer>(value: &u32, e: &mut Encoder<W>) -> Result<(), Error> {
-        e.write_raw(&value.to_le_bytes())
-    }
-
-    /// 读取 4 字节小端并还原 `u32`。
-    pub fn decode<'de, R: Reader<'de>>(d: &mut Decoder<'de, R>) -> Result<u32, Error> {
-        let bytes = d.read_raw(4)?;
-        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
-}
-
-/// `with` 字段的编解码完全由自定义函数决定，字节长度也随之改变。
-///
-/// 断言 `0x1234_5678` 以小端 4 字节写入（`78 56 34 12`），说明 `with`
-/// 没有被内部的 varint 路径覆盖。
-#[test]
-fn custom_with_roundtrip() {
-    /// 含自定义字段的结构体。
-    #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
-    struct Custom {
-        /// 走 `hex` 自定义编解码器。
-        #[ordpack(with = "hex")]
-        value: u32,
-        /// 普通 `u8` 字段。
-        tail: u8,
-    }
-
-    let value = Custom {
-        value: 0x1234_5678,
-        tail: 9,
-    };
-    let bytes = ew_ordpack::to_vec(&value).unwrap();
-    // 4 字节小端原始字节 + 1 字节 tail。
-    assert_eq!(bytes.len(), 5);
-    assert_eq!(&bytes[0..4], &[0x78, 0x56, 0x34, 0x12]);
-    assert_eq!(ew_ordpack::from_slice::<Custom>(&bytes).unwrap(), value);
-}
-
-/// 字段级属性：`skip`、`packed`。
+/// 字段级属性：`skip`。
 #[test]
 fn attributes_roundtrip() {
     /// `skip` 字段不参与编码，解码时取 `Default`。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct Skipping {
         /// 正常编码。
         a: u32,
@@ -420,8 +380,8 @@ fn attributes_roundtrip() {
         b: 2,
     };
     let bytes = ew_ordpack::to_vec(&value).unwrap();
-    // packed 没有字段数头，被 skip 的字段不写出，因此只有 `01 02`。
-    assert_eq!(bytes, vec![0x01, 0x02]);
+    // 字段数为 2、负载为 2 字节；被 skip 的字段不写出，字段区只有 `01 02`。
+    assert_eq!(bytes, vec![2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x02]);
     // 解码后 `cache` 回到默认值 0：被 skip 的字段不保留原值。
     assert_eq!(
         ew_ordpack::from_slice::<Skipping>(&bytes).unwrap(),
@@ -432,61 +392,33 @@ fn attributes_roundtrip() {
         }
     );
 
-    /// packed 结构体：省掉字段数前缀，字段紧邻。
+    /// 两个字段的 compat 结构体。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
-    struct Packed {
+    #[ordpack(compat)]
+    struct TwoFields {
         /// 第一个字段（2 字节）。
         a: u16,
         /// 第二个字段（2 字节）。
         b: u16,
     }
 
-    // 无字段数前缀，因此 `a` / `b` 各以 varint 形式连写。
+    // 字段数为 2、负载为 2 字节，字段区是 varint(1) + varint(2)。
+    let expected = vec![2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 2];
     assert_eq!(
-        ew_ordpack::to_vec(&Packed { a: 1, b: 2 }).unwrap(),
-        vec![1, 2]
+        ew_ordpack::to_vec(&TwoFields { a: 1, b: 2 }).unwrap(),
+        expected
     );
     assert_eq!(
-        ew_ordpack::from_slice::<Packed>(&[1, 2]).unwrap(),
-        Packed { a: 1, b: 2 }
+        ew_ordpack::from_slice::<TwoFields>(&expected).unwrap(),
+        TwoFields { a: 1, b: 2 }
     );
-}
-
-/// 变体 tag 可以被显式钉死，避免枚举变体顺序变化导致线格式漂移。
-#[test]
-fn enum_tags_roundtrip() {
-    /// 显式指定 tag 的枚举。
-    #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
-    enum Tagged {
-        /// tag 固定为 7（默认会是 0）。
-        #[ordpack(tag = 7)]
-        Seven,
-        /// tag 固定为 9（默认会是 1）。
-        #[ordpack(tag = 9)]
-        Nine,
-    }
-
-    assert_eq!(ew_ordpack::to_vec(&Tagged::Seven).unwrap(), vec![7]);
-    assert_eq!(ew_ordpack::to_vec(&Tagged::Nine).unwrap(), vec![9]);
-    assert_eq!(
-        ew_ordpack::from_slice::<Tagged>(&[7]).unwrap(),
-        Tagged::Seven
-    );
-    assert_eq!(
-        ew_ordpack::from_slice::<Tagged>(&[9]).unwrap(),
-        Tagged::Nine
-    );
-    // tag 8 不属于任何变体，必须报错。
-    assert!(ew_ordpack::from_slice::<Tagged>(&[8]).is_err());
 }
 
 // 版本兼容规则（对应下面的 `V1` / `V2`）：
 //
 // 1. **只在尾部追加字段**。线格式按声明顺序排列字段，新字段必须排在所有旧字段之后。
 // 2. **新字段必须有回退值**（`#[ordpack(default)]`）或类型可 `Default`。
-// 3. 必须使用 `#[ordpack(compat)]`：普通 packed 没有字段数/长度信息，不能演进。
+// 3. 必须使用 `#[ordpack(compat)]` 或 `#[ordpack(struct)]`：其他模式没有可演进的长度信息。
 //
 // `compat` 提供双向兼容：旧数据补默认值，新数据由旧类型按长度跳过未知尾部。
 
@@ -553,18 +485,17 @@ fn version_compatibility() {
 // | 属性 | 编码影响 | 解码影响 |
 // |---|---|---|
 // | `skip` | 字段不写出 | 该字段取 `Default`，线上不留位置 |
-// | `default` | 无 | 仅 `compat` 缺失字段时用回退值 |
-// | `packed` | 不写字段数与长度头 | 假定全部字段都存在，无版本兼容 |
+// | `default` | 无 | `compat` / `struct` 缺失字段时用回退值 |
 // | `compat` | 写字段数 + 8 字节长度头 | 缺失补默认值，多余跳过尾部 |
-// | `with` | 交给自定义函数 | 交给自定义函数 |
+// | `struct` | 写固定宽度字段 + 4 字节长度头 | 缺失补默认值，多余跳过尾部 |
+// | `json` | 纯 JSON，交给 serde | 纯 JSON，交给 serde |
 // | `sort` | 容器按编码字节排序 | 与普通容器相同 |
-// | `tag` | 用固定变体号替代声明序号 | 按固定 tag 匹配 |
 //
 // 两条容易忽略的推论：
 //
 // * `skip` 字段**不占线上位置**：它既不被写出，也不会让后续字段的序号后移。
 //   因此「给已有类型加一个 `skip` 字段」是线格式兼容的改动。
-// * 只有 `compat` 支持版本演进；`packed` 的布局是固定版本。
+// * `compat` 和 `struct` 支持版本演进；`json` 的演进由 serde 决定。
 
 /// 各类解码错误的种类必须稳定（错误种类是对外契约的一部分）。
 #[test]
@@ -594,7 +525,7 @@ fn errors_are_reported() {
 
 /// 顶点结构体，供错误测试与 `to_slice` 测试共用。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Point {
     /// 横坐标（zigzag varint）。
     x: i32,
@@ -604,7 +535,7 @@ struct Point {
 
 /// `to_slice` 与 `to_vec` 编码结果一致；缓冲区过小则返回 `BufferFull`。
 ///
-/// `Point { x: 1, y: -2 }` 需要 2 字节（`02 03`），因此 1 字节的缓冲区
+/// `Point { x: 1, y: -2 }` 需要 12 字节（compat 头部 + `02 03`），因此 1 字节的缓冲区
 /// 必须在写入过程中报错，而不是写出半截数据后返回成功。
 #[test]
 fn to_slice_matches_to_vec() {
@@ -626,7 +557,7 @@ fn to_slice_matches_to_vec() {
 fn fingerprints_differ() {
     /// `x` 为 32 位。
     #[derive(Encode, Decode)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct A {
         /// 字段。
         x: u32,
@@ -634,7 +565,7 @@ fn fingerprints_differ() {
 
     /// `x` 为 64 位（线上字节数不同）。
     #[derive(Encode, Decode)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct B {
         /// 字段。
         x: u64,

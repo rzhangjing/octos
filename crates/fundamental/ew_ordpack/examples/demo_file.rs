@@ -42,7 +42,7 @@ const HEADER_LEN: usize = 13;
 
 /// 被持久化的配置类型。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Config {
     /// 配置 ID。
     id: u64,

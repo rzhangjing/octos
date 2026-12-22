@@ -8909,6 +8909,8 @@ version = "0.1.0"
 dependencies = [
  "bincode 2.0.1",
  "ew_ordpack_derive",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

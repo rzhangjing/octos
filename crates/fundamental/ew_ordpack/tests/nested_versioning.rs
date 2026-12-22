@@ -6,10 +6,8 @@
 //! * 内层结构追加字段后，旧数据可以被新结构读取（新字段取默认值）；
 //! * 内层结构追加字段后，新数据可以被旧结构读取（内层 `compat` 跳过未知尾部）；
 //! * 嵌套容器（`Vec` / `Option` / `String`）中的结构正常编解码；
-//! * 仅在外层开启 `compat`、内层为 `packed` 时，内层新增字段不能被旧结构跳过，
-//!   必须明确失败。
 
-use ew_ordpack::{Decode, Encode, ErrorKind};
+use ew_ordpack::{Decode, Encode};
 
 /// 旧版最内层结构，两个字段。
 #[derive(Encode, Decode, PartialEq, Debug)]
@@ -39,7 +37,7 @@ struct LeafV2 {
 
 /// 旧版中间层结构。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct MidV1 {
     /// 中间层标识。
     id: u64,
@@ -51,7 +49,7 @@ struct MidV1 {
 
 /// 新版中间层结构。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct MidV2 {
     /// 中间层标识。
     id: u64,
@@ -63,7 +61,7 @@ struct MidV2 {
 
 /// 旧版顶层结构。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct RootV1 {
     /// 顶层标题。
     title: String,
@@ -75,7 +73,7 @@ struct RootV1 {
 
 /// 新版顶层结构。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct RootV2 {
     /// 顶层标题。
     title: String,
@@ -163,7 +161,7 @@ fn new_data_decodes_into_old_nested_schema() {
 
 /// 嵌套容器中的结构体正常编解码。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct ArchiveV2 {
     /// 容器标签。
     label: String,
@@ -185,56 +183,4 @@ fn nested_containers_roundtrip_works() {
     let decoded: ArchiveV2 = ew_ordpack::from_slice(&bytes).unwrap();
 
     assert_eq!(decoded, value);
-}
-
-// 下面的类型故意只在“外壳”加 compat，内层使用 packed（没有长度前缀）。
-// 它们用于验证：外壳的 payload 长度只能跳过外壳自己的未知尾部字段，
-// 无法让旧的外壳跳过内层新增字段。
-
-/// packed 的内层旧结构。
-#[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
-struct StrictLeafV1 {
-    /// 唯一字段。
-    value: u32,
-}
-
-/// packed 的内层新结构：在尾部追加字段。
-#[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
-struct StrictLeafV2 {
-    /// 原有字段。
-    value: u32,
-    /// 新增字段。
-    #[ordpack(default)]
-    extra: u32,
-}
-
-/// 使用 compat 外壳包装旧内层的结构。
-#[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(compat)]
-struct CompatOuterV1 {
-    /// 内层结构。
-    inner: StrictLeafV1,
-}
-
-/// 使用 compat 外壳包装新内层的结构。
-#[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(compat)]
-struct CompatOuterV2 {
-    /// 内层结构。
-    inner: StrictLeafV2,
-}
-
-/// 旧外壳 + packed 旧内层无法读取新外壳 + packed 新内层：外层长度检查会发现
-/// 内层多出的字段没有被消费。
-#[test]
-fn outer_compat_alone_cannot_skip_unknown_inner_fields() {
-    let new = CompatOuterV2 {
-        inner: StrictLeafV2 { value: 1, extra: 2 },
-    };
-    let bytes = ew_ordpack::to_vec(&new).unwrap();
-    let err = ew_ordpack::from_slice::<CompatOuterV1>(&bytes).unwrap_err();
-
-    assert_eq!(err.kind(), ErrorKind::Custom("compat length mismatch"));
 }

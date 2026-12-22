@@ -15,15 +15,24 @@ categories = ["encoding"]
 
 [dependencies]
 ew_ordpack_derive = { version = "0.1.0", path = "ew_ordpack_derive", optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 bincode = { version = "2", features = ["derive"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[[example]]
+name = "demo_json"
+required-features = ["json"]
 
 [features]
 default = ["std", "derive"]
 std = ["alloc"]
 alloc = []
 derive = ["dep:ew_ordpack_derive"]
+json = ["std", "dep:serde", "dep:serde_json"]
 unchecked = []
 
 # The upstream crate also carried `[profile.release] lto = "thin"` and

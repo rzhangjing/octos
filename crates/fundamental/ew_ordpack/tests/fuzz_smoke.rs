@@ -36,7 +36,7 @@ use ew_ordpack::{Decode, Encode};
 
 /// 结构复杂的载荷：覆盖标量、字符串、布尔、序列、元组与映射。
 #[derive(Encode, Decode, Clone, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Payload {
     /// 多字节 varint。
     id: u64,
@@ -68,8 +68,10 @@ struct CompatPayload {
 }
 
 /// 递归枚举：让随机输入能构造出较深的嵌套。
+#[cfg(feature = "json")]
 #[derive(Encode, Decode, Clone, PartialEq, Debug)]
-#[ordpack(packed)]
+#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize))]
+#[ordpack(json)]
 enum Message {
     /// 无载荷。
     Quit,
@@ -83,8 +85,7 @@ enum Message {
 
 /// 极简 xorshift64 伪随机数发生器。
 ///
-/// 自己实现而不是引入 `rand`：本 crate 的 dev-dependencies 只保留 `bincode`，
-/// 而这类测试对随机数质量要求很低，可复现性才是关键。
+/// 自己实现而不是引入 `rand`：这类测试对随机数质量要求很低，可复现性才是关键。
 struct Rng(u64);
 
 impl Rng {
@@ -126,6 +127,7 @@ impl Rng {
     /// 随机生成一条 `Message`，`depth` 限制递归层数。
     ///
     /// `depth == 0` 时从 3 个非递归变体中选择，避免无限递归。
+    #[cfg(feature = "json")]
     fn message(&mut self, depth: usize) -> Message {
         match self.range(if depth == 0 { 3 } else { 4 }) {
             0 => Message::Quit,
@@ -160,7 +162,8 @@ impl Rng {
 }
 
 // 「任意字节」测试的强度来自两点：输入长度在 0..96 之间变化（覆盖空输入、截断
-// 在各种长度前缀中间的情形），目标类型覆盖了结构体 / 递归枚举 / 映射 / 元组，
+// 在各种长度前缀中间的情形），目标类型覆盖了结构体 / 递归 JSON 枚举（需
+// `json` feature）/ 映射 / 元组，
 // 因此解码器里每个读取分支都会被随机数据命中。20_000 次迭代在 debug 构建下
 // 也能在一秒内跑完，适合放进常规 CI。
 //
@@ -171,8 +174,9 @@ impl Rng {
 
 /// 任意字节串解码都不得 panic（安全性质）。
 ///
-/// 覆盖多种目标类型：结构体、递归枚举、compat 结构体、字符串、序列、映射、
-/// 装箱可选值与元组。断言只要求「返回 Result」，任何 panic 都会让测试失败。
+/// 覆盖多种目标类型：结构体、递归 JSON 枚举（需 `json` feature）、compat
+/// 结构体、字符串、序列、映射、装箱可选值与元组。断言只要求「返回 Result」，
+/// 任何 panic 都会让测试失败。
 #[test]
 fn arbitrary_bytes_never_panic() {
     let mut rng = Rng::new(0x1234_5678_9abc_def0);
@@ -182,6 +186,7 @@ fn arbitrary_bytes_never_panic() {
 
         // 逐个目标类型尝试解码，故意丢弃结果：只关心「不 panic」。
         let _ = ew_ordpack::from_slice::<Payload>(&bytes);
+        #[cfg(feature = "json")]
         let _ = ew_ordpack::from_slice::<Message>(&bytes);
         let _ = ew_ordpack::from_slice::<CompatPayload>(&bytes);
         let _ = ew_ordpack::from_slice::<String>(&bytes);
@@ -215,6 +220,7 @@ fn decoded_values_reencode() {
             let encoded = ew_ordpack::to_vec(&value).unwrap();
             assert_eq!(ew_ordpack::from_slice::<String>(&encoded).unwrap(), value);
         }
+        #[cfg(feature = "json")]
         if let Ok(value) = ew_ordpack::from_slice::<Message>(&bytes) {
             let encoded = ew_ordpack::to_vec(&value).unwrap();
             assert_eq!(ew_ordpack::from_slice::<Message>(&encoded).unwrap(), value);
@@ -232,11 +238,14 @@ fn random_values_roundtrip() {
         let decoded: Payload = ew_ordpack::from_slice(&bytes).unwrap();
         assert_eq!(decoded, value);
 
-        // 三层递归的枚举同样往返。
-        let message = rng.message(3);
-        let bytes = ew_ordpack::to_vec(&message).unwrap();
-        let decoded: Message = ew_ordpack::from_slice(&bytes).unwrap();
-        assert_eq!(decoded, message);
+        // 三层递归的 JSON 枚举同样往返。
+        #[cfg(feature = "json")]
+        {
+            let message = rng.message(3);
+            let bytes = ew_ordpack::to_vec(&message).unwrap();
+            let decoded: Message = ew_ordpack::from_slice(&bytes).unwrap();
+            assert_eq!(decoded, message);
+        }
     }
 }
 

@@ -1,7 +1,6 @@
 //! `#[ordpack(compat)]`：带长度前缀的向后 / 向前兼容模式。
 //!
-//! `packed` 模式没有字段数头或长度头，布局固定；`compat` 模式在字段数之后
-//! **追加一个固定 8 字节的 `u64le(payload_len)`**：
+//! `compat` 模式在字段数之后**追加一个固定 8 字节的 `u64le(payload_len)`**：
 //!
 //! * 旧数据（字段少）→ 新类型：缺失字段取 `default`；
 //! * 新数据（字段多）→ 旧类型：解完自己认识的字段后，按 payload 长度跳过未知尾部；
@@ -13,13 +12,13 @@
 //!
 //! | 写入方 | 读取方 | 结果 |
 //! |---|---|---|
-//! | packed V1 | packed V2 | 不支持演进：缺少尾部字段，会解码失败或错位 |
-//! | packed V2 | packed V1 | 不支持演进：多出的字段不会被跳过 |
+//! | struct V1 | struct V2 | 成功，新字段取默认值（负载长度必须落在字段边界） |
+//! | struct V2 | struct V1 | 成功，跳过未知尾部 |
 //! | compat V1 | compat V2 | 成功，新字段取默认值 |
 //! | compat V2 | compat V1 | 成功，按 payload 长度跳过未知尾部 |
 //! | compat 任意 | compat 任意（长度被篡改） | 失败，末尾一致性检查兜底 |
 //!
-//! 也就是说：只有 `compat` 提供版本演进能力；`packed` 的布局固定，不能增删字段。
+//! `compat` 与 `struct` 都提供版本演进能力；`json` 的演进交给 serde。
 //!
 //! # 为什么长度前缀不能替代字段数
 //!
@@ -105,7 +104,7 @@ fn compat_old_to_new() {
 
 /// 新数据 → 旧类型：忽略（跳过）未知的尾部字段，而不是报错。
 ///
-/// 这是 `compat` 相对 `packed` 的核心能力：依靠 payload 长度精确跳过
+/// 这是 `compat` 的核心能力：依靠 payload 长度精确跳过
 /// 自己不认识的部分，因此不会把后续字节读错位。
 #[test]
 fn compat_new_to_old_skips_unknown_tail() {

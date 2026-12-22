@@ -14,10 +14,10 @@
 //! 第二条容易被忽略：若某个类型的 `encoded_len` 只返回上界，`to_slice` 仍然
 //! 安全（它每次写入都检查边界），但 `to_slice_unchecked` 会写出缓冲区之外。
 //! 因此只有在本 crate 保证「所有 `encoded_len` 精确」的前提下才能启用该
-//! feature——带 `#[ordpack(with)]` 字段的类型返回 `None`，正因如此。
+//! feature——`#[ordpack(json)]` 模式的 `encoded_len()` 返回 `None`，正因如此。
 //!
-//! 本测试之所以能用「恰好长度的缓冲区」，就是因为它只用了派生的普通类型；对
-//! 含 `with` 字段的类型，`encoded_len()` 返回 `None`，此时应改用 `to_slice`。
+//! 本测试之所以能用「恰好长度的缓冲区」，就是因为它只用了二进制派生类型；对
+//! JSON 模式，`encoded_len()` 返回 `None`，此时应改用 `to_slice`。
 //!
 //! # 性能预期
 //!
@@ -31,7 +31,7 @@ use ew_ordpack::{Decode, Encode};
 
 /// 覆盖多种字段类型的载荷：varint、字符串、字节向量。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Payload {
     /// 多字节 varint 字段。
     id: u64,

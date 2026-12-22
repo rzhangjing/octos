@@ -20,11 +20,10 @@
 //!
 //! | 场景 | 度量目标 |
 //! |---|---|
-//! | `Point` | packed 小结构体的基础路径 |
+//! | `Point` | compat 小结构体的基础路径（含 10 字节头） |
 //! | `Point (hand written)` | 理论下界：无泛型、无 trait 分发、无边界检查 |
-//! | `Point (bincode 2)` | 同类格式的外部参照实现 |
-//! | `User` / `Vec<Event>` | 混合字段与枚举 tag 分支的实际成本 |
-//! | `User (compat)` | compat 的字段数头、8 字节长度头与分块路径开销 |
+//! | `Point (bincode 2)` | 外部时间参照；bincode 2 B，compat Point 12 B |
+//! | `User` | 混合字段（compat）的实际成本 |
 //! | `Vec<u8>` vs `Bytes<Vec<u8>>` | 逐元素路径与批量 `memcpy` 路径的解码差距 |
 //! | `HashMap plain` vs `HashMap sorted` | 确定性编码（排序）的额外开销 |
 //! | `User (to_vec)` | 含分配成本的端到端路径 |
@@ -72,7 +71,7 @@ use ew_ordpack::{Decode, Encode};
 ///
 /// 两个 `derive` 同时存在，是为了让「同一份数据、两种实现」的对比尽可能公平。
 #[derive(Encode, Decode, bincode::Encode, bincode::Decode, Clone, Copy, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Point {
     /// 横坐标（zigzag varint）。
     x: i32,
@@ -82,36 +81,8 @@ struct Point {
 
 /// 混合字段结构体：整数、字符串、布尔与浮点，代表「典型业务对象」。
 #[derive(Encode, Decode, bincode::Encode, bincode::Decode, Clone)]
-#[ordpack(packed)]
-struct User {
-    /// 用户 ID。
-    id: u64,
-    /// 用户名。
-    name: String,
-    /// 是否激活。
-    active: bool,
-    /// 评分。
-    score: f64,
-}
-
-/// 枚举基准：四种变体形态（单元、单字段、具名、字符串）。
-#[derive(Encode, Decode, Clone)]
-#[ordpack(packed)]
-enum Event {
-    /// 无载荷。
-    Tick,
-    /// 单字段载荷。
-    Key(u32),
-    /// 具名字段载荷。
-    Resize { w: u16, h: u16 },
-    /// 字符串载荷。
-    Message(String),
-}
-
-/// 使用 `compat` 模式的 `User`：多一个长度前缀，用来测量该模式的固定开销。
-#[derive(Encode, Decode, Clone)]
 #[ordpack(compat)]
-struct CompatUser {
+struct User {
     /// 用户 ID。
     id: u64,
     /// 用户名。
@@ -124,7 +95,7 @@ struct CompatUser {
 
 /// 未排序的 `HashMap` 包装：迭代顺序随机。
 #[derive(Encode, Decode, Clone)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct PlainMap {
     /// 映射本体。
     entries: HashMap<String, u64>,
@@ -132,7 +103,7 @@ struct PlainMap {
 
 /// 排序编码的 `HashMap` 包装：`#[ordpack(sort)]` 会多一次排序开销。
 #[derive(Encode, Decode, Clone)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct SortedMap {
     /// 映射本体（按编码后 key 字节排序写出）。
     #[ordpack(sort)]
@@ -140,13 +111,13 @@ struct SortedMap {
 }
 
 // ---------------------------------------------------------------------------
-// Point 的手写编解码器（线格式相同），作为性能下界参照。
+// Point 的手写 compat 编解码器（线格式相同），作为性能下界参照。
 // ---------------------------------------------------------------------------
 
 // 手写实现的作用是给出「理论上界性能」：它就是同一份线格式在不考虑抽象成本时
 // 的样子。与它的比值回答的问题是「trait 抽象 + 泛型 + 边界检查到底花了多少」：
 //
-// * 编码：`manual_encode_point` 直接写两个 zigzag varint，
+// * 编码：`manual_encode_point` 直接写 compat 头部与两个 zigzag varint，
 //   没有 `Encoder` 包装、没有 `Result` 传播、不检查缓冲区剩余空间。
 // * 解码：`manual_decode_point` 直接按字节索引读取，不做 varint 溢出检查、
 //   不维护嵌套深度、不返回带偏移的错误。
@@ -198,22 +169,26 @@ fn unzigzag(value: u64) -> i64 {
     ((value >> 1) as i64) ^ -((value & 1) as i64)
 }
 
-/// 手写编码 `Point`：zigzag(x) + zigzag(y)。
+/// 手写编码 `Point`：compat 头部 + zigzag(x) + zigzag(y)。
 ///
 /// 这条路径刻意写成「理论最优」形态：无泛型、无 trait 分发、无边界检查，
 /// 用来标定库实现的性能下界。
 #[inline]
 fn manual_encode_point(point: &Point, out: &mut [u8]) -> usize {
-    let mut pos = 0;
+    out[0] = 2;
+    out[1] = 0;
+    let mut pos = 10;
     write_varint(zigzag(point.x as i64), out, &mut pos);
     write_varint(zigzag(point.y as i64), out, &mut pos);
+    let payload = (pos - 10) as u64;
+    out[2..10].copy_from_slice(&payload.to_le_bytes());
     pos
 }
 
-/// 手写解码 `Point`：读两个 zigzag varint。
+/// 手写解码 `Point`：跳过 compat 头部后读两个 zigzag varint。
 #[inline]
 fn manual_decode_point(input: &[u8]) -> Point {
-    let mut pos = 0;
+    let mut pos = 10;
     let x = unzigzag(read_varint(input, &mut pos)) as i32;
     let y = unzigzag(read_varint(input, &mut pos)) as i32;
     Point { x, y }
@@ -425,7 +400,8 @@ impl Bench {
 /// 用 bincode 2 测量 `Point` 的编解码耗时，作为外部参照实现。
 ///
 /// bincode 使用 `varint` + zigzag 的 `standard()` 配置，与 `ew_ordpack` 的
-/// 整数编码方式接近，因此这两个比值最能反映实现质量差异。
+/// 整数编码方式接近；但 `ew_ordpack` 现在是 compat 模式（额外带 10 字节头），
+/// 两者线格式大小不同，比值只表示时间参照，而不是等字节格式对比。
 fn bench_bincode_point(point: &Point, iters: usize) -> (f64, f64) {
     let config = bincode::config::standard();
     let bytes = bincode::encode_to_vec(point, config).unwrap();
@@ -668,31 +644,12 @@ fn main() {
     for i in 0..100 {
         map.insert(format!("key-{i}"), i as u64);
     }
-    // 100 个枚举：四种变体轮换，测 tag 分支预测。
-    let events: Vec<Event> = (0..100)
-        .map(|i| match i % 4 {
-            0 => Event::Tick,
-            1 => Event::Key(i),
-            2 => Event::Resize {
-                w: i as u16,
-                h: i as u16,
-            },
-            _ => Event::Message(format!("msg-{i}")),
-        })
-        .collect();
-
     // ---- 二进制大块数据：对比逐元素路径与 `Bytes` 批量路径 ----
     let blob: Vec<u8> = (0..1024).map(|i| (i % 251) as u8).collect();
     let big_blob: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
     let bulk_1k = ew_ordpack::Bytes(blob.clone());
     let bulk_64k = ew_ordpack::Bytes(big_blob.clone());
     let text = "x".repeat(1024);
-    let compat_user = CompatUser {
-        id: 42,
-        name: "Aristotle".into(),
-        active: true,
-        score: 61.5,
-    };
     let plain_map = PlainMap {
         entries: map.clone(),
     };
@@ -711,7 +668,6 @@ fn main() {
     bench.measure("Vec<Point> x1000", &points, 50_000);
     bench.measure("Vec<u32> x1000", &numbers, 200_000);
     bench.measure("HashMap<String,u64>", &map, 50_000);
-    bench.measure("Vec<Event> x100", &events, 200_000);
     bench.measure("Vec<u8> 1KiB", &blob, 200_000);
     bench.measure("Vec<u8> 64KiB", &big_blob, 5_000);
     bench.measure("Bytes<Vec<u8>> 1KiB", &bulk_1k, 200_000);
@@ -719,7 +675,6 @@ fn main() {
     bench.measure("String 1KiB", &text, 200_000);
     bench.measure("u32 (one varint)", &300u32, 20_000_000);
     bench.measure("Vec<u32> x1", &vec![300u32], 10_000_000);
-    bench.measure("User (compat)", &compat_user, 2_000_000);
     bench.measure("HashMap plain", &plain_map, 50_000);
     bench.measure("HashMap sorted", &sorted_map, 20_000);
     // `to_vec` 路径单独测：包含分配成本，与 `to_slice` 的差额即分配开销。
@@ -728,7 +683,7 @@ fn main() {
 
     // ---- 手写下界（floor） ----
     let iters = 5_000_000;
-    let mut buf = [0u8; 8];
+    let mut buf = [0u8; 16];
     let bytes = ew_ordpack::to_vec(&point).unwrap();
 
     for _ in 0..1_000 {
@@ -750,10 +705,10 @@ fn main() {
     }
     let manual_dec = start.elapsed().as_secs_f64() * 1e9 / iters as f64;
 
-    // 手写实现的字节数是 2（`02 03`），与 packed 库实现一致。
+    // 手写实现与 compat 库实现的字节数一致。
     bench.push(Row {
         name: "Point (hand written)",
-        size: 2,
+        size: 12,
         enc_ns: manual_enc,
         dec_ns: manual_dec,
         to_vec_ns: None,
@@ -774,7 +729,7 @@ fn main() {
     // ---- 可选：`unchecked` 路径（关闭每次写入的边界检查） ----
     #[cfg(feature = "unchecked")]
     {
-        let mut ubuf = [0u8; 8];
+        let mut ubuf = [0u8; 16];
         for _ in 0..1_000 {
             // SAFETY: 缓冲区大于 Point::encoded_len()。
             unsafe {
@@ -791,7 +746,8 @@ fn main() {
         let ns = start.elapsed().as_secs_f64() * 1e9 / iters as f64;
         println!(
             "{:<24} {:>6} B | enc {ns:>7.1} ns    | to_slice_unchecked",
-            "Point", 2
+            "Point",
+            point.encoded_len().unwrap()
         );
     }
 

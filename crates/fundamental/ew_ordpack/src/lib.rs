@@ -1,17 +1,18 @@
 //! # ew_ordpack
 //!
-//! 由 schema 驱动的二进制序列化框架，**在线格式中不携带任何字段元数据**。
+//! 由 schema 驱动的序列化框架：二进制模式在线格式中不携带字段元数据，
+//! JSON 模式则直接使用纯 JSON。
 //!
-//! 每个派生类型必须显式选择 `#[ordpack(packed)]` 或 `#[ordpack(compat)]`。
-//! `packed` 按声明顺序直接写字段，`compat` 额外写字段数与 8 字节负载长度；
-//! 枚举只能使用 `packed`。字段名与字段编号永远不会写入字节流；解码器完全依据
-//! 类型定义还原布局。
+//! 每个派生类型必须从三种模式中显式选择一种：`compat`、`json` 或 `struct`。
+//! `compat` 写字段数与 8 字节负载长度，`json` 直接使用纯 JSON，`struct` 使用
+//! 固定宽度字段与 `u32le` 负载长度。枚举只能使用 `json`。字段名与字段编号不会
+//! 写入二进制模式；解码器完全依据类型定义还原布局。
 //!
 //! ```no_run
 //! use ew_ordpack::{Decode, Encode};
 //!
 //! #[derive(Encode, Decode)]
-//! #[ordpack(packed)]
+//! #[ordpack(compat)]
 //! struct User {
 //!     id: u64,
 //!     name: String,
@@ -20,11 +21,11 @@
 //!
 //! let user = User { id: 1, name: "ab".into(), active: true };
 //! let bytes = ew_ordpack::to_vec(&user).unwrap();
-//! // 01 | 02 61 62 | 01
+//! // 03 00 | 05 00 00 00 00 00 00 00 | 01 | 02 61 62 | 01
 //! let decoded: User = ew_ordpack::from_slice(&bytes).unwrap();
 //! ```
 //!
-//! ## 线格式（v3）
+//! ## 线格式（v5）
 //!
 //! | Rust 类型 | 编码方式 |
 //! |---|---|
@@ -38,9 +39,9 @@
 //! | `Vec<T>` / `&[T]` | `varint(len)` + 各元素 |
 //! | `[T; N]` | 仅元素，不写长度 |
 //! | `Option<T>` | `0x00` / `0x01` + `T` |
-//! | 结构体（`packed`） | 各字段顺序拼接，无头部 |
 //! | 结构体（`compat`） | `u16le(字段数)` + `u64le(负载长度)` + 各字段 |
-//! | 枚举（`packed`） | `varint(变体 tag)` + 该变体各字段 |
+//! | 结构体（`struct`） | `u32le(负载长度)` + 固定宽度字段 |
+//! | 结构体 / 枚举（`json`） | 纯 UTF-8 JSON |
 //!
 //! 哈希表 / 哈希集合的迭代顺序不稳定，因此逐字节可复现的输出仅对确定性容器
 //! （`BTreeMap`、`BTreeSet`）成立；`HashMap` / `HashSet` 需要确定性字节时
@@ -48,14 +49,16 @@
 //!
 //! ## 设计要点
 //!
-//! * **零字段元数据**：不写字段名、不写字段 id，节省空间但要求收发双方 schema 一致；
-//!   版本兼容由 `#[ordpack(compat)]` 提供的字段数与长度头支持；`packed` 的布局
-//!   是固定的，不能演进。两种模式都提供 [`Encode::FINGERPRINT`] 用于加载期校验。
+//! * **零字段元数据**：二进制模式不写字段名、不写字段 id，节省空间但要求收发双方
+//!   schema 一致；版本兼容由 `#[ordpack(compat)]` 或 `#[ordpack(struct)]` 提供。
+//!   JSON 的结构语义由 serde 负责。所有模式都提供 [`Encode::FINGERPRINT`] 用于
+//!   加载期校验。
 //! * **两级防护**：解码器对长度前缀做「与剩余字节数比较」的校验、对嵌套深度做
 //!   [`MAX_DEPTH`] 限制，避免恶意输入触发巨额预分配或栈溢出。
 //! * **零拷贝**：借用型目标（`&'de str`、`&'de [u8]`）直接指向输入缓冲区，
 //!   不产生额外分配。
 //! * **no_std**：关闭 `std` feature 后仅依赖 `core`（配合 `alloc` 使用容器类型）。
+//!   `json` feature 需要 `std`，因此不参与 no_std 构建。
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(feature = "unchecked"), forbid(unsafe_code))]
@@ -75,6 +78,47 @@ use core::marker::PhantomData;
 pub use ew_ordpack_derive::{Decode, Encode};
 
 mod impls;
+mod struct_value;
+
+pub use struct_value::StructValue;
+
+/// 纯 JSON 模式的辅助函数与 serde trait 重导出。
+///
+/// 通过启用 `json` feature 使用。`#[ordpack(json)]` 类型必须实现
+/// [`Serialize`](serde::Serialize) 与
+/// [`DeserializeOwned`](serde::de::DeserializeOwned)。
+///
+/// 纯 JSON 值没有长度前缀，适合作为顶层值或 JSON 类型内部字段；它不能嵌入
+/// `compat`（`encoded_len` 为 `None`）或 `struct`（固定宽度约束）。JSON 本身
+/// 依靠语法自定界，因此 `from_slice_prefix` 与 `StreamDecoder` 可以处理连续
+/// 多个 JSON 值。
+#[cfg(feature = "json")]
+pub mod json {
+    pub use serde::de::DeserializeOwned;
+    pub use serde::Serialize;
+
+    use crate::{Encoder, Error, ErrorKind, Writer};
+
+    /// 把 serde 错误转换成本库的统一错误种类。
+    pub(crate) fn error_kind(err: &serde_json::Error) -> ErrorKind {
+        ErrorKind::Json {
+            line: u32::try_from(err.line()).unwrap_or(u32::MAX),
+            column: u32::try_from(err.column()).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// 将 `value` 序列化为纯 JSON 并写入 `encoder`。
+    ///
+    /// 输出没有任何长度前缀；嵌套在二进制字段中时，解码端依靠 JSON 语法
+    /// 判断结束位置。
+    pub fn encode<T: Serialize, W: Writer>(
+        value: &T,
+        encoder: &mut Encoder<W>,
+    ) -> Result<(), Error> {
+        let bytes = serde_json::to_vec(value).map_err(|err| Error::new(error_kind(&err)))?;
+        encoder.write_raw(&bytes)
+    }
+}
 
 /// 线格式版本号。
 ///
@@ -84,7 +128,11 @@ mod impls;
 /// v2：`compat` 的负载长度由 varint 改为固定 8 字节小端 `u64`。
 /// v3：删除默认字段数模式和 transparent，只保留 `packed` / `compat`；
 /// 枚举只能使用 `packed`。
-pub const FORMAT_VERSION: u8 = 3;
+/// v4：新增 `json`（纯 JSON）与 `struct`（固定宽度 + `u32le` 负载长度）；
+/// 派生类型的指纹加入模式标记。
+/// v5：移除 `packed` 模式；枚举只能使用 `json`，结构体使用
+/// `compat` / `json` / `struct`。
+pub const FORMAT_VERSION: u8 = 5;
 
 /// 解码器允许的最大嵌套深度。
 ///
@@ -143,6 +191,13 @@ pub enum ErrorKind {
         got: u8,
         /// 允许的最大 tag。
         max: u8,
+    },
+    /// JSON 序列化或语法错误。
+    Json {
+        /// 出错行号（1 开始）。
+        line: u32,
+        /// 出错列号（1 开始）。
+        column: u32,
     },
     /// 字段数与预期不符（保留用于兼容性错误诊断）。
     FieldCount {
@@ -230,6 +285,9 @@ impl fmt::Display for Error {
             }
             ErrorKind::InvalidTag { got, max } => {
                 write!(f, "invalid tag {got} (expected <= {max})")
+            }
+            ErrorKind::Json { line, column } => {
+                write!(f, "JSON error at line {line}, column {column}")
             }
             ErrorKind::FieldCount { got, expected } => {
                 write!(f, "field count {got} does not match expected {expected}")
@@ -471,6 +529,16 @@ pub trait Reader<'de> {
     /// 返回剩余可读字节数。
     fn remaining(&self) -> usize;
 
+    /// 如果底层输入是一块连续切片，返回尚未消费的部分。
+    ///
+    /// 这是纯 JSON 模式在无长度前缀时判断「一个 JSON 值到哪里结束」所需的
+    /// 能力。自定义 Reader 若不实现它，仍可用于所有二进制模式；JSON 解码会
+    /// 返回 [`ErrorKind::Unsupported`]。
+    #[inline]
+    fn remaining_slice(&self) -> Option<&'de [u8]> {
+        None
+    }
+
     /// 跳过 `len` 字节。
     ///
     /// 默认实现借助 `read` 完成（保持在 trait 约束之内）；具体实现可以覆盖为
@@ -542,6 +610,12 @@ impl<'de> Reader<'de> for SliceReader<'de> {
     #[inline]
     fn remaining(&self) -> usize {
         self.buf.len() - self.pos
+    }
+
+    /// 返回尚未消费的切片，供 JSON 等自定界格式解析。
+    #[inline]
+    fn remaining_slice(&self) -> Option<&'de [u8]> {
+        Some(&self.buf[self.pos..])
     }
 
     /// 只移动游标，不做任何拷贝（跳过多余的尾部字段时使用）。
@@ -624,6 +698,12 @@ impl<W: Writer> Encoder<W> {
     /// 无条件读 2 字节，派生代码更简单也更快。
     #[inline]
     pub fn write_u16(&mut self, value: u16) -> Result<(), Error> {
+        self.put(&value.to_le_bytes())
+    }
+
+    /// 写入定长小端 `u32`（用于 `struct` 的负载长度）。
+    #[inline]
+    pub fn write_u32_le(&mut self, value: u32) -> Result<(), Error> {
         self.put(&value.to_le_bytes())
     }
 
@@ -731,7 +811,7 @@ impl<W: Writer> Encoder<W> {
         self.write_u16(count)
     }
 
-    /// 写入枚举变体 tag。
+    /// 写入一个 varint tag（通用辅助方法；派生枚举已改用 JSON 模式）。
     #[inline]
     pub fn write_tag(&mut self, tag: u64) -> Result<(), Error> {
         self.write_varint(tag)
@@ -825,6 +905,13 @@ impl<'de, R: Reader<'de>> Decoder<'de, R> {
     pub fn read_u16(&mut self) -> Result<u16, Error> {
         let bytes = self.read_exact(2)?;
         Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
+    /// 读取定长小端 `u32`（用于 `struct` 的负载长度）。
+    #[inline]
+    pub fn read_u32_le(&mut self) -> Result<u32, Error> {
+        let bytes = self.read_exact(4)?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     /// 读取定长小端 `u64`（用于 `compat` 的负载长度）。
@@ -997,10 +1084,40 @@ impl<'de, R: Reader<'de>> Decoder<'de, R> {
         self.read_u16()
     }
 
-    /// 读取枚举变体 tag。
+    /// 读取一个 varint tag（通用辅助方法；派生枚举已改用 JSON 模式）。
     #[inline]
     pub fn read_tag(&mut self) -> Result<u64, Error> {
         self.read_varint()
+    }
+
+    /// 从当前剩余输入中解析一个纯 JSON 值，并恰好消费它占用的字节。
+    ///
+    /// 只对能提供连续剩余切片的 Reader（例如 [`SliceReader`] 以及
+    /// [`StreamDecoder`] 内部的切片尝试）可用。JSON 未闭合导致的 EOF 会映射为
+    /// [`ErrorKind::UnexpectedEof`]，以便流式解码器继续补充数据。
+    #[cfg(feature = "json")]
+    #[inline]
+    pub fn read_json<T>(&mut self) -> Result<T, Error>
+    where
+        T: crate::json::DeserializeOwned,
+    {
+        let bytes = match self.reader.remaining_slice() {
+            Some(bytes) => bytes,
+            None => return Err(self.err(ErrorKind::Unsupported("json requires a slice reader"))),
+        };
+        let mut stream = serde_json::Deserializer::from_slice(bytes).into_iter::<T>();
+        match stream.next() {
+            Some(Ok(value)) => {
+                let used = stream.byte_offset();
+                self.reader
+                    .skip(used)
+                    .map_err(|err| err.with_offset(self.reader.position() as u32))?;
+                Ok(value)
+            }
+            Some(Err(err)) if err.is_eof() => Err(self.err(ErrorKind::UnexpectedEof)),
+            Some(Err(err)) => Err(self.err(crate::json::error_kind(&err))),
+            None => Err(self.err(ErrorKind::UnexpectedEof)),
+        }
     }
 
     /// 返回当前输入字节位置。
@@ -1047,11 +1164,14 @@ impl<'de, R: Reader<'de>> Decoder<'de, R> {
 /// 实现者需要提供结构指纹（用于 schema 校验）与实际编码逻辑。`derive` feature
 /// 下的 `#[derive(Encode)]` 会生成全部成员。
 pub trait Encode {
-    /// 该类型的结构指纹：类型路径与各字段「线上相关的形状」的哈希，
-    /// **不包含字段名**。
+    /// 该类型的结构指纹：类型路径、模式与各字段「线上相关的形状」的哈希。
     ///
-    /// 用途是在加载数据时检测不兼容的 schema。之所以不含字段名，是因为线格式
-    /// 本身不写字段名：仅改字段名不会改变字节含义，不应让旧数据失效。
+    /// 二进制的 `compat` / `struct` 模式不包含字段名，因为线格式
+    /// 本身不写字段名：仅改字段名不会改变字节含义，不应让旧数据失效。JSON 模式
+    /// 的指纹会把模式、字段名与类型文本作为辅助信息混入，但 serde 的 `rename`
+    /// 等属性不由二进制指纹负责，JSON schema 的演进仍需由 serde 自身处理。
+    ///
+    /// 指纹包含 [`FORMAT_VERSION`] 与容器模式；改变模式或格式版本会使旧指纹失效。
     ///
     /// 默认值 `0` 表示「未提供指纹」，调用方应把 0 视作「无法校验」。
     const FINGERPRINT: u64 = 0;
@@ -1066,8 +1186,9 @@ pub trait Encode {
 
     /// 返回 [`Encode::encode`] 将产生的精确字节数（能廉价算出时）。
     ///
-    /// 返回 `None` 表示长度无法预计算（典型情况是字段使用了 `#[ordpack(with)]`
-    /// 自定义编解码器）。`unchecked` 路径要求该值精确。
+    /// 返回 `None` 表示长度无法预计算（典型情况是该类型使用
+    /// `#[ordpack(json)]` 纯 JSON 模式）。
+    /// `unchecked` 路径要求该值精确；`compat` 字段也要求精确长度。
     #[inline]
     fn encoded_len(&self) -> Option<usize> {
         None
@@ -1293,7 +1414,7 @@ where
 /// use ew_ordpack::{Decode, Encode, StreamDecoder};
 ///
 /// #[derive(Encode, Decode)]
-/// #[ordpack(packed)]
+/// #[ordpack(compat)]
 /// struct Row { id: u32, name: String }
 ///
 /// let mut bytes = ew_ordpack::to_vec(&Row { id: 1, name: "a".into() }).unwrap();
@@ -1481,6 +1602,32 @@ pub const fn fingerprint_init(name: &str) -> u64 {
     hash
 }
 
+/// 与 [`fingerprint_init`] 相同，但把容器模式也混入基线指纹。
+///
+/// 派生容器用它区分 `compat` / `json` / `struct`，避免把一种模式的
+/// 数据误认为另一种模式。
+pub const fn fingerprint_init_mode(name: &str, mode: &str) -> u64 {
+    let mut hash = FNV_OFFSET ^ (FORMAT_VERSION as u64);
+    let name_bytes = name.as_bytes();
+    let mut i = 0;
+    while i < name_bytes.len() {
+        hash ^= name_bytes[i] as u64;
+        hash = hash.wrapping_mul(FNV_PRIME);
+        i += 1;
+    }
+    // 用 0 分隔名称与模式，避免两个字符串拼接后产生歧义。
+    hash ^= 0;
+    hash = hash.wrapping_mul(FNV_PRIME);
+    let mode_bytes = mode.as_bytes();
+    let mut i = 0;
+    while i < mode_bytes.len() {
+        hash ^= mode_bytes[i] as u64;
+        hash = hash.wrapping_mul(FNV_PRIME);
+        i += 1;
+    }
+    hash
+}
+
 /// 用各字段的指纹（枚举还包括变体 tag）扩展已有指纹。
 ///
 /// 逐项异或后再乘质数，使字段顺序影响结果（换个顺序会得到不同指纹），
@@ -1501,6 +1648,11 @@ pub const fn fingerprint(name: &str, fields: &[u64]) -> u64 {
     fingerprint_combine(fingerprint_init(name), fields)
 }
 
+/// 便捷函数：由具名类型、模式与字段指纹计算完整指纹。
+pub const fn fingerprint_mode(name: &str, mode: &str, fields: &[u64]) -> u64 {
+    fingerprint_combine(fingerprint_init_mode(name, mode), fields)
+}
+
 /// 无符号 64 位 varint 占用的字节数。
 ///
 /// 用分段比较代替循环，使其可以在编译期作为 `const fn` 求值，也让
@@ -1515,15 +1667,15 @@ pub const fn varint_len(value: u64) -> usize {
         3
     } else if value < 0x1000_0000 {
         4
-    } else if value < 0x0080_0000_0000 {
+    } else if value < 0x8_0000_0000 {
         5
-    } else if value < 0x4_0000_0000 {
+    } else if value < 0x400_0000_0000 {
         6
-    } else if value < 0x200_0000_0000 {
+    } else if value < 0x2_0000_0000_0000 {
         7
-    } else if value < 0x1_0000_0000_0000 {
+    } else if value < 0x100_0000_0000_0000 {
         8
-    } else if value < 0x80_0000_0000_0000 {
+    } else if value < 0x8000_0000_0000_0000 {
         9
     } else {
         10

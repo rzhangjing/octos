@@ -26,8 +26,9 @@
 //! * **线格式**（具体字节）→ `tests/golden.rs`。那里冻结字节，改动即警报。
 //! * **类型面**（某个类型能不能往返）→ `tests/roundtrip.rs`。
 //! * **边界与错误种类**（必须精确断言 `ErrorKind`）→ 本文件。
-//! * **属性语义**（`skip` / `packed` / `sort` / `compat`）→
-//!   对应专题文件（`sort.rs`、`compat.rs`）或本文件的属性用例。
+//! * **属性语义**（`skip` / `sort` / `compat` / `struct` / `json`）→
+//!   对应专题文件（`sort.rs`、`compat.rs`、`struct_mode.rs`、`json.rs`）或本文件
+//!   的属性用例。
 //! * **健壮性**（截断、超大长度、随机字节）→ 本文件的 Robustness 段或
 //!   `tests/fuzz_smoke.rs`。
 //!
@@ -608,7 +609,7 @@ fn non_utf8_os_string_is_rejected() {
 
 // 派生类型的测试重点不是「字段值」，而是「类型形态」与「类型系统集成」：
 //
-// * **递归类型**：`enum Tree { Leaf, Node(Vec<Tree>) }`。指纹计算必须能在不展开
+// * **递归类型**：`struct Tree { children: Vec<Tree> }`。指纹计算必须能在不展开
 //   自身字段的前提下完成（靠 `KIND` 的浅层哈希），否则 `FINGERPRINT` 会无限
 //   递归。同时解码的嵌套深度会随层数增长，用来验证 `MAX_DEPTH` 生效。
 // * **const 泛型**：`FixedArray<4>` 与 `FixedArray<0>`。后者是边界——数组不占
@@ -623,23 +624,26 @@ fn non_utf8_os_string_is_rejected() {
 // 这些用例共同保证：派生宏在「类型形态的维度」上没有遗漏，而不是只在最简单
 // 的具名结构体上正确。
 
-/// 递归枚举：用于验证递归类型的指纹仍可计算、且能正常往返。
+/// 递归结构体：用于验证递归类型的指纹仍可计算、且能正常往返。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
-enum Tree {
-    /// 叶子变体（无载荷）。
-    Leaf,
-    /// 内部节点，携带子节点列表。
-    Node(Vec<Tree>),
+#[ordpack(compat)]
+struct Tree {
+    /// 子节点列表。
+    children: Vec<Tree>,
 }
 
 /// 递归类型必须能往返，而不需要 `Box`（`Vec` 在这里承担间接层）。
 #[test]
-fn recursive_enum() {
-    let value = Tree::Node(vec![
-        Tree::Leaf,
-        Tree::Node(vec![Tree::Leaf, Tree::Node(vec![])]),
-    ]);
+fn recursive_struct() {
+    let leaf = || Tree { children: vec![] };
+    let value = Tree {
+        children: vec![
+            leaf(),
+            Tree {
+                children: vec![leaf(), Tree { children: vec![] }],
+            },
+        ],
+    };
     assert_eq!(roundtrip(&value), value);
 
     // 递归类型的指纹必须是非零且可计算（KIND 机制避免了无限递归）。
@@ -648,16 +652,18 @@ fn recursive_enum() {
 
 /// 嵌套深度限制：超过 [`ew_ordpack::MAX_DEPTH`] 必须报错，而不是栈溢出。
 ///
-/// 构造 140 层嵌套（每层占 1 层深度：`Vec` + `Option`-less 的枚举载荷），
+/// 构造 140 层嵌套（每层占 1 层深度：`Vec` + 递归结构体），
 /// 超过上限 128；再验证 10 层嵌套可以正常解码，确认限制不会过严。
 #[test]
 fn nesting_limit_is_enforced() {
     /// 构造 `depth` 层嵌套的 `Tree`。
     fn deep(depth: usize) -> Tree {
         if depth == 0 {
-            Tree::Leaf
+            Tree { children: vec![] }
         } else {
-            Tree::Node(vec![deep(depth - 1)])
+            Tree {
+                children: vec![deep(depth - 1)],
+            }
         }
     }
 
@@ -674,7 +680,7 @@ fn nesting_limit_is_enforced() {
 
 /// 带 const 泛型参数的派生类型。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct FixedArray<const N: usize> {
     /// 定长字节数组（线上不写长度）。
     data: [u8; N],
@@ -697,7 +703,7 @@ fn const_generics() {
 
 /// 带类型参数的派生结构体。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Generic<T> {
     /// 泛型字段。
     value: T,
@@ -717,7 +723,7 @@ fn generic_struct() {
 
 /// 通过 `#[ordpack(bound = "...")]` 追加额外约束的结构体。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 #[ordpack(bound = "T: Copy")]
 struct Bounded<T> {
     /// 泛型字段（额外要求 `Copy`）。
@@ -728,7 +734,7 @@ struct Bounded<T> {
 ///
 /// 用于在 `ew_ordpack` 被重命名引入时仍能生成正确的路径。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 #[ordpack(crate = "ew_ordpack")]
 struct WithCrate {
     /// 单个字段，便于核对字节。
@@ -737,7 +743,7 @@ struct WithCrate {
 
 /// 字段重命名：仅用于诊断信息，不影响字节。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Renamed {
     /// 声明为 `value`，但 `rename` 只改变错误信息里的字段名。
     #[ordpack(rename = "wire_name_is_not_written")]
@@ -746,15 +752,18 @@ struct Renamed {
 
 /// 容器级属性的行为验证：`bound` / `crate` 不影响线格式，`rename` 不产生字节。
 ///
-/// `Renamed { value: 7 }` 的字节是 `07`（packed 无字段数头，直接是 varint 7），
-/// 与没有 `rename` 时完全相同——这条断言正是「零字段元数据」的直接证据。
+/// `Renamed { value: 7 }` 的字段区只有 varint 7，前面的 compat 头部只包含
+/// 字段数与负载长度，与没有 `rename` 时完全相同——字段名没有进入字节流。
 #[test]
 fn attributes() {
     assert_eq!(roundtrip(&Bounded { value: 5u32 }), Bounded { value: 5 });
     assert_eq!(roundtrip(&WithCrate { value: 7 }), WithCrate { value: 7 });
 
     // 重命名只影响诊断信息，字节不变。
-    assert_eq!(ew_ordpack::to_vec(&Renamed { value: 7 }).unwrap(), vec![7]);
+    assert_eq!(
+        ew_ordpack::to_vec(&Renamed { value: 7 }).unwrap(),
+        vec![1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7]
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -777,7 +786,7 @@ fn attributes() {
 
 /// 用于截断测试的复合结构体：覆盖多种字段编码。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Complex {
     /// 多字节 varint。
     a: u64,
@@ -881,34 +890,6 @@ fn decode_into_borrowed_slices_is_zero_copy() {
 // 编码路径一致性：`to_vec`、`to_slice` 与 `encoded_len`
 // ---------------------------------------------------------------------------
 
-/// 自定义编解码器：把 `u32` 写成固定 4 字节小端（而非 varint）。
-///
-/// 供 `#[ordpack(with = "raw_u32")]` 使用，验证自定义长度与原生的差异不会
-/// 破坏其余字段的编解码。
-mod raw_u32 {
-    use ew_ordpack::{Decoder, Encoder, Error, Reader, Writer};
-
-    /// 把 `u32` 写成 4 字节小端原始字节。
-    pub fn encode<W: Writer>(value: &u32, encoder: &mut Encoder<W>) -> Result<(), Error> {
-        encoder.write_raw(&value.to_le_bytes())
-    }
-
-    /// 读取 4 字节小端并还原 `u32`。
-    pub fn decode<'de, R: Reader<'de>>(decoder: &mut Decoder<'de, R>) -> Result<u32, Error> {
-        let bytes = decoder.read_raw(4)?;
-        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
-}
-
-/// 使用自定义编解码器的结构体。
-#[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
-struct WithCustom {
-    /// 采用 `raw_u32`（固定 4 字节），因此整个类型的 `encoded_len` 不可预计算。
-    #[ordpack(with = "raw_u32")]
-    value: u32,
-}
-
 /// 使用 `compat` 长度前缀模式的结构体（允许旧版本跳过尾部字段）。
 #[derive(Encode, Decode, PartialEq, Debug)]
 #[ordpack(compat)]
@@ -979,9 +960,43 @@ fn encoded_len_is_exact() {
             map
         },
     );
+}
 
-    // `with` 字段的长度无法预计算，必须返回 `None`（而不是错误的上界）。
-    assert!(WithCustom { value: 7 }.encoded_len().is_none());
+/// `encoded_len` 必须在每个 varint 长度边界上都与实际字节数一致。
+///
+/// 尤其要覆盖 2^35 / 2^42 / 2^49 / 2^56 / 2^63 附近的 `u64`，以及 zigzag 后的
+/// `i64` 边界；`compat` 依赖该长度精确计算 payload 长度。
+#[test]
+fn varint_length_boundaries_are_exact() {
+    let mut unsigned = vec![0u64, u64::MAX];
+    for bits in [7u32, 14, 21, 28, 35, 42, 49, 56, 63] {
+        let boundary = 1u64 << bits;
+        unsigned.push(boundary - 1);
+        unsigned.push(boundary);
+    }
+    for value in unsigned {
+        assert_eq!(
+            value.encoded_len(),
+            Some(ew_ordpack::to_vec(&value).unwrap().len()),
+            "u64 boundary mismatch for {value}"
+        );
+    }
+
+    let mut signed = vec![i64::MIN, -1, 0, 1, i64::MAX];
+    for bits in [6u32, 13, 20, 27, 34, 41, 48, 55, 62] {
+        let boundary = 1i64 << bits;
+        signed.push(boundary - 1);
+        signed.push(boundary);
+        signed.push(-boundary);
+        signed.push(-boundary - 1);
+    }
+    for value in signed {
+        assert_eq!(
+            value.encoded_len(),
+            Some(ew_ordpack::to_vec(&value).unwrap().len()),
+            "i64 boundary mismatch for {value}"
+        );
+    }
 }
 
 /// `to_vec` 与 `to_slice` 必须产生完全相同的字节与长度。
@@ -1025,6 +1040,5 @@ fn to_vec_and_to_slice_agree() {
             name: "n".into(),
             score: 2,
         },
-        WithCustom { value: 7 },
     );
 }

@@ -42,7 +42,7 @@ use ew_ordpack::{Decode, DecodeOwned, Encode, ErrorKind, StreamDecoder};
 
 /// 流式测试用的记录类型。
 #[derive(Encode, Decode, Clone, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct User {
     /// 记录 ID。
     id: u64,
@@ -52,9 +52,11 @@ struct User {
     active: bool,
 }
 
-/// 递归枚举，用于验证流式解码同样支持嵌套结构。
+/// 递归 JSON 枚举（需要 `json` feature），用于验证流式解码同样支持嵌套结构。
+#[cfg(feature = "json")]
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize))]
+#[ordpack(json)]
 enum Message {
     /// 无载荷变体。
     Quit,
@@ -205,7 +207,8 @@ fn stream_decoder_handles_large_value() {
     assert_eq!(decoded, value);
 }
 
-/// 嵌套枚举（含递归载荷）在流式路径上同样正确。
+/// 嵌套 JSON 枚举（含递归载荷）在流式路径上同样正确（需要 `json` feature）。
+#[cfg(feature = "json")]
 #[test]
 fn stream_decoder_nested_enum() {
     let value = Message::Batch(vec![

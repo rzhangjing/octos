@@ -5,13 +5,17 @@
 //!
 //! # 展开策略
 //!
-//! 每个派生类型必须显式选择 `packed` 或 `compat`；枚举只能使用 `packed`。
+//! 每个派生类型必须显式选择 `compat`、`json` 或 `struct` 之一；
+//! 枚举只能使用 `json`。
 //!
-//! * **`packed`**：按字段声明顺序直接编码/解码，没有字段数头或长度头。
 //! * **`compat`**（仅结构体）：写入 `u16le(字段数)` 与 `u64le(payload_len)`；
 //!   解码时字段数相等走快路径、更少时逐字段取 `default`、更多时跳过未知尾部。
+//! * **`struct`**（仅结构体）：写入 `u32le(payload_len)`，字段区使用固定宽度
+//!   小端字段；长度小于当前结构时尾部字段取默认值，大于时跳过未知尾部。
+//! * **`json`**：直接把 `Encode`/`Decode` 委托给 `serde_json`，输出纯 JSON；
+//!   字段/变体在线格式上的行为由 serde 属性决定，ordpack 字段属性会在宏展开期报错。
 //! * **`Encode`**：生成 `FINGERPRINT` / `KIND`、`encoded_len()` 与 `encode()`。
-//! * **`Decode`**：生成 `decode()`；枚举只支持 packed 的直接字段解码。
+//! * **`Decode`**：生成 `decode()`；枚举委托给 serde 解析 JSON。
 //!
 //! # 展开细节：compat 的快路径与慢路径
 //!
@@ -25,14 +29,17 @@
 //! else { 解完已知字段后跳过未知尾部 }
 //! ```
 //!
-//! packed 没有字段数头，因此直接按声明顺序解码全部字段，不支持版本演进。
+//! `struct` 使用 `u32le` 负载长度与固定宽度字段；规则与 `compat` 类似，
+//! 但长度必须落在字段边界上。
 //!
 //! # 展开细节：泛型与生命周期
 //!
-//! * `Encode` 实现：为每个类型参数加 `: Encode`，不需要生命周期约束；
-//! * `Decode` 实现：插入 `'__de`，为每个类型参数加 `: Decode<'__de>`，并为
-//!   每个**已有**生命周期加 `'__de: 'lt`——这正是带借用字段的类型能够解码的
-//!   原因（输入缓冲区必须活得比借用结果更久）。
+//! * `Encode` 实现：按模式为类型参数加 `Encode`、`StructValue` 或
+//!   `serde::Serialize` 约束，不需要生命周期约束；
+//! * `Decode` 实现：插入 `'__de`，按模式为类型参数加 `Decode<'__de>`、
+//!   `StructValue` 或 `DeserializeOwned`，并为每个**已有**生命周期加
+//!   `'__de: 'lt`——这正是带借用字段的类型能够解码的原因（输入缓冲区必须活得
+//!   比借用结果更久）。
 //!
 //! # 展开细节：临时变量命名
 //!
@@ -53,28 +60,30 @@
 //! | 属性 | 作用 |
 //! |---|---|
 //! | `crate = "path"` | 指定要生成代码调用的 crate 路径 |
-//! | `packed` | 省掉字段数头（不支持版本演进） |
 //! | `compat` | 追加 `u64le(payload_len)`，允许跳过未知尾部 |
+//! | `struct` | 固定宽度字段 + `u32le(payload_len)`；仅结构体 |
+//! | `json` | 纯 JSON；结构体与枚举均可 |
 //! | `bound = "..."` | 追加 where 谓词 |
 //! | `rename = "..."` | 仅用于诊断信息 |
 //!
 //! 字段级：`skip`（不参与编码，解码取默认值）、`default[ = "path"]`（缺失时
-//! 的回退值）、`with = "module"`（自定义编解码函数对）、`rename`（诊断名）、
+//! 的回退值）、`rename`（诊断名）、
 //! `sort`（按编码字节排序，用于哈希容器）。
 //!
-//! 变体级：`tag = N`（固定变体号）、`rename`（诊断名）。
+//! 枚举变体不再支持 `ordpack` 属性；JSON 枚举的表示使用 serde 属性。
 //!
 //! # 校验与错误
 //!
 //! 属性组合非法时会在**宏展开期**报错（而不是生成出错误的运行时代码）：
-//! 例如同时写 `compat` 和 `packed`、没有选择模式、`compat` 用于枚举、
-//! 在字段上写类型级属性、未知属性名。错误位置用 `Span::call_site()`，因此会
-//! 指向 `#[derive(...)]` 这一行。
+//! 例如同时写两个模式、没有选择模式、`packed`/`with` 等已移除属性、
+//! `compat`/`struct` 用于枚举、`struct` 使用 `skip`/`sort`、JSON 模式出现
+//! 字段级 `ordpack` 属性、在字段上写类型级属性、未知属性名。错误位置用
+//! `Span::call_site()`，因此会指向 `#[derive(...)]` 这一行。
 //!
 //! # 修改本 crate 时的检查清单
 //!
 //! 1. **编码与解码必须对称**：任何影响 `encode` 输出形状的改动（头部、字段数、
-//!    tag、长度前缀）都必须同步改 `struct_decode_parts` / `enum_decode_parts`，
+//!    长度前缀）都必须同步改 `struct_decode_parts`，
 //!    否则会产出「能写不能读」的数据。判断方法：对着本文件的「展开细节」逐项
 //!    比对两条路径生成的代码。
 //! 2. **指纹要跟着形状变**：新增一种影响线格式的属性时，务必把它的影响计入
@@ -88,19 +97,18 @@
 //! 5. **错误优先于静默忽略**：属性解析走「未知键即报错」；遇到无法支持的类型
 //!    形态（union）也直接报错。宏最怕的是「看起来生效了但什么也没做」。
 //!
-//! # 一个具体例子：`packed` 与 `compat` 为什么互斥
+//! # 一个具体例子：为什么必须三选一
 //!
-//! `packed` 的语义是「没有字段数头，字段紧邻」；`compat` 的语义是「在字段数
-//! 之后追加 payload 长度，以便跳过未知尾部」。前者要求解码端假定字段数固定，
-//! 后者要求解码端按长度前进——两者对「如何确定字段边界」的假设直接冲突，因此
-//! 在 `struct_encode_parts` 里显式拒绝该组合，而不是生成一段自相矛盾的代码。
+//! 三种模式对「如何确定布局和边界」有不同的约定：`compat` 依赖字段数与长度头，
+//! `struct` 依赖固定宽度与长度头，`json` 则完全交给语法。
+//! 因此模式之间互斥；同时选择多个模式无法得到一致的解释，宏在解析阶段直接拒绝。
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{quote, ToTokens};
 use syn::{
     parse_macro_input, parse_quote, punctuated::Punctuated, Attribute, Data, DeriveInput, Fields,
-    GenericParam, Generics, Ident, Index, LitStr, Path, Token, Type, Variant, WhereClause,
+    GenericParam, Generics, Ident, Index, LitStr, Path, Token, Type, WhereClause,
     WherePredicate,
 };
 
@@ -115,28 +123,46 @@ use syn::{
 // 任何提示」的结果——例如 `default` 拼错后，缺失字段会在运行时变成
 // `MissingField` 错误，排查成本远高于编译期报错。
 //
-// 为什么字段级解析要拒绝类型级属性：`packed` 需要看整个类型
+// 为什么字段级解析要拒绝类型级属性：模式属性需要看整个类型
 // 的字段集合才能生效。写在字段上不仅无效，还容易让读者误以为该字段「被透明
 // 处理了」。因此显式报 `type-level attribute used on a field`。
 //
 // 三组属性结构体都用 `Default` 作为「全部关闭」的基线，解析时逐项覆盖。这样
 // 新增属性只要加一个字段，不必改所有调用点。
 
+/// 容器模式。三个模式互斥，派生类型必须显式选择其中一个。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// 带字段数与 8 字节负载长度头，支持尾部追加。
+    Compat,
+    /// 纯 JSON。
+    Json,
+    /// 固定宽度字段 + `u32le` 负载长度头。
+    Struct,
+}
+
+impl Mode {
+    /// 用于指纹与错误提示的模式名。
+    fn tag(self) -> &'static str {
+        match self {
+            Mode::Compat => "compat",
+            Mode::Json => "json",
+            Mode::Struct => "struct",
+        }
+    }
+}
+
 /// 容器级（结构体 / 枚举）属性 `#[ordpack(...)]` 的解析结果。
 ///
-/// 开关默认关闭；派生类型必须显式选择 `packed` 或 `compat`。
+/// 模式默认未选择；派生类型必须显式选择三种模式之一。
 #[derive(Default)]
 struct ContainerAttrs {
     /// `crate = "..."`：自定义 crate 路径（默认 `::ew_ordpack`）。
     ///
     /// 用于本 crate 被重命名引入、或宏在 crate 内部使用时。
     krate: Option<Path>,
-    /// `packed`：省掉字段数头，字段紧邻写出。
-    ///
-    /// 代价是**没有任何自描述能力**：解码端无法判断字段数，因此不支持版本演进。
-    packed: bool,
-    /// `compat`：在字段数之后追加 `u64le(payload_len)`，允许旧版本跳过未知尾部。
-    compat: bool,
+    /// 选中的容器模式；`None` 表示尚未选择。
+    mode: Option<Mode>,
     /// `bound = "..."`：追加到 where 子句的额外约束。
     bound: Option<Punctuated<WherePredicate, Token![,]>>,
 }
@@ -161,21 +187,10 @@ struct FieldAttrs {
     skip: bool,
     /// `default`：字段缺失时的回退值来源。
     default: Option<DefaultKind>,
-    /// `with = "module"`：使用自定义编解码函数对。
-    with: Option<Path>,
     /// `rename = "..."`：仅用于错误信息中的字段名（不写进线格式）。
     rename: Option<String>,
     /// `sort`：编码前按字节序排序（用于 `HashMap` / `HashSet`）。
     sort: bool,
-}
-
-/// 变体级属性 `#[ordpack(...)]` 的解析结果。
-#[derive(Default)]
-struct VariantAttrs {
-    /// `tag = N`：固定变体号（默认按声明顺序从 0 开始）。
-    tag: Option<u64>,
-    /// `rename = "..."`：诊断用名称。
-    rename: Option<String>,
 }
 
 /// 解析容器上的全部 `#[ordpack(...)]` 属性。
@@ -203,13 +218,14 @@ fn parse_container_attrs(attrs: &[Attribute]) -> syn::Result<ContainerAttrs> {
                 let s: LitStr = value.parse()?;
                 out.krate = Some(s.parse()?);
                 Ok(())
+            } else if meta.path.is_ident("packed") {
+                Err(meta.error(
+                    "`packed` is no longer supported; use `compat`, `json`, or `struct`",
+                ))
             } else if meta.path.is_ident("transparent") {
                 Err(meta.error(
-                    "`transparent` is no longer supported; use `packed` or `compat`",
+                    "`transparent` is no longer supported; use `compat`, `json`, or `struct`",
                 ))
-            } else if meta.path.is_ident("packed") {
-                out.packed = true;
-                Ok(())
             } else if meta.path.is_ident("bound") {
                 // `bound` 的值是一段字符串形式的 where 谓词，先补上 `where`
                 // 关键字再交给 syn 解析，从而复用标准谓词语法。
@@ -224,7 +240,13 @@ fn parse_container_attrs(attrs: &[Attribute]) -> syn::Result<ContainerAttrs> {
                 let _: LitStr = meta.value()?.parse()?;
                 Ok(())
             } else if meta.path.is_ident("compat") {
-                out.compat = true;
+                set_mode(&mut out, Mode::Compat).map_err(|msg| meta.error(msg))?;
+                Ok(())
+            } else if meta.path.is_ident("json") {
+                set_mode(&mut out, Mode::Json).map_err(|msg| meta.error(msg))?;
+                Ok(())
+            } else if meta.path.is_ident("struct") {
+                set_mode(&mut out, Mode::Struct).map_err(|msg| meta.error(msg))?;
                 Ok(())
             } else {
                 Err(meta.error("unknown ew_ordpack container attribute"))
@@ -234,37 +256,47 @@ fn parse_container_attrs(attrs: &[Attribute]) -> syn::Result<ContainerAttrs> {
     Ok(out)
 }
 
-/// 校验容器模式：结构体恰好选择 `packed` 或 `compat`，枚举只能选择 `packed`。
-fn validate_container_mode(attrs: &ContainerAttrs, data: &Data) -> syn::Result<()> {
-    if attrs.packed && attrs.compat {
-        return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
-            "`packed` and `compat` are mutually exclusive",
-        ));
+/// 记录一个模式，并拒绝重复选择。
+fn set_mode(out: &mut ContainerAttrs, mode: Mode) -> Result<(), &'static str> {
+    if out.mode.is_some() {
+        return Err("multiple ew_ordpack modes selected; choose exactly one");
     }
+    out.mode = Some(mode);
+    Ok(())
+}
+
+/// 校验容器模式：结构体三种模式均可，枚举只能选择 `json`。
+fn validate_container_mode(attrs: &ContainerAttrs, data: &Data) -> syn::Result<()> {
     match data {
         Data::Struct(_) => {
-            if !attrs.packed && !attrs.compat {
+            if attrs.mode.is_none() {
                 return Err(syn::Error::new(
                     proc_macro2::Span::call_site(),
-                    "each struct must specify `#[ordpack(packed)]` or `#[ordpack(compat)]`",
+                    "each struct must specify `#[ordpack(compat)]`, `#[ordpack(json)]`, or `#[ordpack(struct)]`",
                 ));
             }
         }
-        Data::Enum(_) => {
-            if attrs.compat {
+        Data::Enum(_) => match attrs.mode {
+            Some(Mode::Json) => {}
+            Some(Mode::Compat) => {
                 return Err(syn::Error::new(
                     proc_macro2::Span::call_site(),
                     "`compat` is only supported on structs",
                 ));
             }
-            if !attrs.packed {
+            Some(Mode::Struct) => {
                 return Err(syn::Error::new(
                     proc_macro2::Span::call_site(),
-                    "enums must specify `#[ordpack(packed)]`",
+                    "`struct` is only supported on structs",
                 ));
             }
-        }
+            None => {
+                return Err(syn::Error::new(
+                    proc_macro2::Span::call_site(),
+                    "enums must specify `#[ordpack(json)]`",
+                ));
+            }
+        },
         Data::Union(_) => {}
     }
     Ok(())
@@ -272,7 +304,7 @@ fn validate_container_mode(attrs: &ContainerAttrs, data: &Data) -> syn::Result<(
 
 /// 解析字段上的全部 `#[ordpack(...)]` 属性。
 ///
-/// 与容器级解析的关键差异：`packed` 是类型级开关，出现在字段上
+/// 与容器级解析的关键差异：`compat` / `json` / `struct` 是类型级开关，出现在字段上
 /// 属于误用，因此显式报错（而不是悄悄忽略）。
 ///
 /// # 参数
@@ -303,9 +335,9 @@ fn parse_field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAttrs> {
                 }
                 Ok(())
             } else if meta.path.is_ident("with") {
-                let s: LitStr = meta.value()?.parse()?;
-                out.with = Some(s.parse()?);
-                Ok(())
+                Err(meta.error(
+                    "`with` is no longer supported because `packed` mode was removed",
+                ))
             } else if meta.path.is_ident("rename") {
                 let s: LitStr = meta.value()?.parse()?;
                 out.rename = Some(s.value());
@@ -315,46 +347,19 @@ fn parse_field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAttrs> {
                 Ok(())
             } else if meta.path.is_ident("transparent") {
                 Err(meta.error(
-                    "`transparent` is no longer supported; use `packed` or `compat`",
+                    "`transparent` is no longer supported; use `compat`, `json`, or `struct`",
                 ))
             } else if meta.path.is_ident("packed") {
+                Err(meta.error(
+                    "`packed` is no longer supported; use `compat`, `json`, or `struct`",
+                ))
+            } else if meta.path.is_ident("compat")
+                || meta.path.is_ident("json")
+                || meta.path.is_ident("struct")
+            {
                 Err(meta.error("type-level attribute used on a field"))
             } else {
                 Err(meta.error("unknown ew_ordpack field attribute"))
-            }
-        })?;
-    }
-    Ok(out)
-}
-
-/// 解析变体上的全部 `#[ordpack(...)]` 属性。
-///
-/// # 参数
-///
-/// * `attrs` —— 枚举变体上的属性列表。
-///
-/// # 返回
-///
-/// 解析成功的 [`VariantAttrs`]，或 `syn::Error`。
-fn parse_variant_attrs(attrs: &[Attribute]) -> syn::Result<VariantAttrs> {
-    let mut out = VariantAttrs::default();
-    for attr in attrs {
-        if !attr.path().is_ident("ordpack") {
-            continue;
-        }
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("tag") {
-                let value = meta.value()?;
-                // tag 只接受十进制整数字面量，避免出现 0x 前缀带来的歧义。
-                let lit: syn::LitInt = value.parse()?;
-                out.tag = Some(lit.base10_parse()?);
-                Ok(())
-            } else if meta.path.is_ident("rename") {
-                let s: LitStr = meta.value()?.parse()?;
-                out.rename = Some(s.value());
-                Ok(())
-            } else {
-                Err(meta.error("unknown ew_ordpack variant attribute"))
             }
         })?;
     }
@@ -382,8 +387,6 @@ struct FieldInfo {
     skip: bool,
     /// 缺失时的回退值来源。
     default: Option<DefaultKind>,
-    /// 自定义编解码函数路径。
-    with: Option<Path>,
     /// 编码前是否按字节序排序。
     sort: bool,
     /// 线上字段序号（跳过 `skip` 字段递增）。
@@ -453,7 +456,6 @@ fn collect_fields(fields: &Fields) -> syn::Result<(Vec<FieldInfo>, FieldsKind)> 
             name,
             skip: attrs.skip,
             default: attrs.default,
-            with: attrs.with,
             sort: attrs.sort,
             wire_index,
         });
@@ -478,14 +480,15 @@ fn encoded_count(fields: &[FieldInfo]) -> u16 {
 
 /// 为 `Encode` 实现生成泛型参数与 where 子句。
 ///
-/// 对每个类型参数追加 `Encode` 约束，从而把「字段类型必须可编码」这件事交给
-/// 类型检查器；生命周期参数不额外处理（编码不需要生命周期约束）。
+/// 按模式为每个类型参数追加 `Encode`、`StructValue` 或 `serde::Serialize`
+/// 约束；生命周期参数不额外处理（编码不需要生命周期约束）。
 ///
 /// # 参数
 ///
 /// * `generics` —— 原始泛型参数；
 /// * `krate` —— crate 路径（生成 `#krate::Encode` 时使用）；
 /// * `extra` —— 来自 `#[ordpack(bound = "...")]` 的额外谓词。
+/// * `mode` —— 容器模式；不同模式对泛型参数施加不同约束。
 ///
 /// # 返回
 ///
@@ -495,11 +498,16 @@ fn encode_generics(
     generics: &Generics,
     krate: &Path,
     extra: Option<Punctuated<WherePredicate, Token![,]>>,
+    mode: Mode,
 ) -> (TokenStream2, TokenStream2, TokenStream2) {
     let mut generics = generics.clone();
     for param in generics.params.iter_mut() {
         if let GenericParam::Type(param) = param {
-            param.bounds.push(parse_quote!(#krate::Encode));
+            match mode {
+                Mode::Compat => param.bounds.push(parse_quote!(#krate::Encode)),
+                Mode::Json => param.bounds.push(parse_quote!(#krate::json::Serialize)),
+                Mode::Struct => param.bounds.push(parse_quote!(#krate::StructValue)),
+            }
         }
     }
     if let Some(extra) = extra {
@@ -525,6 +533,7 @@ fn encode_generics(
 /// * `generics` —— 原始泛型参数；
 /// * `krate` —— crate 路径；
 /// * `extra` —— 额外 where 谓词。
+/// * `mode` —— 容器模式；JSON 使用 `DeserializeOwned`，`struct` 使用固定字段 trait。
 ///
 /// # 返回
 ///
@@ -533,6 +542,7 @@ fn decode_generics(
     generics: &Generics,
     krate: &Path,
     extra: Option<Punctuated<WherePredicate, Token![,]>>,
+    mode: Mode,
 ) -> (TokenStream2, TokenStream2, TokenStream2) {
     let mut generics = generics.clone();
     // `'__de` 放在最前面：生命周期参数必须排在类型 / 常量参数之前。
@@ -541,7 +551,17 @@ fn decode_generics(
     for param in generics.params.iter_mut() {
         match param {
             GenericParam::Type(param) => {
-                param.bounds.push(parse_quote!(#krate::Decode<'__de>));
+                match mode {
+                    Mode::Compat => {
+                        param.bounds.push(parse_quote!(#krate::Decode<'__de>));
+                    }
+                    Mode::Json => {
+                        param.bounds.push(parse_quote!(#krate::json::DeserializeOwned));
+                    }
+                    Mode::Struct => {
+                        param.bounds.push(parse_quote!(#krate::StructValue));
+                    }
+                }
             }
             GenericParam::Lifetime(param) => {
                 // 借用字段的生存期必须覆盖 `'__de`。
@@ -594,9 +614,95 @@ struct EncodeParts {
     encode: TokenStream2,
 }
 
+/// 校验 `#[ordpack(struct)]` 的字段属性组合。
+fn validate_struct_fields(fields: &[FieldInfo]) -> syn::Result<()> {
+    for field in fields {
+        if field.skip {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "`skip` is not supported in `struct` mode",
+            ));
+        }
+        if field.sort {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "`sort` is not supported in `struct` mode",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 为 `#[ordpack(struct)]` 结构体生成编码实现。
+fn struct_encode_parts_fixed(
+    fields: &[FieldInfo],
+    krate: &Path,
+    name: &str,
+) -> syn::Result<EncodeParts> {
+    validate_struct_fields(fields)?;
+    let count = fields.len();
+    let fingerprint_fields = fields.iter().map(|field| {
+        let ty = &field.ty;
+        quote!(<#ty as #krate::StructValue>::KIND)
+    });
+    let fingerprint = quote!(#krate::fingerprint_mode(
+        concat!(module_path!(), "::", #name),
+        "struct",
+        &[#count as u64, #(#fingerprint_fields),*],
+    ));
+    let kind = quote!(#krate::fingerprint_init_mode(
+        concat!(module_path!(), "::", #name),
+        "struct",
+    ));
+    let payload_size = {
+        let sizes = fields.iter().map(|field| {
+            let ty = &field.ty;
+            quote!(<#ty as #krate::StructValue>::SIZE)
+        });
+        quote!(0usize #( + #sizes )*)
+    };
+    let writes = fields.iter().map(|field| {
+        let access = field.bound_access();
+        let ty = &field.ty;
+        quote!(<#ty as #krate::StructValue>::encode_struct(#access, __e)?;)
+    });
+
+    let encoded_len = quote!({
+        let __payload_size: usize = #payload_size;
+        if __payload_size > u32::MAX as usize {
+            ::core::option::Option::None
+        } else {
+            match 4usize.checked_add(__payload_size) {
+                ::core::option::Option::Some(__total) => {
+                    ::core::option::Option::Some(__total)
+                }
+                ::core::option::Option::None => ::core::option::Option::None,
+            }
+        }
+    });
+    let encode = quote!({
+        let __payload_size: usize = #payload_size;
+        if __payload_size > u32::MAX as usize {
+            return ::core::result::Result::Err(#krate::Error::new(
+                #krate::ErrorKind::LengthOverflow,
+            ));
+        }
+        __e.write_u32_le(__payload_size as u32)?;
+        #(#writes)*
+        ::core::result::Result::Ok(())
+    });
+
+    Ok(EncodeParts {
+        fingerprint,
+        kind,
+        encoded_len,
+        encode,
+    })
+}
+
 /// 为结构体生成编码实现。
 ///
-/// 只支持 `packed` / `compat` 两种模式，然后生成指纹、长度计算与写入语句。
+/// 支持 `compat` / `struct`；`json` 在 `expand_encode` 中单独处理。
 ///
 /// # 参数
 ///
@@ -614,6 +720,22 @@ fn struct_encode_parts(
     krate: &Path,
     name: &str,
 ) -> syn::Result<EncodeParts> {
+    let mode = attrs.mode.ok_or_else(|| {
+        syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "struct mode was not selected",
+        )
+    })?;
+    if mode == Mode::Struct {
+        return struct_encode_parts_fixed(fields, krate, name);
+    }
+    if mode == Mode::Json {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "internal error: JSON mode must be handled by json_encode_parts",
+        ));
+    }
+
     let count = encoded_count(fields);
     // 只保留参与编码的字段，后续所有代码都基于这个子集。
     let encoded: Vec<&FieldInfo> = fields.iter().filter(|field| !field.skip).collect();
@@ -625,56 +747,32 @@ fn struct_encode_parts(
         quote!(<#ty as #krate::Encode>::KIND)
     });
 
-    // `compat` 依赖「能精确算出 payload 长度」，而 `with` 字段的长度未知。
-    if attrs.compat {
-        if encoded.iter().any(|field| field.with.is_some()) {
-            return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
-                "`compat` requires exact field lengths; remove `with` fields",
-            ));
-        }
-    }
-
     // 指纹 = hash(模块路径::类型名, [字段数, 每个字段的 KIND...])。
     // 把字段数也混进去，这样「删掉一个字段」也能改变指纹。
-    let fingerprint = quote!(#krate::fingerprint(
+    let mode_tag = mode.tag();
+    let fingerprint = quote!(#krate::fingerprint_mode(
         concat!(module_path!(), "::", #name),
+        #mode_tag,
         &[#count as u64, #(#fingerprint_fields),*],
     ));
-    let kind = quote!(#krate::fingerprint_init(concat!(module_path!(), "::", #name)));
+    let kind = quote!(#krate::fingerprint_init_mode(
+        concat!(module_path!(), "::", #name),
+        #mode_tag,
+    ));
 
-    // 每个字段的写入语句：sort 优先（无序遍历容器）、其次 with、最后默认路径。
+    // 每个字段的写入语句：sort 优先（无序遍历容器），否则走普通 Encode。
     let writes = encoded.iter().map(|field| {
         let access = field.bound_access();
         if field.sort {
             quote!(#krate::SortedEncode::encode_sorted(#access, __e)?;)
         } else {
-            match &field.with {
-                Some(with) => quote!(#with::encode(#access, __e)?;),
-                None => quote!(#krate::Encode::encode(#access, __e)?;),
-            }
+            quote!(#krate::Encode::encode(#access, __e)?;)
         }
     });
 
-    // 只要有一个 `with` 字段，长度就无法预计算，`encoded_len` 返回 None。
-    let has_custom = encoded.iter().any(|field| field.with.is_some());
-    let plain_encoded_len = if has_custom {
-        quote!(::core::option::Option::None)
-    } else {
-        let lens = encoded.iter().map(|field| {
-            let access = field.bound_access();
-            quote!(__len = __len.checked_add(#krate::Encode::encoded_len(#access)?)?;)
-        });
-        quote!({
-            let mut __len = 0usize;
-            #(#lens)*
-            ::core::option::Option::Some(__len)
-        })
-    };
-
     // `compat` 模式：头部变成 `u16(字段数) + u64le(payload 长度)`，
     // 长度让旧版本解码器可以跳过它不认识的尾部字段。
-    if attrs.compat {
+    if mode == Mode::Compat {
         let payload_lens: Vec<TokenStream2> = encoded
             .iter()
             .map(|field| {
@@ -722,149 +820,105 @@ fn struct_encode_parts(
         });
     }
 
-    // packed：没有字段数头和长度头，字段按声明顺序紧邻写出。
-    Ok(EncodeParts {
-        fingerprint,
-        kind,
-        encoded_len: plain_encoded_len,
-        encode: quote!({
-            #(#writes)*
-            ::core::result::Result::Ok(())
-        }),
-    })
+    Err(syn::Error::new(
+        proc_macro2::Span::call_site(),
+        "internal error: unexpected struct mode",
+    ))
 }
 
-/// 为枚举生成编码实现。
-///
-/// 枚举只支持 `packed`：每个变体写 `varint(tag)` 后直接写各字段，
-/// 不写字段数头。单元变体只写 tag。
-///
-/// # 参数
-///
-/// * `variants` —— 变体列表；
-/// * `krate` —— crate 路径；
-/// * `name` —— 类型名。
-///
-/// # 返回
-///
-/// [`EncodeParts`]。
-fn enum_encode_parts(
-    variants: &Punctuated<Variant, Token![,]>,
-    krate: &Path,
-    name: &str,
-) -> syn::Result<EncodeParts> {
-    let mut fingerprint_items = Vec::new();
-    let mut encode_arms = Vec::new();
-    let mut len_arms = Vec::new();
-    let variant_count = variants.len();
-    // 指纹里先放变体总数，使「新增变体」也能改变指纹。
-    fingerprint_items.push(quote!(#variant_count as u64));
-
-    for (index, variant) in variants.iter().enumerate() {
-        let vattrs = parse_variant_attrs(&variant.attrs)?;
-        // 未显式指定 tag 时按声明顺序取 0, 1, 2, ...
-        let tag = vattrs.tag.unwrap_or(index as u64);
-        let (fields, kind) = collect_fields(&variant.fields)?;
-        let count = encoded_count(&fields);
-        let vident = &variant.ident;
-
-        // 指纹顺序：变体 tag 后紧跟该变体各字段的 KIND，按声明顺序拼接。
-        fingerprint_items.push(quote!(#tag));
-        for field in fields.iter().filter(|field| !field.skip) {
-            let ty = &field.ty;
-            fingerprint_items.push(quote!(<#ty as #krate::Encode>::KIND));
-        }
-
-        // 无字段变体：只写 tag，不写字段数。
-        if count == 0 {
-            encode_arms.push(quote!(Self::#vident => {
-                __e.write_tag(#tag)?;
-            }));
-            len_arms.push(quote!(Self::#vident => ::core::option::Option::Some(
-                #krate::varint_len(#tag)
-            )));
-            continue;
-        }
-
-        // 绑定名：具名字段沿用字段名；元组字段生成 `__f0`, `__f1`……，
-        // 避免与用户字段名或宏内临时变量冲突。
-        let bindings: Vec<TokenStream2> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, field)| match &field.ident {
-                Some(ident) => quote!(#ident),
-                None => {
-                    let ident = Ident::new(&format!("__f{}", i), proc_macro2::Span::call_site());
-                    quote!(#ident)
-                }
-            })
-            .collect();
-
-        let pattern = if kind == FieldsKind::Named {
-            quote!(Self::#vident { #(#bindings),* })
-        } else {
-            quote!(Self::#vident(#(#bindings),*))
-        };
-
-        // 写入语句：跳过 skip 字段；sort 与 with 的处理与结构体一致。
-        let writes = fields
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| !f.skip)
-            .map(|(i, field)| {
-                let binding = &bindings[i];
-                if field.sort {
-                    quote!(#krate::SortedEncode::encode_sorted(#binding, __e)?;)
-                } else {
-                    match &field.with {
-                        Some(with) => quote!(#with::encode(#binding, __e)?;),
-                        None => quote!(#krate::Encode::encode(#binding, __e)?;),
-                    }
-                }
-            });
-
-        encode_arms.push(quote!(#pattern => {
-            __e.write_tag(#tag)?;
-            #(#writes)*
-        }));
-
-        // 长度计算：有 `with` 字段则整体未知，否则累加 tag + 头部 + 各字段。
-        let has_custom = fields.iter().any(|field| field.with.is_some());
-        if has_custom {
-            len_arms.push(quote!(#pattern => ::core::option::Option::None));
-        } else {
-            let lens = fields
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| !f.skip)
-                .map(|(i, _)| {
-                    let binding = &bindings[i];
-                    quote!(__len = __len.checked_add(#krate::Encode::encoded_len(#binding)?)?;)
-                });
-            len_arms.push(quote!(#pattern => {
-                let mut __len = #krate::varint_len(#tag);
-                #(#lens)*
-                ::core::option::Option::Some(__len)
-            }));
-        }
+/// JSON 模式下，字段/变体上的 `ordpack` 属性不会生效；直接报错，避免静默忽略。
+fn reject_json_ordpack_attrs(attrs: &[Attribute]) -> syn::Result<()> {
+    if let Some(attr) = attrs.iter().find(|attr| attr.path().is_ident("ordpack")) {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "JSON mode uses serde attributes; remove `#[ordpack(...)]` from fields and variants",
+        ));
     }
+    Ok(())
+}
 
-    Ok(EncodeParts {
-        fingerprint: quote!(#krate::fingerprint(
-            concat!(module_path!(), "::", #name),
-            &[#(#fingerprint_items),*],
-        )),
-        kind: quote!(#krate::fingerprint_init(concat!(module_path!(), "::", #name))),
-        encoded_len: quote!(match self {
-            #(#len_arms),*
-        }),
-        encode: quote!({
-            match self {
-                #(#encode_arms),*
+/// 检查 JSON 模式输入上是否存在不能使用的字段级/变体级 `ordpack` 属性。
+fn validate_json_mode_input(input: &DeriveInput) -> syn::Result<()> {
+    match &input.data {
+        Data::Struct(data) => {
+            for field in data.fields.iter() {
+                reject_json_ordpack_attrs(&field.attrs)?;
             }
+        }
+        Data::Enum(data) => {
+            for variant in data.variants.iter() {
+                reject_json_ordpack_attrs(&variant.attrs)?;
+                for field in variant.fields.iter() {
+                    reject_json_ordpack_attrs(&field.attrs)?;
+                }
+            }
+        }
+        Data::Union(_) => {}
+    }
+    Ok(())
+}
+
+/// 将一组字段的名称与类型文本加入 JSON 指纹。
+fn push_json_field_fingerprint(
+    fields: &Fields,
+    krate: &Path,
+    items: &mut Vec<TokenStream2>,
+) {
+    for (index, field) in fields.iter().enumerate() {
+        let name = match &field.ident {
+            Some(ident) => ident.to_string(),
+            None => index.to_string(),
+        };
+        let ty = &field.ty;
+        items.push(quote!(#krate::fingerprint_init(#name)));
+        items.push(quote!(#krate::fingerprint_init(stringify!(#ty))));
+    }
+}
+
+/// JSON 模式没有 `Encode` 字段约束，因此指纹使用字段名与类型的文本信息。
+fn json_fingerprint_items(input: &DeriveInput, krate: &Path) -> Vec<TokenStream2> {
+    let mut items = Vec::new();
+    match &input.data {
+        Data::Struct(data) => {
+            let count = data.fields.len();
+            items.push(quote!(#count as u64));
+            push_json_field_fingerprint(&data.fields, krate, &mut items);
+        }
+        Data::Enum(data) => {
+            let count = data.variants.len();
+            items.push(quote!(#count as u64));
+            for variant in data.variants.iter() {
+                let name = variant.ident.to_string();
+                items.push(quote!(#krate::fingerprint_init(#name)));
+                let field_count = variant.fields.len();
+                items.push(quote!(#field_count as u64));
+                push_json_field_fingerprint(&variant.fields, krate, &mut items);
+            }
+        }
+        Data::Union(_) => {}
+    }
+    items
+}
+
+/// 为 `#[ordpack(json)]` 类型生成编码实现。
+fn json_encode_parts(input: &DeriveInput, krate: &Path, name: &str) -> EncodeParts {
+    let items = json_fingerprint_items(input, krate);
+    EncodeParts {
+        fingerprint: quote!(#krate::fingerprint_mode(
+            concat!(module_path!(), "::", #name),
+            "json",
+            &[#(#items),*],
+        )),
+        kind: quote!(#krate::fingerprint_init_mode(
+            concat!(module_path!(), "::", #name),
+            "json",
+        )),
+        encoded_len: quote!(::core::option::Option::None),
+        encode: quote!({
+            #krate::json::encode(self, __e)?;
             ::core::result::Result::Ok(())
         }),
-    })
+    }
 }
 
 /// `#[derive(Encode)]` 的完整展开。
@@ -882,6 +936,13 @@ fn enum_encode_parts(
 fn expand_encode(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let attrs = parse_container_attrs(&input.attrs)?;
     validate_container_mode(&attrs, &input.data)?;
+    if matches!(input.data, Data::Union(_)) {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "unions are not supported",
+        ));
+    }
+    let mode = attrs.mode.expect("validated containers have a mode");
     // 默认路径是绝对路径 `::ew_ordpack`，因此调用方无需 `use` 具体模块。
     let krate = attrs
         .krate
@@ -890,23 +951,24 @@ fn expand_encode(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let name = &input.ident;
     let name_str = name.to_string();
     let (impl_generics, where_clause, _) =
-        encode_generics(&input.generics, &krate, attrs.bound.clone());
+        encode_generics(&input.generics, &krate, attrs.bound.clone(), mode);
     let ty_generics = type_generics(&input.generics);
 
     let parts = match &input.data {
         Data::Struct(data) => {
-            let (fields, _) = collect_fields(&data.fields)?;
-            struct_encode_parts(&fields, &attrs, &krate, &name_str)?
+            if mode == Mode::Json {
+                validate_json_mode_input(input)?;
+                json_encode_parts(input, &krate, &name_str)
+            } else {
+                let (fields, _) = collect_fields(&data.fields)?;
+                struct_encode_parts(&fields, &attrs, &krate, &name_str)?
+            }
         }
-        Data::Enum(data) => {
-            enum_encode_parts(&data.variants, &krate, &name_str)?
+        Data::Enum(_) => {
+            validate_json_mode_input(input)?;
+            json_encode_parts(input, &krate, &name_str)
         }
-        Data::Union(_) => {
-            return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
-                "unions are not supported",
-            ))
-        }
+        Data::Union(_) => unreachable!("unions are rejected above"),
     };
 
     let EncodeParts {
@@ -946,7 +1008,7 @@ fn expand_encode(input: &DeriveInput) -> syn::Result<TokenStream2> {
 // 解码展开
 // ---------------------------------------------------------------------------
 
-// packed 直接按声明顺序解码；compat 才存在「字段可能缺失或多出」的情况。
+// compat / struct 存在「字段可能缺失或多出」的情况；json 直接由 serde 解析。
 // 以兼容模式 `struct S { a: u8, b: String }` 为例，生成的主体是：
 //
 // ```text
@@ -978,9 +1040,10 @@ fn expand_encode(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
 /// 为结构体生成解码实现。
 ///
-/// 两种模式：
-/// * **packed**：无字段数头，直接顺序解码；
-/// * **compat**：先读字段数与 payload 长度，再按字段数走快路径、缺省补齐或跳过尾部。
+/// 两种二进制模式：
+/// * **compat**：先读字段数与 payload 长度，再按字段数走快路径、缺省补齐或跳过尾部；
+/// * **struct**：先读 `u32le` 负载长度，再按固定字段宽度与字段边界解码。
+///   **json** 由 `expand_decode` 单独处理，不会调用本函数。
 ///
 /// # 参数
 ///
@@ -998,6 +1061,22 @@ fn struct_decode_parts(
     attrs: &ContainerAttrs,
     krate: &Path,
 ) -> syn::Result<TokenStream2> {
+    let mode = attrs.mode.ok_or_else(|| {
+        syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "struct mode was not selected",
+        )
+    })?;
+    if mode == Mode::Json {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "internal error: JSON mode must be handled by json_decode_parts",
+        ));
+    }
+    if mode == Mode::Struct {
+        return struct_decode_parts_fixed(fields, kind, krate);
+    }
+
     let count = encoded_count(fields);
     let encoded: Vec<&FieldInfo> = fields.iter().filter(|field| !field.skip).collect();
 
@@ -1014,19 +1093,8 @@ fn struct_decode_parts(
     for field in &encoded {
         let binding = binding_for(field);
         let ty = &field.ty;
-        let expr = match &field.with {
-            Some(with) => quote!(#with::decode(__d)?),
-            None => quote!(<#ty as #krate::Decode<'__de>>::decode(__d)?),
-        };
+        let expr = quote!(<#ty as #krate::Decode<'__de>>::decode(__d)?);
         fast.push(quote!(let #binding = #expr;));
-    }
-
-    // packed 没有字段数头，因此只能走「全部字段都必然存在」的快路径。
-    if attrs.packed {
-        return Ok(quote!({
-            #(#fast)*
-            ::core::result::Result::Ok(#ctor)
-        }));
     }
 
     // 慢路径：线上字段数少于当前类型。`__n > wire_index` 表示该字段存在。
@@ -1049,26 +1117,13 @@ fn struct_decode_parts(
             Some(_) => default_expr(field, krate)?,
             None => quote!(return ::core::result::Result::Err(__d.missing(#name))),
         };
-        match &field.with {
-            Some(with) => {
-                slow.push(quote! {
-                    let #binding = if __n > #wire_index {
-                        #with::decode(__d)?
-                    } else {
-                        #fallback
-                    };
-                });
-            }
-            None => {
-                slow.push(quote! {
-                    let #binding = if __n > #wire_index {
-                        <#ty as #krate::Decode<'__de>>::decode(__d)?
-                    } else {
-                        #fallback
-                    };
-                });
-            }
-        }
+        slow.push(quote! {
+            let #binding = if __n > #wire_index {
+                <#ty as #krate::Decode<'__de>>::decode(__d)?
+            } else {
+                #fallback
+            };
+        });
     }
 
     // `compat` 模式：读完字段数与 payload 长度后，必须精确落在 `__end` 上。
@@ -1076,7 +1131,7 @@ fn struct_decode_parts(
     // * 字段数相等：直接解码；
     // * 字段数更少（旧数据）：逐字段取默认值；
     // * 字段数更多（新数据）：解码自己认识的字段，然后把多出来的尾部跳过。
-    if attrs.compat {
+    if mode == Mode::Compat {
         return Ok(quote!({
             let __n = __d.read_field_count()?;
             let __len = match <usize as ::core::convert::TryFrom<u64>>::try_from(
@@ -1133,83 +1188,108 @@ fn struct_decode_parts(
 
     Err(syn::Error::new(
         proc_macro2::Span::call_site(),
-        "each struct must select `packed` or `compat`",
+        "each struct must select `compat`, `json`, or `struct`",
     ))
 }
 
-/// 为枚举生成解码实现。
-///
-/// 先读 `varint(tag)`，再按 tag 匹配；未知 tag 返回
-/// [`ew_ordpack::ErrorKind::InvalidVariant`]。枚举只支持 `packed`：
-/// 单元变体只有 tag，其余变体直接按声明顺序解码字段，不读字段数头。
-///
-/// # 参数
-///
-/// * `variants` —— 变体列表；
-/// * `krate` —— crate 路径。
-///
-/// # 返回
-///
-/// `decode` 函数体。
-fn enum_decode_parts(
-    variants: &Punctuated<Variant, Token![,]>,
+/// 为 `#[ordpack(struct)]` 结构体生成解码实现。
+fn struct_decode_parts_fixed(
+    fields: &[FieldInfo],
+    kind: FieldsKind,
     krate: &Path,
 ) -> syn::Result<TokenStream2> {
-    let mut arms = Vec::new();
-    let variant_count = variants.len();
+    validate_struct_fields(fields)?;
+    let ctor = ctor_for(fields, kind);
 
-    for (index, variant) in variants.iter().enumerate() {
-        let vattrs = parse_variant_attrs(&variant.attrs)?;
-        let tag = vattrs.tag.unwrap_or(index as u64);
-        let (fields, kind) = collect_fields(&variant.fields)?;
-        let count = encoded_count(&fields);
-        let vident = &variant.ident;
+    let fast = fields.iter().map(|field| {
+        let binding = binding_for(field);
+        let ty = &field.ty;
+        quote!(let #binding = <#ty as #krate::StructValue>::decode_struct(__d)?;)
+    });
 
-        // 单元变体：只有 tag，没有任何字段。
-        if count == 0 {
-            arms.push(quote!(#tag => ::core::result::Result::Ok(Self::#vident)));
-            continue;
-        }
-
-        let mut statements = Vec::new();
-        for field in &fields {
-            let binding = binding_for(field);
-            let ty = &field.ty;
-            if field.skip {
-                let default = default_expr(field, krate)?;
-                statements.push(quote! { let #binding = #default; });
-                continue;
-            }
-            statements.push(quote! {
-                let #binding = <#ty as #krate::Decode<'__de>>::decode(__d)?;
-            });
-        }
-
-        let bindings: Vec<TokenStream2> = fields.iter().map(binding_for).collect();
-        let ctor = match kind {
-            FieldsKind::Named => quote!(Self::#vident { #(#bindings),* }),
-            FieldsKind::Unnamed => quote!(Self::#vident(#(#bindings),*)),
-            FieldsKind::Unit => quote!(Self::#vident),
+    let mut slow = Vec::new();
+    for field in fields {
+        let binding = binding_for(field);
+        let ty = &field.ty;
+        let name = &field.name;
+        let fallback = match &field.default {
+            Some(_) => default_expr(field, krate)?,
+            None => quote!(return ::core::result::Result::Err(__d.missing(#name))),
         };
-        arms.push(quote!(#tag => {
-            #(#statements)*
-            ::core::result::Result::Ok(#ctor)
-        }));
+        slow.push(quote! {
+            let __field_end = __offset + <#ty as #krate::StructValue>::SIZE;
+            let #binding = if __n >= __field_end {
+                <#ty as #krate::StructValue>::decode_struct(__d)?
+            } else {
+                #fallback
+            };
+            __offset = __field_end;
+        });
     }
 
-    // `variants` 既用于错误信息（合法 tag 的个数），也让越界 tag 有明确提示。
-    let tag_lit = variant_count;
+    let total_size = {
+        let sizes = fields.iter().map(|field| {
+            let ty = &field.ty;
+            quote!(<#ty as #krate::StructValue>::SIZE)
+        });
+        quote!(0usize #( + #sizes )*)
+    };
+    let slow_prefix = if fields.is_empty() {
+        quote!()
+    } else {
+        quote!(let mut __offset = 0usize;)
+    };
+
     Ok(quote!({
-        let __tag = __d.read_tag()?;
-        match __tag {
-            #(#arms,)*
-            _ => ::core::result::Result::Err(__d.err(
-                #krate::ErrorKind::InvalidVariant {
-                    got: __tag,
-                    variants: #tag_lit as u64,
-                }
-            )),
+        let __n = match <usize as ::core::convert::TryFrom<u32>>::try_from(
+            __d.read_u32_le()?,
+        ) {
+            ::core::result::Result::Ok(n) => n,
+            ::core::result::Result::Err(_) => {
+                return ::core::result::Result::Err(
+                    __d.err(#krate::ErrorKind::LengthOverflow),
+                );
+            }
+        };
+        if __n > __d.remaining() {
+            return ::core::result::Result::Err(__d.err(#krate::ErrorKind::UnexpectedEof));
         }
+        let __end = match __d.position().checked_add(__n) {
+            ::core::option::Option::Some(end) => end,
+            ::core::option::Option::None => {
+                return ::core::result::Result::Err(
+                    __d.err(#krate::ErrorKind::LengthOverflow),
+                );
+            }
+        };
+        let __current_size: usize = #total_size;
+        let __value = if __n >= __current_size {
+            #(#fast)*
+            #ctor
+        } else {
+            #slow_prefix
+            #(#slow)*
+            #ctor
+        };
+        let __pos = __d.position();
+        if __n >= __current_size {
+            if __pos > __end {
+                return ::core::result::Result::Err(
+                    __d.err(#krate::ErrorKind::Custom("struct payload overflow")),
+                );
+            }
+            __d.skip(__end - __pos)?;
+        } else if __pos != __end {
+            return ::core::result::Result::Err(
+                __d.err(#krate::ErrorKind::Custom("struct payload length mismatch")),
+            );
+        }
+        if __d.position() != __end {
+            return ::core::result::Result::Err(
+                __d.err(#krate::ErrorKind::Custom("struct length mismatch")),
+            );
+        }
+        ::core::result::Result::Ok(__value)
     }))
 }
 
@@ -1271,29 +1351,37 @@ fn default_expr(field: &FieldInfo, _krate: &Path) -> syn::Result<TokenStream2> {
 fn expand_decode(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let attrs = parse_container_attrs(&input.attrs)?;
     validate_container_mode(&attrs, &input.data)?;
+    if matches!(input.data, Data::Union(_)) {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "unions are not supported",
+        ));
+    }
+    let mode = attrs.mode.expect("validated containers have a mode");
     let krate = attrs
         .krate
         .clone()
         .unwrap_or_else(|| parse_quote!(::ew_ordpack));
     let name = &input.ident;
     let (impl_generics, where_clause, _) =
-        decode_generics(&input.generics, &krate, attrs.bound.clone());
+        decode_generics(&input.generics, &krate, attrs.bound.clone(), mode);
     let ty_generics = type_generics(&input.generics);
 
     let body = match &input.data {
         Data::Struct(data) => {
-            let (fields, kind) = collect_fields(&data.fields)?;
-            struct_decode_parts(&fields, kind, &attrs, &krate)?
+            if mode == Mode::Json {
+                validate_json_mode_input(input)?;
+                quote!({ __d.read_json::<Self>() })
+            } else {
+                let (fields, kind) = collect_fields(&data.fields)?;
+                struct_decode_parts(&fields, kind, &attrs, &krate)?
+            }
         }
-        Data::Enum(data) => {
-            enum_decode_parts(&data.variants, &krate)?
+        Data::Enum(_) => {
+            validate_json_mode_input(input)?;
+            quote!({ __d.read_json::<Self>() })
         }
-        Data::Union(_) => {
-            return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
-                "unions are not supported",
-            ))
-        }
+        Data::Union(_) => unreachable!("unions are rejected above"),
     };
 
     Ok(quote! {
@@ -1317,8 +1405,9 @@ fn expand_decode(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
 /// 为类型派生 [`Encode`](https://docs.rs/ew-ordpack/latest/ew_ordpack/trait.Encode.html)。
 ///
-/// 支持的容器属性：`crate`、`packed`、`compat`、`bound`、`rename`；
-/// 字段属性：`skip`、`default`、`with`、`rename`、`sort`；变体属性：`tag`、`rename`。
+/// 支持的容器属性：`crate`、`compat`、`json`、`struct`、`bound`、`rename`；
+/// 字段属性：`skip`、`default`、`rename`、`sort`；JSON 模式的字段/变体行为使用
+/// serde 属性。
 #[proc_macro_derive(Encode, attributes(ordpack))]
 pub fn derive_encode(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

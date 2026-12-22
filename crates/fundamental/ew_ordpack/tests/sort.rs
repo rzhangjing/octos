@@ -33,7 +33,7 @@ use ew_ordpack::{Decode, Encode};
 
 /// 同时含 `HashMap` 与 `HashSet` 的注册表，两个字段都启用排序编码。
 #[derive(Encode, Decode, PartialEq, Debug)]
-#[ordpack(packed)]
+#[ordpack(compat)]
 struct Registry {
     /// 键值映射（按编码后 key 字节排序写出）。
     #[ordpack(sort)]
@@ -113,12 +113,12 @@ fn sorted_roundtrip() {
 /// 对有序容器（`BTreeMap` / `BTreeSet`）使用 `sort` 是恒等操作。
 ///
 /// 它们本身已按 key 升序迭代，`SortedEncode` 直接转发给普通编码即可；
-/// 该用例确保这条捷径没有引入额外的头部或排序痕迹。
+/// 该用例确保这条捷径没有引入额外的排序痕迹。
 #[test]
 fn sorted_btree_is_identity() {
     /// 使用有序容器的结构体。
     #[derive(Encode, Decode, PartialEq, Debug)]
-    #[ordpack(packed)]
+    #[ordpack(compat)]
     struct Ordered {
         /// 有序映射。
         #[ordpack(sort)]
