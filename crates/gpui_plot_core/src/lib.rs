@@ -30,6 +30,7 @@ pub mod items {
     pub mod andrews;
     pub mod area;
     pub mod arrows;
+    pub(crate) mod axes3d;
     pub mod bar_chart;
     pub mod bars3d;
     pub mod box_plot;
@@ -107,7 +108,7 @@ pub use data::{PlotPoint, PlotPoints};
 pub use data_table::{ColumnRef, ColumnRole, ColumnValues, DataColumn, DataTable, Mapping};
 pub use graph::{GraphCategory, GraphType};
 pub use image::ImageData;
-pub use item::{AxisSide, PlotHit, PlotItem};
+pub use item::{Axes3DStyle, AxisSide, PlotHit, PlotItem};
 pub use matrix::Matrix;
 pub use page_layout::{NormalizedRect, PageLayout, Template};
 pub use project::{MatrixBook, MatrixSheet, Project, Workbook, Worksheet};

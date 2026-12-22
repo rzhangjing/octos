@@ -316,6 +316,17 @@ fn paint_plot_in_area(
                 }
                 item.shapes(&transform, &mut shapes);
             }
+            if plot.show_axes {
+                if let Some(item) = plot
+                    .items
+                    .iter()
+                    .enumerate()
+                    .find(|(index, item)| !memory.is_hidden(*index) && item.is_3d())
+                    .map(|(_, item)| item)
+                {
+                    item.draw_axes_3d(&transform, plot.axes_3d_style(), &mut shapes);
+                }
+            }
             for shape in &shapes {
                 paint_shape(shape, window, cx);
             }
@@ -902,6 +913,9 @@ fn paint_grid_and_axes(
     cx: &mut App,
 ) {
     if !plot.show_axes {
+        return;
+    }
+    if plot.is_pure_3d() {
         return;
     }
     let theme = plot.theme;

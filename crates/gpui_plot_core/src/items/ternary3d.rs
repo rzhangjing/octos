@@ -4,13 +4,13 @@ use ecolor::Color32;
 
 use crate::{
     bounds::PlotBounds,
-    item::{PlotHit, PlotItem},
+    item::{Axes3DStyle, PlotHit, PlotItem},
     matrix::Matrix,
     shape::PlotShape,
     transform::PlotTransform,
 };
 
-use super::scatter3d::project_xyz;
+use super::{axes3d::push_matrix_axes_for_item, scatter3d::project_xyz};
 
 /// 3D 三元散点；每个点为 (A, B, C, Z)。
 pub struct Ternary3D {
@@ -153,6 +153,23 @@ impl Ternary3D {
 }
 
 impl PlotItem for Ternary3D {
+    fn draw_axes_3d(
+        &self,
+        transform: &PlotTransform,
+        style: Axes3DStyle,
+        shapes: &mut Vec<PlotShape>,
+    ) {
+        let Some((min_z, max_z)) = self.ranges() else {
+            return;
+        };
+        let matrix = Matrix::with_xy(
+            vec![vec![min_z, max_z]],
+            vec![0.0, 1.0],
+            vec![0.0, 0.866_025_403_784_438_6],
+        );
+        push_matrix_axes_for_item(&matrix, self.yaw, self.pitch, transform, style, shapes);
+    }
+
     /// 功能：判断是否三维（`is_3d`）。
     /// 输入：`self`。
     /// 返回：返回 `bool`。

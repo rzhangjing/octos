@@ -27,6 +27,17 @@ pub enum AxisSide {
     Top,
 }
 
+/// 3D 坐标轴绘制样式。
+#[derive(Clone, Copy, Debug)]
+pub struct Axes3DStyle {
+    /// 坐标轴线颜色。
+    pub axis_color: Color32,
+    /// 刻度与轴名文字颜色。
+    pub label_color: Color32,
+    /// 每个坐标轴划分的刻度区间数。
+    pub tick_count: usize,
+}
+
 /// 绘图中的一个图元。
 ///
 /// 对应 `egui_plot::PlotItem`，但输出使用本库的 `PlotShape`，不依赖 egui。
@@ -86,6 +97,18 @@ pub trait PlotItem: 'static {
     /// 约束：调用方需保证输入满足函数签名和上下文约束。
     /// 用途：作为内部实现使用。
     fn shapes(&self, transform: &PlotTransform, shapes: &mut Vec<PlotShape>);
+
+    /// 为当前 3D 图元绘制三维坐标轴。
+    ///
+    /// 非 3D 图元保持默认空实现。渲染器通常只为第一个可见的 3D 图元调用，
+    /// 避免同一坐标系被重复绘制。
+    fn draw_axes_3d(
+        &self,
+        _transform: &PlotTransform,
+        _style: Axes3DStyle,
+        _shapes: &mut Vec<PlotShape>,
+    ) {
+    }
 
     /// 查找距离鼠标最近的数据点。
     /// 输入：`self`、`_cursor`、`_transform`、`_radius`。

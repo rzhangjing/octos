@@ -5,13 +5,13 @@ use emath::pos2;
 
 use crate::{
     bounds::PlotBounds,
-    item::{PlotHit, PlotItem},
+    item::{Axes3DStyle, PlotHit, PlotItem},
     matrix::Matrix,
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
 };
 
-use super::scatter3d::project_xyz;
+use super::{axes3d::push_matrix_axes_for_item, scatter3d::project_xyz};
 
 /// 3D 浮动柱；每个柱由 (X, Y, Z0, Z1) 定义。
 pub struct FloatingBars3D {
@@ -126,6 +126,23 @@ impl FloatingBars3D {
 }
 
 impl PlotItem for FloatingBars3D {
+    fn draw_axes_3d(
+        &self,
+        transform: &PlotTransform,
+        style: Axes3DStyle,
+        shapes: &mut Vec<PlotShape>,
+    ) {
+        let Some((min_x, max_x, min_y, max_y, min_z, max_z)) = self.ranges() else {
+            return;
+        };
+        let matrix = Matrix::with_xy(
+            vec![vec![min_z, max_z]],
+            vec![min_x, max_x],
+            vec![min_y, max_y],
+        );
+        push_matrix_axes_for_item(&matrix, self.yaw, self.pitch, transform, style, shapes);
+    }
+
     /// 功能：判断是否三维（`is_3d`）。
     /// 输入：`self`。
     /// 返回：返回 `bool`。

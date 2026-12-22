@@ -4,13 +4,16 @@ use ecolor::Color32;
 
 use crate::{
     bounds::PlotBounds,
-    item::{PlotHit, PlotItem},
+    item::{Axes3DStyle, PlotHit, PlotItem},
     matrix::Matrix,
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
 };
 
-use super::scatter3d::{lerp_color, project_xyz};
+use super::{
+    axes3d::push_matrix_axes_for_item,
+    scatter3d::{lerp_color, project_xyz},
+};
 
 /// 3D 缎带图：矩阵每一行沿 X 方向形成一条有宽度的带。
 pub struct Ribbon3D {
@@ -78,6 +81,15 @@ impl Ribbon3D {
 }
 
 impl PlotItem for Ribbon3D {
+    fn draw_axes_3d(
+        &self,
+        transform: &PlotTransform,
+        style: Axes3DStyle,
+        shapes: &mut Vec<PlotShape>,
+    ) {
+        push_matrix_axes_for_item(&self.matrix, self.yaw, self.pitch, transform, style, shapes);
+    }
+
     /// 功能：判断是否三维（`is_3d`）。
     /// 输入：`self`。
     /// 返回：返回 `bool`。

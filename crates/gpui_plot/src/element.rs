@@ -26,6 +26,66 @@ fn rect_contains(rect: emath::Rect, point: emath::Pos2) -> bool {
     point.x >= rect.min.x && point.x <= rect.max.x && point.y >= rect.min.y && point.y <= rect.max.y
 }
 
+/// 规范化屏幕拖拽得到的矩形。
+fn normalized_rect(start: emath::Pos2, current: emath::Pos2) -> emath::Rect {
+    emath::Rect::from_min_max(
+        pos2(start.x.min(current.x), start.y.min(current.y)),
+        pos2(start.x.max(current.x), start.y.max(current.y)),
+    )
+}
+
+/// 将框选区域转换为数据范围。
+///
+/// `plot_from_screen` 会把屏幕 Y 轴翻转为数据 Y 轴，因此框选方向任意变化时
+/// 数据范围必须重新取 min/max；否则从右下往左上框选会得到 min > max 的无效
+/// 范围，表现为缩小或异常跳动。
+fn box_zoom_bounds(
+    start: emath::Pos2,
+    current: emath::Pos2,
+    bounds: PlotBounds,
+    plot_rect: emath::Rect,
+) -> PlotBounds {
+    let transform = PlotTransform::new(bounds, plot_rect);
+    let a = transform.plot_from_screen(start);
+    let b = transform.plot_from_screen(current);
+    PlotBounds::new(a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y))
+}
+
+/// 为非数据范围图表（极坐标、雷达、饼图等）计算框选放大后的绘制画布。
+///
+/// 这类图表的 `view_rect` 是实际绘制画布而不是屏幕可见窗口：画布越大，图形
+/// 显示得越大。框选一个小区域时应放大画布，并把框选中心映射到绘图区中心，
+/// 而不是把画布缩小成框选矩形。
+fn box_zoom_view_rect(
+    start: emath::Pos2,
+    current: emath::Pos2,
+    plot_rect: emath::Rect,
+    view_rect: Option<emath::Rect>,
+) -> emath::Rect {
+    let selection = normalized_rect(start, current);
+    let canvas = view_rect.unwrap_or(plot_rect);
+    let scale = (plot_rect.width() / selection.width().max(1.0))
+        .min(plot_rect.height() / selection.height().max(1.0));
+    let size = canvas.size() * scale;
+    let center = plot_rect.center() + (canvas.center() - selection.center()) * scale;
+    emath::Rect::from_center_size(center, size)
+}
+
+/// 为非数据范围图表计算滚轮缩放后的绘制画布。
+///
+/// `factor > 1` 表示放大，此时扩大画布并保持光标下的图形位置不变。
+fn scroll_zoom_view_rect(
+    cursor: emath::Pos2,
+    plot_rect: emath::Rect,
+    view_rect: Option<emath::Rect>,
+    factor: f32,
+) -> emath::Rect {
+    let canvas = view_rect.unwrap_or(plot_rect);
+    let size = canvas.size() * factor;
+    let center = cursor + (canvas.center() - cursor) * factor;
+    emath::Rect::from_center_size(center, size)
+}
+
 /// GPUI 中的 Plot 元素。
 pub struct PlotElement {
     plot: Plot,
@@ -50,6 +110,10 @@ impl PlotElement {
         Self { plot }
     }
 }
+
+#[cfg(test)]
+#[path = "element_tests.rs"]
+mod tests;
 
 impl IntoElement for Plot {
     type Element = PlotElement;
@@ -516,19 +580,15 @@ impl Element for PlotElement {
                             // 3D 图的框选缩放由滚轮相机缩放负责，这里不修改数据范围。
                         } else if uses_data_bounds {
                             let state_bounds = memory.borrow().bounds;
-                            let transform = PlotTransform::new(state_bounds, plot_rect);
-                            let a = transform.plot_from_screen(start);
-                            let b = transform.plot_from_screen(current);
-                            let zoomed = PlotBounds::new(a.x, b.x, a.y, b.y);
+                            let zoomed = box_zoom_bounds(start, current, state_bounds, plot_rect);
                             memory.borrow_mut().bounds = zoomed;
                             if let Some(callback) = &on_bounds_change {
                                 callback(zoomed);
                             }
                         } else {
-                            let zoomed = emath::Rect::from_min_max(
-                                pos2(start.x.min(current.x), start.y.min(current.y)),
-                                pos2(start.x.max(current.x), start.y.max(current.y)),
-                            );
+                            let previous_view = memory.borrow().view_rect;
+                            let zoomed =
+                                box_zoom_view_rect(start, current, plot_rect, previous_view);
                             memory.borrow_mut().view_rect = Some(zoomed);
                         }
                     }
@@ -609,16 +669,11 @@ impl Element for PlotElement {
                     return;
                 }
                 if !uses_data_bounds {
-                    let view_rect = state.view_rect.unwrap_or(plot_rect);
-                    let width = view_rect.width().max(1.0);
-                    let height = view_rect.height().max(1.0);
-                    let u = ((cursor.x - view_rect.min.x) / width).clamp(0.0, 1.0);
-                    let v = ((cursor.y - view_rect.min.y) / height).clamp(0.0, 1.0);
-                    let new_width = (width / factor as f32).max(1.0);
-                    let new_height = (height / factor as f32).max(1.0);
-                    state.view_rect = Some(emath::Rect::from_min_size(
-                        pos2(cursor.x - u * new_width, cursor.y - v * new_height),
-                        emath::vec2(new_width, new_height),
+                    state.view_rect = Some(scroll_zoom_view_rect(
+                        cursor,
+                        plot_rect,
+                        state.view_rect,
+                        factor as f32,
                     ));
                     drop(state);
                     cx.notify(view);

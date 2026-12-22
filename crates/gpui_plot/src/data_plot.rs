@@ -1128,6 +1128,9 @@ impl DataPlot {
         let bounds = self.bounds;
         let mut built = None;
         let mut plot = Plot::new(id);
+        if matches!(graph_type, GraphType::Pie3D | GraphType::Donut3D) {
+            plot = plot.axes(false);
+        }
         let mut error = None;
         plot = plot.build(|ui| {
             if let Some(bounds) = bounds {
@@ -1142,10 +1145,7 @@ impl DataPlot {
         }
         match built {
             Some(err) => Err(err),
-            None => {
-                let _ = graph_type;
-                Ok(plot)
-            }
+            None => Ok(plot),
         }
     }
 
@@ -3442,6 +3442,37 @@ mod tests {
             .unwrap();
         let svg = plot.to_svg(320.0, 240.0);
         assert!(svg.contains("#ffffff"));
+    }
+
+    #[test]
+    fn pure_3d_plot_exports_xyz_axes_and_respects_axes_toggle() {
+        let matrix = Matrix::new(vec![vec![0.0, 1.0], vec![1.0, 2.0]]);
+        let plot = Plot::new("3d-axes-export").build(|ui| {
+            ui.surface3d(Surface3D::new(matrix));
+        });
+        assert!(plot.is_pure_3d());
+
+        let svg = plot.to_svg(400.0, 300.0);
+        assert!(svg.contains(">X</text>"));
+        assert!(svg.contains(">Y</text>"));
+        assert!(svg.contains(">Z</text>"));
+
+        let svg = plot.axes(false).to_svg(400.0, 300.0);
+        assert!(!svg.contains(">X</text>"));
+        assert!(!svg.contains(">Y</text>"));
+        assert!(!svg.contains(">Z</text>"));
+    }
+
+    #[test]
+    fn pseudo_3d_pie_charts_disable_axes() {
+        for graph_type in [GraphType::Pie3D, GraphType::Donut3D] {
+            let plot = DataPlot::new(graph_type)
+                .from_table(table())
+                .y("Y")
+                .try_into_plot()
+                .unwrap();
+            assert!(!plot.axes_visible(), "{graph_type:?} should not show axes");
+        }
     }
 
     /// 功能：验证 `all_graph_types_are_mapped_by_data_plot` 测试场景。

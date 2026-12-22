@@ -6,7 +6,7 @@ use ecolor::Color32;
 
 use crate::{
     bounds::PlotBounds,
-    item::{PlotHit, PlotItem},
+    item::{Axes3DStyle, PlotHit, PlotItem},
     matrix::Matrix,
     shape::PlotShape,
     transform::PlotTransform,
@@ -106,6 +106,15 @@ impl Function3D {
 }
 
 impl PlotItem for Function3D {
+    fn draw_axes_3d(
+        &self,
+        transform: &PlotTransform,
+        style: Axes3DStyle,
+        shapes: &mut Vec<PlotShape>,
+    ) {
+        Surface3D::new(self.matrix()).draw_axes_3d(transform, style, shapes);
+    }
+
     /// 功能：返回名称（`name`）。
     /// 输入：`self`。
     /// 返回：返回可选值。

@@ -13,7 +13,7 @@ use gpui_plot::{
     Alluvial, Andrews, Area, Arrow, Arrows, Axis, Bar, BarChart, Bars3D, BoxElem, BoxPlot,
     BubbleMatrix, Bullet, Candlestick, Chord, ClusterPlot, Color32, ColumnRole, Contour, DataTable,
     Dendrogram, DensityDots, Durov, FilledArea, FloatingBars3D, FloatingColumn, Function3D, Gantt,
-    GanttTask, GraphPage, GraphType, GroupedBarChart, HLine, Heatmap, Histogram,
+    GanttTask, GraphCategory, GraphPage, GraphType, GroupedBarChart, HLine, Heatmap, Histogram,
     HistogramDistribution, ImageData, KiteDiagram, Layer, Legend, Line, Line3D, LineMode, Lollipop,
     Matrix, Network, NetworkEdge, NetworkNode, Ohlc, Parallel, Parametric3D, Pie, Pie3D, Piper,
     Plot, PlotBounds, PlotImage, PlotInteractions, PlotPoint, PlotPoints, PlotTheme, Points,
@@ -172,6 +172,21 @@ impl Render for GpuiPlotTestView {
                     ),
             )
     }
+}
+
+fn is_3d_graph_type(graph_type: GraphType) -> bool {
+    graph_type.category() == GraphCategory::ThreeD
+        || matches!(
+            graph_type,
+            GraphType::Ternary3D
+                | GraphType::Ternary3DLine
+                | GraphType::Ternary3DError
+                | GraphType::Ternary3DLineError
+                | GraphType::Ternary3DDrop
+                | GraphType::Ternary3DLineDrop
+                | GraphType::Ternary3DLineErrorDrop
+                | GraphType::Ternary3DErrorDrop
+        )
 }
 
 fn build_plot(graph_type: GraphType) -> Plot {
@@ -5072,6 +5087,13 @@ fn build_plot(graph_type: GraphType) -> Plot {
         }
     }
 
+    // 3D 图使用投影坐标轴；分支里遗留的 axes(false) 只用于关闭旧 2D 轴。
+    if is_3d_graph_type(graph_type) {
+        plot = plot.axes(true);
+    } else if matches!(graph_type, GraphType::Pie3D | GraphType::Donut3D) {
+        plot = plot.axes(false);
+    }
+
     if std::env::var("ZED_GPUI_PLOT_TEST_TOP_AXIS").is_ok_and(|value| value != "0") {
         plot = plot.top_axis(TopAxis::new().label("Top X"));
     }
@@ -5520,6 +5542,19 @@ mod tests {
                 svg.starts_with("<svg") && svg.ends_with("</svg>"),
                 "{graph_type:?} produced invalid preview SVG"
             );
+            if is_3d_graph_type(graph_type) {
+                for axis in ["X", "Y", "Z"] {
+                    assert!(
+                        svg.contains(&format!(">{axis}</text>")),
+                        "{graph_type:?} missing {axis} axis in preview SVG"
+                    );
+                }
+            } else if matches!(graph_type, GraphType::Pie3D | GraphType::Donut3D) {
+                assert!(
+                    !svg.contains(">X</text>"),
+                    "{graph_type:?} should not draw axes"
+                );
+            }
         }
     }
 }

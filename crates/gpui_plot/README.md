@@ -68,6 +68,13 @@ let page = GraphPage::new()
 
 `GraphPage::link_x()` 可以自动为所有图层设置共享 X 轴。
 
+## 3D 坐标轴
+
+真实的 3D 图元（如 3D Scatter、Surface、Line、Bars、Ternary、Vector 等）会绘制
+投影后的 X/Y/Z 坐标轴、刻度与轴名，并由 `Plot::axes` 控制显示和隐藏。
+`Pie3D`、`Donut3D` 这类伪 3D 图不会绘制三维坐标轴；通过 `DataPlot` 构建时
+也会关闭通用坐标轴。
+
 ## 图显区域对齐
 
 图显区域对齐与共享 X 轴是两件事。图显区域对齐会取组内最大的左右留白，

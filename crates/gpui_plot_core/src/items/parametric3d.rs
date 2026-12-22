@@ -6,13 +6,13 @@ use ecolor::Color32;
 
 use crate::{
     bounds::PlotBounds,
-    item::{PlotHit, PlotItem},
+    item::{Axes3DStyle, PlotHit, PlotItem},
     matrix::Matrix,
     shape::PlotShape,
     transform::PlotTransform,
 };
 
-use super::scatter3d::project_xyz;
+use super::{axes3d::push_ranges_axes_for_item, scatter3d::project_xyz};
 
 /// 参数曲面 `(u, v) -> (x, y, z)`。
 pub struct Parametric3D {
@@ -150,6 +150,26 @@ impl Parametric3D {
 }
 
 impl PlotItem for Parametric3D {
+    fn draw_axes_3d(
+        &self,
+        transform: &PlotTransform,
+        style: Axes3DStyle,
+        shapes: &mut Vec<PlotShape>,
+    ) {
+        let (_, min_x, max_x, min_y, max_y, min_z, max_z) = self.grid();
+        if !min_x.is_finite() || !min_y.is_finite() || !min_z.is_finite() {
+            return;
+        }
+        push_ranges_axes_for_item(
+            (min_x, max_x, min_y, max_y, min_z, max_z),
+            self.yaw,
+            self.pitch,
+            transform,
+            style,
+            shapes,
+        );
+    }
+
     /// 功能：判断是否三维（`is_3d`）。
     /// 输入：`self`。
     /// 返回：返回 `bool`。

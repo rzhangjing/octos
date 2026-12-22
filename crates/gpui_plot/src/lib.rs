@@ -30,10 +30,10 @@ pub use plot::{Plot, PlotAreaAlignment, PlotInteractions, PlotUi, SharedXAxis, S
 pub use theme::PlotTheme;
 
 pub use gpui_plot_core::{
-    AxisSide, ColumnRef, ColumnRole, ColumnValues, DataColumn, DataTable, GraphCategory, GraphType,
-    ImageData, Mapping, Matrix, MatrixBook, MatrixSheet, PlotBounds, PlotError, PlotHit, PlotItem,
-    PlotPoint, PlotPoints, PlotShape, PlotStroke, PlotTransform, Project, Selection, TextAlign,
-    Workbook, Worksheet,
+    Axes3DStyle, AxisSide, ColumnRef, ColumnRole, ColumnValues, DataColumn, DataTable,
+    GraphCategory, GraphType, ImageData, Mapping, Matrix, MatrixBook, MatrixSheet, PlotBounds,
+    PlotError, PlotHit, PlotItem, PlotPoint, PlotPoints, PlotShape, PlotStroke, PlotTransform,
+    Project, Selection, TextAlign, Workbook, Worksheet,
     items::{
         alluvial::Alluvial,
         andrews::Andrews,

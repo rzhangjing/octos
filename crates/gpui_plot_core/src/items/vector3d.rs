@@ -5,10 +5,12 @@ use emath::{Rect, pos2};
 
 use crate::{
     bounds::PlotBounds,
-    item::{PlotHit, PlotItem},
+    item::{Axes3DStyle, PlotHit, PlotItem},
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
 };
+
+use super::axes3d::push_ranges_axes_for_item;
 
 /// 3D 向量。
 #[derive(Clone, Copy, Debug)]
@@ -187,6 +189,18 @@ impl Vector3D {
 }
 
 impl PlotItem for Vector3D {
+    fn draw_axes_3d(
+        &self,
+        transform: &PlotTransform,
+        style: Axes3DStyle,
+        shapes: &mut Vec<PlotShape>,
+    ) {
+        let Some(ranges) = self.ranges() else {
+            return;
+        };
+        push_ranges_axes_for_item(ranges, self.yaw, self.pitch, transform, style, shapes);
+    }
+
     /// 功能：判断是否三维（`is_3d`）。
     /// 输入：`self`。
     /// 返回：返回 `bool`。

@@ -4,13 +4,13 @@ use ecolor::Color32;
 
 use crate::{
     bounds::PlotBounds,
-    item::{PlotHit, PlotItem},
+    item::{Axes3DStyle, PlotHit, PlotItem},
     matrix::Matrix,
     shape::{PlotShape, PlotStroke},
     transform::PlotTransform,
 };
 
-use super::scatter3d::project_xyz;
+use super::{axes3d::push_matrix_axes_for_item, scatter3d::project_xyz};
 
 /// 多个热图平面沿 Z 轴堆叠。
 pub struct StackedHeatmap3D {
@@ -126,6 +126,26 @@ impl StackedHeatmap3D {
 }
 
 impl PlotItem for StackedHeatmap3D {
+    fn draw_axes_3d(
+        &self,
+        transform: &PlotTransform,
+        style: Axes3DStyle,
+        shapes: &mut Vec<PlotShape>,
+    ) {
+        let Some((min_x, max_x, min_y, max_y, _, _)) = self.ranges() else {
+            return;
+        };
+        if self.layers.is_empty() {
+            return;
+        }
+        let matrix = Matrix::with_xy(
+            vec![vec![0.0, self.layers.len() as f64]],
+            vec![min_x, max_x],
+            vec![min_y, max_y],
+        );
+        push_matrix_axes_for_item(&matrix, self.yaw, self.pitch, transform, style, shapes);
+    }
+
     /// 功能：判断是否三维（`is_3d`）。
     /// 输入：`self`。
     /// 返回：返回 `bool`。

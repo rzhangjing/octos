@@ -251,6 +251,15 @@ impl Matrix {
         Some(PlotBounds::new(min_x, max_x, min_y, max_y))
     }
 
+    /// XYZ 数据范围。
+    pub(crate) fn ranges_3d(&self) -> Option<(f64, f64, f64, f64, f64, f64)> {
+        let min_x = self.x.iter().copied().reduce(f64::min)?;
+        let max_x = self.x.iter().copied().reduce(f64::max)?;
+        let min_y = self.y.iter().copied().reduce(f64::min)?;
+        let max_y = self.y.iter().copied().reduce(f64::max)?;
+        Some((min_x, max_x, min_y, max_y, self.minimum()?, self.maximum()?))
+    }
+
     /// 转成 XY 点；Z 值由矩阵本身保存。
     /// 输入：`self`。
     /// 返回：返回 `Vec<PlotPoint>`。

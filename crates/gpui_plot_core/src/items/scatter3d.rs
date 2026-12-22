@@ -5,11 +5,13 @@ use emath::Rect;
 
 use crate::{
     bounds::PlotBounds,
-    item::{PlotHit, PlotItem},
+    item::{Axes3DStyle, PlotHit, PlotItem},
     matrix::Matrix,
     shape::PlotShape,
     transform::PlotTransform,
 };
+
+use super::axes3d::push_matrix_axes_for_item;
 
 /// 投影一个矩阵格点到屏幕空间。
 /// 输入：`matrix`、`row`、`column`、`rect`、`scale`、`yaw`、`pitch`。
@@ -71,25 +73,30 @@ pub(crate) fn project_xyz(
     yaw: f32,
     pitch: f32,
 ) -> Option<(f32, f32, f32)> {
-    let (min_x, max_x) = (
-        matrix.x.iter().copied().reduce(f64::min)?,
-        matrix.x.iter().copied().reduce(f64::max)?,
-    );
-    let (min_y, max_y) = (
-        matrix.y.iter().copied().reduce(f64::min)?,
-        matrix.y.iter().copied().reduce(f64::max)?,
-    );
-    let mut min_z = f64::INFINITY;
-    let mut max_z = f64::NEG_INFINITY;
-    for row_values in &matrix.z {
-        for z in row_values.iter().copied().filter(|z| z.is_finite()) {
-            min_z = min_z.min(z);
-            max_z = max_z.max(z);
-        }
-    }
-    if !min_z.is_finite() || !max_z.is_finite() {
-        return None;
-    }
+    Some(project_xyz_with_ranges(
+        matrix.ranges_3d()?,
+        x,
+        y,
+        value,
+        rect,
+        scale,
+        yaw,
+        pitch,
+    ))
+}
+
+/// 使用已经计算好的 XYZ 范围投影一个点。
+pub(crate) fn project_xyz_with_ranges(
+    ranges: (f64, f64, f64, f64, f64, f64),
+    x: f64,
+    y: f64,
+    z: f64,
+    rect: Rect,
+    scale: f32,
+    yaw: f32,
+    pitch: f32,
+) -> (f32, f32, f32) {
+    let (min_x, max_x, min_y, max_y, min_z, max_z) = ranges;
     let normalize = |min: f64, max: f64, value: f64| {
         if max > min {
             ((value - min) / (max - min)) as f32 * 2.0 - 1.0
@@ -99,7 +106,7 @@ pub(crate) fn project_xyz(
     };
     let nx = normalize(min_x, max_x, x);
     let ny = normalize(min_y, max_y, y);
-    let nz = normalize(min_z, max_z, value);
+    let nz = normalize(min_z, max_z, z);
     let (sin_yaw, cos_yaw) = yaw.sin_cos();
     let (sin_pitch, cos_pitch) = pitch.sin_cos();
     let rx = nx * cos_yaw - ny * sin_yaw;
@@ -107,7 +114,7 @@ pub(crate) fn project_xyz(
     let ry2 = ry * cos_pitch - nz * sin_pitch;
     let rz2 = ry * sin_pitch + nz * cos_pitch;
     let center = rect.center();
-    Some((center.x + rx * scale, center.y - ry2 * scale, rz2))
+    (center.x + rx * scale, center.y - ry2 * scale, rz2)
 }
 
 /// 3D 散点图。
@@ -215,6 +222,15 @@ impl Scatter3D {
 }
 
 impl PlotItem for Scatter3D {
+    fn draw_axes_3d(
+        &self,
+        transform: &PlotTransform,
+        style: Axes3DStyle,
+        shapes: &mut Vec<PlotShape>,
+    ) {
+        push_matrix_axes_for_item(&self.matrix, self.yaw, self.pitch, transform, style, shapes);
+    }
+
     /// 功能：判断是否三维（`is_3d`）。
     /// 输入：`self`。
     /// 返回：返回 `bool`。

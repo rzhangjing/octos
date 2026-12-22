@@ -219,7 +219,7 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
         area.height()
     );
 
-    if plot.show_axes {
+    if plot.show_axes && !plot.is_pure_3d() {
         let x_ticks = ticks(bounds.min_x, bounds.max_x, plot.x_axis.tick_count());
         let y_ticks = ticks(bounds.min_y, bounds.max_y, plot.y_axis.tick_count());
         if plot.x_axis.show_grid() {
@@ -312,6 +312,11 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
     for item in &plot.items {
         item.shapes(&transform, &mut shapes);
     }
+    if plot.show_axes {
+        if let Some(item) = plot.items.iter().find(|item| item.is_3d()) {
+            item.draw_axes_3d(&transform, plot.axes_3d_style(), &mut shapes);
+        }
+    }
     for shape in &shapes {
         output.push_str(&shape_to_svg(shape));
     }
@@ -331,6 +336,15 @@ pub fn svg(plot: &Plot, width: f32, height: f32) -> String {
         let mut overlay_shapes = Vec::new();
         for item in &overlay.items {
             item.shapes(&overlay_transform, &mut overlay_shapes);
+        }
+        if overlay.show_axes {
+            if let Some(item) = overlay.items.iter().find(|item| item.is_3d()) {
+                item.draw_axes_3d(
+                    &overlay_transform,
+                    overlay.axes_3d_style(),
+                    &mut overlay_shapes,
+                );
+            }
         }
         for shape in &overlay_shapes {
             output.push_str(&shape_to_svg(shape));

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use emath::{Pos2, Rect};
 use gpui::{Pixels, Size};
 use gpui_plot_core::{
-    AxisSide, PlotBounds, PlotError, PlotHit, PlotItem, PlotTransform,
+    Axes3DStyle, AxisSide, PlotBounds, PlotError, PlotHit, PlotItem, PlotTransform,
     items::{
         alluvial::Alluvial,
         andrews::Andrews,
@@ -1753,6 +1753,20 @@ impl Plot {
                 .any(|overlay| overlay.items.iter().any(|item| item.bounds().is_some()))
     }
 
+    /// 是否所有主图元都是 3D 图元。
+    pub(crate) fn is_pure_3d(&self) -> bool {
+        !self.items.is_empty() && self.items.iter().all(|item| item.is_3d())
+    }
+
+    /// 当前主题下的 3D 坐标轴样式。
+    pub(crate) fn axes_3d_style(&self) -> Axes3DStyle {
+        Axes3DStyle {
+            axis_color: self.theme.axis,
+            label_color: self.theme.foreground,
+            tick_count: self.x_axis.tick_count(),
+        }
+    }
+
     /// 具有图例条目的系列索引。
     /// 输入：`self`。
     /// 返回：返回 `Vec<usize>`。
@@ -2183,7 +2197,9 @@ impl Plot {
         crate::pdf::render_pdf(&svg, width, height)
     }
 
-    /// 是否绘制 2D 坐标轴和网格。
+    /// 是否绘制坐标轴和网格。
+    ///
+    /// 2D 图绘制通用 X/Y 轴与网格；3D 图绘制投影后的 X/Y/Z 三维坐标轴。
     /// 输入：`self`、`show`。
     /// 返回：返回当前类型实例。
     /// 行为：执行函数名对应的处理并返回结果。
