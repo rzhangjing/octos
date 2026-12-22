@@ -10,3 +10,11 @@ workspace = true
 [dependencies]
 gpui_plot_core = { path = "../gpui_plot_core" }
 ecolor = "0.38"
+
+[dev-dependencies]
+jord = { workspace = true }
+sguaba = { workspace = true }
+rustfft = { workspace = true }
+statrs = { workspace = true }
+faer = { workspace = true }
+uom = "0.38"

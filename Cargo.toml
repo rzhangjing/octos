@@ -459,6 +459,14 @@ smartcore = "0.7.0"
 track_association = { path = "crates/fundamental/track_association" }
 track_core = { path = "crates/fundamental/track_core" }
 track_fusion = { path = "crates/fundamental/track_fusion" }
+# Geospatial, rigid-body spatial math, signal processing, statistics, and linear algebra.
+# sguaba 0.10.7 and statrs 0.19.1 require Rust 1.89; the workspace rust-version
+# remains 1.85 (rusqlite 0.40.1 already requires 1.88).
+jord = "0.20.0"
+sguaba = "0.10.7"
+rustfft = "6.4.1"
+statrs = "0.19.1"
+faer = "0.24.4"
 ureq = "2"
 wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", default-features = false, features = ["std", "dx12", "vulkan", "metal", "wgsl"] }
 winit = "0.30.13"
