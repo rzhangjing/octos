@@ -1628,7 +1628,7 @@ mod tests {
         // Case 1: transcript starts with a Tool row (assistant trimmed away).
         let mut orphan = msg(MessageRole::Tool, "stale output");
         orphan.tool_call_id = Some("toolu_gone".into());
-        let messages = vec![orphan.clone(), msg(MessageRole::User, "continue")];
+        let messages = vec![orphan, msg(MessageRole::User, "continue")];
         let config = ChatConfig::default();
         let body = serde_json::to_value(provider.build_request(&messages, &[], &config)).unwrap();
         let out = body["messages"].as_array().unwrap();

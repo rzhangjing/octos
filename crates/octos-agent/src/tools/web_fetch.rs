@@ -265,7 +265,7 @@ fn extract_text(html: &str) -> String {
     // Iterative traversal avoids an extra recursive walk for deeply nested
     // remote documents. Exit markers separate blocks without splitting words
     // around inline markup such as inter<b>national</b>.
-    let mut pending = vec![(dom.document.clone(), false)];
+    let mut pending = vec![(dom.document, false)];
     while let Some((node, exiting_block)) = pending.pop() {
         if exiting_block {
             result.push(' ');

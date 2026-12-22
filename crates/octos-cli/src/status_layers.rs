@@ -387,7 +387,7 @@ impl StatusComposer {
         let metrics_visible = user_config.metrics_visible;
         let provider_visible = user_config.provider_visible;
         let sender_user_id_for_loop = sender_user_id.clone();
-        let thread_id_for_loop = thread_id.clone().filter(|s| !s.is_empty());
+        let thread_id_for_loop = thread_id.filter(|s| !s.is_empty());
 
         tokio::spawn(async move {
             run_compose_loop(

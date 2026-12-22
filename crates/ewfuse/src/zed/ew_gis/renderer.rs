@@ -757,7 +757,7 @@ fn run_shared(
         let frame = shared.publish();
 
         sent += 1;
-        if sent % 300 == 0 {
+        if sent.is_multiple_of(300) {
             let elapsed = measured_from.elapsed().as_secs_f64();
             if elapsed > 0.0 {
                 log::info!(

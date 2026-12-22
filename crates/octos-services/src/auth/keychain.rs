@@ -13,6 +13,8 @@
 //!   return an explicit "secret store unsupported" error. There is never a
 //!   silent fallback to plaintext profile config.
 
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use std::collections::HashMap;
 
 use eyre::Result;

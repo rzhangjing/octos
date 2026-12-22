@@ -37,6 +37,7 @@
 // `extern "C"` symbols. Silence the clippy lint that would otherwise flag every
 // boundary function; each still NULL-checks before any dereference.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
+#![allow(clippy::missing_const_for_thread_local)] // Initializers are already const.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};

@@ -361,6 +361,7 @@ async fn task_utf8(task: JoinHandle<PipeCapture>) -> Result<(String, bool)> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
     #[cfg(unix)]

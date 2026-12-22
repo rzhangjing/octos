@@ -149,7 +149,7 @@ impl Executable for AdminCommand {
                 let tenant = TenantConfig {
                     id: name.clone(),
                     name: name.clone(),
-                    subdomain: name.clone(),
+                    subdomain: name,
                     tunnel_token: String::new(),
                     ssh_port,
                     local_port,

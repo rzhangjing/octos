@@ -435,8 +435,8 @@ impl PluginLoader {
             {
                 let dispatcher = std::sync::Arc::new(dispatcher);
                 let describe = std::sync::Arc::new(describe);
-                registry.register_arc(dispatcher.clone());
-                registry.register_arc(describe.clone());
+                registry.register_arc(dispatcher);
+                registry.register_arc(describe);
                 // The dispatcher itself is spawn_only so the execution
                 // loop intercepts it and runs the forward in a
                 // background tokio task — matches the spawn_only
@@ -1086,7 +1086,7 @@ impl PluginLoader {
                     });
                     extras.make_type_entries.push(MakeTypeEntry::new(
                         make_type.to_string(),
-                        plugin_name.clone(),
+                        plugin_name,
                         target_tool.to_string(),
                         description,
                     ));

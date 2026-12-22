@@ -185,10 +185,7 @@ fn catalog_bootstrap_should_page_globally_and_survive_a_cold_reload() {
         .map(|record| record.workspace_id.clone().unwrap())
         .collect::<Vec<_>>();
     first_ids.sort();
-    let mut expected_ids = vec![
-        workspace_a.workspace_id.clone(),
-        workspace_b.workspace_id.clone(),
-    ];
+    let mut expected_ids = vec![workspace_a.workspace_id, workspace_b.workspace_id.clone()];
     expected_ids.sort();
     assert_eq!(first_ids, expected_ids);
     assert_eq!(first.sessions[0].profile_id, "main");
@@ -208,7 +205,7 @@ fn catalog_bootstrap_should_page_globally_and_survive_a_cold_reload() {
         &state,
         &["main", "other"],
         CatalogBootstrapParams {
-            cursor: first.next_cursor.clone(),
+            cursor: first.next_cursor,
             ..params(Some(2))
         },
     );

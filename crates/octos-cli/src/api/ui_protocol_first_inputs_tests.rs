@@ -291,6 +291,7 @@ async fn fixture(needs: Vec<Need>, context_window: Option<u32>) -> Fx {
 }
 
 /// Where the fixture's turn-end hook leaves its payload, under the data dir.
+#[allow(dead_code)]
 const TURN_END_PAYLOAD: &str = "turn-end.json";
 
 fn write(root: &Path, name: &str, bytes: impl AsRef<[u8]>) {

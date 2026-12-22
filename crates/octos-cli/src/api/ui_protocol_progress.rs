@@ -428,12 +428,10 @@ fn map_tool_end(context: &ProgressMappingContext, event: &Value) -> UiProgressMa
         string_field(event, &["tool_call_id", "id"]).unwrap_or_else(|| tool_name.clone());
 
     let mut metadata = UiProgressMetadata::new(progress_kinds::TOOL_COMPLETED);
+    metadata.extra.insert("tool".into(), json!(tool_name));
     metadata
         .extra
-        .insert("tool".into(), json!(tool_name.clone()));
-    metadata
-        .extra
-        .insert("tool_call_id".into(), json!(tool_call_id.clone()));
+        .insert("tool_call_id".into(), json!(tool_call_id));
     if let Some(success) = bool_field(event, &["success"]) {
         metadata.extra.insert("success".into(), json!(success));
     }

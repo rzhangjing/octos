@@ -1222,6 +1222,7 @@ mod tests {
     /// it exists so the CONTROLLER-side tests, which are cross-platform, are not
     /// gated out by an incidental `sh` dependency.
     #[cfg(windows)]
+    #[allow(dead_code)]
     fn populate(checkout: &Path) -> bool {
         Command::new("git")
             .arg("-C")
@@ -1232,6 +1233,7 @@ mod tests {
             .unwrap_or(false)
     }
 
+    #[allow(dead_code)]
     fn commit_in(checkout: &Path, name: &str) -> bool {
         let ok = |args: &[&str]| {
             Command::new("git")

@@ -417,6 +417,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+On Windows, `cargo fmt --all -- --check` can fail with `os error 206` because
+`cargo-fmt` exceeds the OS command-line limit. Use `cargo xtask fmt --check`
+there; it batches packages and runs the same rustfmt check.
+
 Protocol changes must keep the specification, Rust types, runtime dispatch,
 capability advertisement, and client behavior aligned.
 

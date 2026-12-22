@@ -1,16 +1,15 @@
 //! Confined ACP execution with one host-owned, memory-only session.
 
 use super::{build_initialize_response, extract_prompt_text, new_session_id, tool_kind_for};
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
     LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse,
     SessionId, SessionNotification, SessionUpdate, StopReason, ToolCall, ToolCallContent,
     ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
-use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{
-    Agent as AcpAgentRole, Client, Error as AcpError, on_receive_notification,
-    on_receive_request,
+    Agent as AcpAgentRole, Client, Error as AcpError, on_receive_notification, on_receive_request,
 };
 use eyre::Result;
 use octos_agent::{
@@ -461,7 +460,7 @@ impl ManagedState {
         {
             return Ok(old);
         }
-        let agent = self.agent(broker, specs, old.agent.memory_store().clone())?;
+        let agent = self.agent(broker, specs, old.agent.memory_store())?;
         let session = Arc::new(ManagedSession {
             agent,
             history: Mutex::new(std::mem::take(&mut *old.history.lock().await)),
@@ -497,7 +496,10 @@ impl Drop for TurnGuard {
 }
 
 fn error(error: impl std::fmt::Display) -> AcpError {
-    AcpError::new(agent_client_protocol::ErrorCode::INTERNAL_ERROR, error.to_string())
+    AcpError::new(
+        agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+        error.to_string(),
+    )
 }
 
 /// Call only after OS confinement; tests pass an in-process transport and
@@ -545,7 +547,10 @@ pub(super) async fn serve(
         )
         .on_receive_request(
             async move |req: PromptRequest,
-                        responder: agent_client_protocol::Responder<PromptResponse, agent_client_protocol::V1>,
+                        responder: agent_client_protocol::Responder<
+                PromptResponse,
+                agent_client_protocol::V1,
+            >,
                         cx: ConnectionTo<Client>| {
                 if let Err(e) = host::validate_payload_size(&req) {
                     return responder.respond_with_error(error(e));
@@ -577,7 +582,10 @@ pub(super) async fn serve(
         )
         .on_receive_request(
             async move |req: NotifyRequest,
-                        responder: agent_client_protocol::Responder<NotifyResponse, agent_client_protocol::V1>,
+                        responder: agent_client_protocol::Responder<
+                NotifyResponse,
+                agent_client_protocol::V1,
+            >,
                         cx: ConnectionTo<Client>| {
                 if let Err(e) = host::validate_payload_size(&req) {
                     return responder.respond_with_error(error(e));

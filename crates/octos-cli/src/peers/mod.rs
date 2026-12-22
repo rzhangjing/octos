@@ -4838,12 +4838,12 @@ mod reopen_fork_tests {
         let clean_dir = peers.join(&clean);
         peer_io::write_peer_file_atomic(&clean_dir, "closed", MASTER).unwrap();
         let intent = purge::PurgeIntent::new(
-            clean.clone(),
+            clean,
             Some("analyst".into()),
             MASTER.to_owned(),
             app_binding::PeerHostBinding {
                 version: 1,
-                cwd: clean_dir.clone(),
+                cwd: clean_dir,
                 memory_namespace: "app/analyst/acct-1".into(),
                 token_sha256: String::new(),
             },

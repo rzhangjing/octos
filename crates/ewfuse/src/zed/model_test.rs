@@ -609,7 +609,7 @@ impl ModelTestView {
         let (events, mut events_rx) = mpsc::unbounded::<Event>();
         let line_events = events.clone();
         let checkpoint = checkpoint_path();
-        let task_kind = kind.clone();
+        let task_kind = kind;
         cx.background_spawn(async move {
             let mut progress = |line: &str| {
                 let _ = line_events.unbounded_send(Event::Line(line.to_owned()));
@@ -1008,7 +1008,7 @@ fn show_window(cx: &mut App) {
             app_id: Some(ReleaseChannel::global(cx).app_id().to_owned()),
             ..Default::default()
         },
-        |_window, cx| cx.new(ModelTestView::new).into(),
+        |_window, cx| cx.new(ModelTestView::new),
     );
 
     match opened {

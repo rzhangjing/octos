@@ -22,6 +22,7 @@ use serde_json::json;
 // pin further down which calls the resolver directly.
 // ---------------------------------------------------------------
 
+#[allow(dead_code)]
 fn input_path_def(key: &str) -> PluginToolDef {
     PluginToolDef {
         name: format!("phase2b_{key}_tool"),
@@ -39,6 +40,7 @@ fn input_path_def(key: &str) -> PluginToolDef {
     }
 }
 
+#[allow(dead_code)]
 fn solo_scope_at(root: &std::path::Path) -> SessionScope {
     SessionScope::solo(root.to_path_buf(), vec![]).expect("build solo scope")
 }

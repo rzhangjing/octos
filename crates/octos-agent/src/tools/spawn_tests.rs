@@ -135,6 +135,7 @@ impl LlmProvider for MockProvider {
     }
 }
 
+#[allow(dead_code)]
 struct DeliverableShellProvider {
     command: String,
     called: std::sync::atomic::AtomicBool,

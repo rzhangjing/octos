@@ -19,9 +19,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, FocusHandle, Focusable, IntoElement, Render,
-    Size, Window, WindowBounds, WindowOptions, actions, div, prelude::*,
-    px, size,
+    App, AppContext as _, Bounds, Context, FocusHandle, Focusable, IntoElement, Render, Size,
+    Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, size,
 };
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use ui::{
@@ -440,19 +439,19 @@ impl HmiWindow {
         let file_menu = {
             let weak = weak.clone();
             ContextMenu::build(window, cx, move |menu, _window, _cx| {
-                let weak_clear = weak.clone();
                 menu.item(
                     ContextMenuEntry::new("关闭窗口")
                         .handler(move |window, _cx| window.remove_window()),
                 )
-                .item(ContextMenuEntry::new("清空报警").handler(move |_window, cx| {
-                    weak_clear
-                        .update(cx, |this, cx| {
+                .item(
+                    ContextMenuEntry::new("清空报警").handler(move |_window, cx| {
+                        weak.update(cx, |this, cx| {
                             this.state.alarms.clear();
                             cx.notify();
                         })
                         .ok();
-                }))
+                    }),
+                )
             })
         };
 
@@ -460,11 +459,8 @@ impl HmiWindow {
             let weak = weak.clone();
             ContextMenu::build(window, cx, move |menu, _window, _cx| {
                 let mut menu = menu;
-                for (label, field) in [
-                    ("显示 KPI 卡片", 0usize),
-                    ("显示趋势", 1),
-                    ("显示报警", 2),
-                ] {
+                for (label, field) in [("显示 KPI 卡片", 0usize), ("显示趋势", 1), ("显示报警", 2)]
+                {
                     let weak = weak.clone();
                     menu = menu.item(ContextMenuEntry::new(label).handler(move |_window, cx| {
                         weak.update(cx, |this, cx| {
@@ -486,16 +482,16 @@ impl HmiWindow {
             let weak = weak.clone();
             ContextMenu::build(window, cx, move |menu, _window, _cx| {
                 let weak_pause = weak.clone();
-                let mut menu = menu.item(
-                    ContextMenuEntry::new("暂停 / 继续").handler(move |_window, cx| {
+                let mut menu = menu.item(ContextMenuEntry::new("暂停 / 继续").handler(
+                    move |_window, cx| {
                         weak_pause
                             .update(cx, |this, cx| {
                                 this.paused = !this.paused;
                                 cx.notify();
                             })
                             .ok();
-                    }),
-                );
+                    },
+                ));
                 for ms in [500u64, 1000, 2000] {
                     let weak = weak.clone();
                     menu = menu.item(
@@ -515,7 +511,6 @@ impl HmiWindow {
         };
 
         let alarm_menu = {
-            let weak = weak.clone();
             ContextMenu::build(window, cx, move |menu, _window, _cx| {
                 menu.item(
                     ContextMenuEntry::new("清空报警").handler(move |_window, cx| {
@@ -546,7 +541,11 @@ impl HmiWindow {
             .child(
                 Label::new(format!(
                     "{} · {}ms",
-                    if self.paused { "已暂停" } else { "采样中" },
+                    if self.paused {
+                        "已暂停"
+                    } else {
+                        "采样中"
+                    },
                     self.interval_ms
                 ))
                 .size(LabelSize::XSmall)
@@ -624,27 +623,29 @@ impl Focusable for HmiWindow {
     }
 }
 
-    /// agent 动态（P5 显控融合）：把 octos 桥接层记录的最近事件画成列表。
+/// agent 动态（P5 显控融合）：把 octos 桥接层记录的最近事件画成列表。
 fn render_agent_activity(cx: &mut App) -> impl IntoElement {
-        let items = octos_bridge::activity::recent(6);
-        v_flex()
-            .gap_1()
-            .p_2()
-            .rounded_md()
-            .bg(cx.theme().colors().panel_background)
-            .child(Label::new("Agent 动态").size(LabelSize::Small))
-            .when(items.is_empty(), |this| {
-                this.child(Label::new("暂无活动").size(LabelSize::XSmall))
-            })
-            .children(items.into_iter().map(|item| {
-                Label::new(format!("{:.0}s 前  {}", item.at.elapsed().as_secs_f32(), item.kind.label()))
-                    .size(LabelSize::XSmall)
-            }))
-    }
-
+    let items = octos_bridge::activity::recent(6);
+    v_flex()
+        .gap_1()
+        .p_2()
+        .rounded_md()
+        .bg(cx.theme().colors().panel_background)
+        .child(Label::new("Agent 动态").size(LabelSize::Small))
+        .when(items.is_empty(), |this| {
+            this.child(Label::new("暂无活动").size(LabelSize::XSmall))
+        })
+        .children(items.into_iter().map(|item| {
+            Label::new(format!(
+                "{:.0}s 前  {}",
+                item.at.elapsed().as_secs_f32(),
+                item.kind.label()
+            ))
+            .size(LabelSize::XSmall)
+        }))
+}
 
 impl Render for HmiWindow {
-
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors().clone();
         let elapsed = self.state.last_sample.elapsed().as_millis();
@@ -675,16 +676,20 @@ impl Render for HmiWindow {
                         this.child(
                             v_flex()
                                 .gap_3()
-                                .child(h_flex().gap_3().children(
-                                    self.state.tags[0..2]
-                                        .iter()
-                                        .map(|tag| self.render_kpi(tag, cx)),
-                                ))
-                                .child(h_flex().gap_3().children(
-                                    self.state.tags[2..4]
-                                        .iter()
-                                        .map(|tag| self.render_kpi(tag, cx)),
-                                )),
+                                .child(
+                                    h_flex().gap_3().children(
+                                        self.state.tags[0..2]
+                                            .iter()
+                                            .map(|tag| self.render_kpi(tag, cx)),
+                                    ),
+                                )
+                                .child(
+                                    h_flex().gap_3().children(
+                                        self.state.tags[2..4]
+                                            .iter()
+                                            .map(|tag| self.render_kpi(tag, cx)),
+                                    ),
+                                ),
                         )
                     })
                     .when(self.show_trend, |this| {

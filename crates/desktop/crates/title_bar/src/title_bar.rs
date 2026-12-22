@@ -368,7 +368,6 @@ impl Render for TitleBar {
                 .into_any_element(),
         );
 
-
         if title_bar_settings.show_onboarding_banner {
             if let Some(banner) = &self.banner {
                 children.push(banner.clone().into_any_element())
@@ -547,7 +546,6 @@ impl TitleBar {
             update_version,
             screen_share_popover_handle: PopoverMenuHandle::default(),
         };
-
 
         this
     }
@@ -1619,7 +1617,6 @@ mod tests {
         });
         let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
         cx.update(|cx| {
-            let project = project.read(cx);
             init(cx);
         });
         let (workspace, cx) =

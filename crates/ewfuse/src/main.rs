@@ -2015,7 +2015,7 @@ fn maybe_debug_surface(window: &mut gpui::Window, _cx: &mut gpui::App) {
     }
     // 用「下一帧 + 再下一帧」派发：第一帧完成布局与焦点，第二帧动作才有接收者。
     window.on_next_frame(move |window, _cx| {
-        let surface = surface.clone();
+        let surface = surface;
         window.on_next_frame(move |window, cx| match surface.as_str() {
             "palette" => {
                 window.dispatch_action(zed_actions::command_palette::Toggle.boxed_clone(), cx)

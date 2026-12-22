@@ -350,7 +350,7 @@ async fn after_a_restart_a_redelivered_message_runs_nothing_again() {
         let cut_off = turn_id_for(&binding(ME, ME, &chat), 3);
         let started = octos_core::ui_protocol::TurnStartedEvent {
             session_id: key.clone(),
-            turn_id: cut_off.clone(),
+            turn_id: cut_off,
             timestamp: Utc::now(),
             topic: None,
         };

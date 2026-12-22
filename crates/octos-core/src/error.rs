@@ -90,7 +90,7 @@ impl Error {
         let provider = provider.into();
         let env_var = env_var.into();
         Self::new(ErrorKind::ApiKeyNotSet {
-            provider: provider.clone(),
+            provider,
             env_var: env_var.clone(),
         })
         .with_suggestion(format!(

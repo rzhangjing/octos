@@ -1139,9 +1139,7 @@ impl GatewayRuntime {
         // (profile management, server diagnostics via REST).
         if admin_mode {
             let serve_url_env = std::env::var("OCTOS_SERVE_URL").ok();
-            let serve_url = serve_url_env
-                .clone()
-                .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
+            let serve_url = serve_url_env.unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
             let admin_token = std::env::var("OCTOS_ADMIN_TOKEN").unwrap_or_default();
             let admin_ctx = Arc::new(octos_agent::AdminApiContext {
                 http: reqwest::Client::new(),

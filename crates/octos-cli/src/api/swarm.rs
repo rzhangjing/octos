@@ -402,7 +402,7 @@ pub async fn dispatch_swarm(
                 // (the primitive is idempotent — the operator's accept
                 // should survive a retry).
                 let prior_review = entry.row.review_accepted;
-                entry.row = row.clone();
+                entry.row = row;
                 entry.row.review_accepted = prior_review;
                 entry.result = result.clone();
             }
@@ -416,7 +416,7 @@ pub async fn dispatch_swarm(
                     list.remove(0);
                 }
                 list.push(DispatchEntry {
-                    row: row.clone(),
+                    row: row,
                     result: result.clone(),
                     review_reviewer: None,
                     review_notes: None,

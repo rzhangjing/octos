@@ -8,6 +8,9 @@ license = "GPL-3.0-or-later"
 authors = ["Zed Team <hi@zed.dev>"]
 default-run = "ewfuse"
 
+[lints]
+workspace = true
+
 [features]
 tracy = ["ztracing/tracy"]
 # LEAK_BACKTRACE=1 cargo run --features zed/track-project-leak --profile release-fast

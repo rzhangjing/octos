@@ -2220,7 +2220,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
         GraphType::StackedBar100 => {
             plot = plot.build(|ui| {
                 ui.set_bounds(PlotBounds::new(0.0, 100.0, -0.5, 7.5));
-                let raw = vec![
+                let raw = [
                     (0..8)
                         .map(|index| 1.0 + (index % 4) as f64 * 0.4)
                         .collect::<Vec<_>>(),
@@ -3073,7 +3073,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
         }
         GraphType::Pareto => {
             plot = plot.build(|ui| {
-                let mut values = vec![42.0, 31.0, 19.0, 13.0, 9.0, 7.0, 5.0, 3.0];
+                let mut values = [42.0, 31.0, 19.0, 13.0, 9.0, 7.0, 5.0, 3.0];
                 values.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
                 let max = values[0];
                 let total = values.iter().sum::<f64>();
@@ -3142,7 +3142,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 let values = (0..120)
                     .map(|index| {
                         let t = (index as f64 + 0.5) / 120.0;
-                        let a = (t * 6.28).sin();
+                        let a = (t * std::f64::consts::TAU).sin();
                         let b = (t * 12.56 + 1.0).cos();
                         a * 1.4 + b * 0.7
                     })
@@ -3333,7 +3333,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                 let values = (0..120)
                     .map(|index| {
                         let t = (index as f64 + 0.5) / 120.0;
-                        (t * 6.28).sin() * 1.4 + (t * 12.56 + 1.0).cos() * 0.7
+                        (t * std::f64::consts::TAU).sin() * 1.4 + (t * 12.56 + 1.0).cos() * 0.7
                     })
                     .collect::<Vec<_>>();
                 ui.qq_plot(QQPlot::new(values).name("probability"));
@@ -3361,7 +3361,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                                 let t = (index as f64 + 0.5) / 80.0;
                                 let center = series_index as f64 * 0.6;
                                 center
-                                    + (t * 6.28 + series_index as f64).sin() * 0.8
+                                    + (t * std::f64::consts::TAU + series_index as f64).sin() * 0.8
                                     + (t * 12.0).cos() * 0.4
                             })
                             .collect::<Vec<_>>()
@@ -3741,7 +3741,8 @@ fn build_plot(graph_type: GraphType) -> Plot {
                     let values = (0..120)
                         .map(|index| {
                             let t = index as f64 / 120.0;
-                            (t * 6.28 + group as f64).sin() * 1.2 + (t * 11.0).cos() * 0.3
+                            (t * std::f64::consts::TAU + group as f64).sin() * 1.2
+                                + (t * 11.0).cos() * 0.3
                         })
                         .collect::<Vec<_>>();
                     let mut sorted = values.clone();
@@ -4567,7 +4568,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                             .collect::<Vec<_>>()
                     })
                     .collect::<Vec<_>>();
-                let stacked = Matrix::with_xy(stacked, base.x.clone(), base.y.clone());
+                let stacked = Matrix::with_xy(stacked, base.x.clone(), base.y);
                 ui.waterfall3d(Waterfall3D::new(stacked).name("3D stacked area"));
             });
         }
@@ -4608,7 +4609,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                             .collect::<Vec<_>>()
                     })
                     .collect::<Vec<_>>();
-                let stacked = Matrix::with_xy(stacked, base.x.clone(), base.y.clone());
+                let stacked = Matrix::with_xy(stacked, base.x.clone(), base.y);
                 ui.waterfall3d(Waterfall3D::new(stacked).name("100% 3D stacked area"));
             });
         }
@@ -4896,7 +4897,7 @@ fn build_plot(graph_type: GraphType) -> Plot {
                             .collect::<Vec<_>>()
                     })
                     .collect::<Vec<_>>();
-                let normalized = Matrix::with_xy(normalized, matrix.x.clone(), matrix.y.clone());
+                let normalized = Matrix::with_xy(normalized, matrix.x.clone(), matrix.y);
                 ui.stacked_bars3d(StackedBars3D::new(normalized).name("100% 3D stacked columns"));
             });
         }

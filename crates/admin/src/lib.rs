@@ -36,11 +36,7 @@ pub mod db;
 pub mod features;
 pub mod seed;
 
-use std::{
-    future::Future,
-    io,
-    path::PathBuf,
-};
+use std::{future::Future, io, path::PathBuf};
 
 use tokio::net::TcpListener;
 
@@ -71,17 +67,17 @@ pub async fn prepare(data_dir: Option<PathBuf>) -> io::Result<Router> {
         })?;
     }
 
-    let db = db::connect_in(data_dir.as_deref())
-        .await
-        .map_err(|error| io::Error::other(format!("could not open the admin database: {error:#}")))?;
+    let db = db::connect_in(data_dir.as_deref()).await.map_err(|error| {
+        io::Error::other(format!("could not open the admin database: {error:#}"))
+    })?;
 
-    db::migrate(&db)
-        .await
-        .map_err(|error| io::Error::other(format!("could not migrate the admin database: {error:#}")))?;
+    db::migrate(&db).await.map_err(|error| {
+        io::Error::other(format!("could not migrate the admin database: {error:#}"))
+    })?;
 
-    seed::seed(&db)
-        .await
-        .map_err(|error| io::Error::other(format!("could not seed the admin database: {error:#}")))?;
+    seed::seed(&db).await.map_err(|error| {
+        io::Error::other(format!("could not seed the admin database: {error:#}"))
+    })?;
 
     Ok(app::router().app_context(db).build())
 }

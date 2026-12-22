@@ -155,7 +155,7 @@ pub(crate) fn handoff_conversation_episode_from_manager(
         summary,
         EpisodeOutcome::Success,
     );
-    episode.id = episode_id.clone();
+    episode.id = episode_id;
     episode.source = EpisodeSource::Conversation;
     let memory = memory.clone();
     let recall = recall.clone();

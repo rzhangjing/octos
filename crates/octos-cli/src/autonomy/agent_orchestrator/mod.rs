@@ -1,3 +1,5 @@
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use std::collections::BTreeSet;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -3674,7 +3676,7 @@ impl InProcessAgentOrchestrator {
         profile_data_dir: std::path::PathBuf,
         main_tree_root: std::path::PathBuf,
     ) {
-        let profile_data_dir_for_closure = profile_data_dir.clone();
+        let profile_data_dir_for_closure = profile_data_dir;
         octos_agent::tools::shell::set_main_tree_sovereignty_provider(Some(std::sync::Arc::new(
             move |caller_goal_id: Option<&str>| {
                 let root = main_tree_root.clone();
@@ -11244,7 +11246,7 @@ impl InProcessAgentOrchestrator {
                 return MonitorBatchOutcome::DedupedUnchanged;
             }
             if is_poll && record.last_emit_hash.is_none() {
-                record.last_emit_hash = Some(batch_hash.clone());
+                record.last_emit_hash = Some(batch_hash);
                 record.updated_at_ms = now;
                 persist_monitor_state_with_store(store.as_ref(), record);
                 return MonitorBatchOutcome::Baseline;
@@ -11252,7 +11254,7 @@ impl InProcessAgentOrchestrator {
             if lines.is_empty() {
                 // Poll transition TO empty (condition cleared): move the
                 // baseline silently — an empty observation is not an event.
-                record.last_emit_hash = Some(batch_hash.clone());
+                record.last_emit_hash = Some(batch_hash);
                 record.updated_at_ms = now;
                 persist_monitor_state_with_store(store.as_ref(), record);
                 return MonitorBatchOutcome::Baseline;
@@ -11407,7 +11409,7 @@ impl InProcessAgentOrchestrator {
             // window from the CURRENT record + this observation's events (never
             // a stale stash), in one record persist.
             if let Some(record) = state.monitors.get_mut(monitor_id) {
-                record.last_emit_hash = Some(batch_hash.clone());
+                record.last_emit_hash = Some(batch_hash);
                 record.last_fired_at_ms = Some(now);
                 record.fires_used = record.fires_used.saturating_add(1);
                 let mut window = MonitorRateWindow {
@@ -11817,13 +11819,12 @@ fn emit_monitor_expired(event: MonitorExpiredEvent) {
     // unit tests) never touch the budget map — mirrors the human sink's
     // early-out.
     let decision = {
-        let key = event.session_id.0.clone();
         let mut budgets = monitor_expired_budget_slot()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         cap_admit(
             &mut budgets,
-            &key,
+            &event.session_id.0,
             monitor_expired_now(),
             MONITOR_EXPIRED_WINDOW,
             MONITOR_EXPIRED_MAX_PER_WINDOW,
@@ -15530,7 +15531,7 @@ fn enqueue_agent_terminal_continuations(
                     .continuation_revisions
                     .insert(child_key.clone(), revision);
                 state.delivered_child_marks.insert(
-                    child_key.clone(),
+                    child_key,
                     DeliveredChildMark {
                         status: agent.status.clone(),
                         revision,
@@ -15582,7 +15583,7 @@ fn enqueue_agent_terminal_continuations(
                     .continuation_revisions
                     .insert(child_key.clone(), u64::from(attempt));
                 state.delivered_child_marks.insert(
-                    child_key.clone(),
+                    child_key,
                     DeliveredChildMark {
                         status: agent.status.clone(),
                         revision: u64::from(attempt),
@@ -18251,7 +18252,7 @@ mod goal_task_row_reconcile_tests {
         let release_rx = StdMutex::new(release_rx);
         let hooked_task = task_id.clone();
         let parked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let parked_by_hook = parked.clone();
+        let parked_by_hook = parked;
         *goal_task_settle_attempt_hook().lock().unwrap() = Some(Arc::new(move |id| {
             if id == hooked_task && !parked_by_hook.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
@@ -18266,7 +18267,7 @@ mod goal_task_row_reconcile_tests {
             }
         }));
 
-        let settling = supervisor.clone();
+        let settling = supervisor;
         let settling_task = task_id.clone();
         let settle = std::thread::spawn(move || {
             settling.mark_completed(&settling_task, vec![]);

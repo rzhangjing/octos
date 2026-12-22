@@ -180,12 +180,14 @@ pub(crate) mod kill_points {
 
     /// Arm `point` once for `store`. The receiver resolves when an attempt
     /// reaches the point — and that attempt never proceeds past it.
+    #[allow(dead_code)]
     pub(crate) fn arm(store: &Arc<FleetKernelStore>, point: KillPoint) -> oneshot::Receiver<()> {
         arm_after(store, point, 0)
     }
 
     /// Like [`arm`], but the first `passes` arrivals at `point` go through and
     /// the one after them is stopped.
+    #[allow(dead_code)]
     pub(crate) fn arm_after(
         store: &Arc<FleetKernelStore>,
         point: KillPoint,

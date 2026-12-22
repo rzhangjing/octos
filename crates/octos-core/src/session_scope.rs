@@ -675,7 +675,7 @@ impl SessionScope {
             // Must be a strict subdir of root.
             if zone == &profile_data_dir || !zone.starts_with(&profile_data_dir) {
                 return Err(SessionScopeError::SharedZoneNotStrictSubdir {
-                    root: profile_data_dir.clone(),
+                    root: profile_data_dir,
                     zone: zone.clone(),
                 });
             }
@@ -687,7 +687,7 @@ impl SessionScope {
             // descendant.
             if zone == &users_subtree || zone.starts_with(&users_subtree) {
                 return Err(SessionScopeError::SharedZoneOverlapsUsersSubtree {
-                    users_subtree: users_subtree.clone(),
+                    users_subtree,
                     zone: zone.clone(),
                 });
             }
@@ -817,13 +817,13 @@ impl SessionScope {
         for zone in &shared_zones {
             if zone == &profile_data_dir || !zone.starts_with(&profile_data_dir) {
                 return Err(SessionScopeError::SharedZoneNotStrictSubdir {
-                    root: profile_data_dir.clone(),
+                    root: profile_data_dir,
                     zone: zone.clone(),
                 });
             }
             if zone == &users_subtree || zone.starts_with(&users_subtree) {
                 return Err(SessionScopeError::SharedZoneOverlapsUsersSubtree {
-                    users_subtree: users_subtree.clone(),
+                    users_subtree,
                     zone: zone.clone(),
                 });
             }
@@ -898,7 +898,7 @@ impl SessionScope {
             .any(|component| matches!(component, std::path::Component::ParentDir))
         {
             return Err(SessionScopeError::WorkspaceEscapesRoot {
-                root: self.root.clone(),
+                root: self.root,
                 workspace,
             });
         }
@@ -920,7 +920,7 @@ impl SessionScope {
         let canonical_workspace = canonicalize_lossy(&workspace);
         if !canonical_workspace.starts_with(&canonical_root) {
             return Err(SessionScopeError::WorkspaceEscapesRoot {
-                root: self.root.clone(),
+                root: self.root,
                 workspace,
             });
         }

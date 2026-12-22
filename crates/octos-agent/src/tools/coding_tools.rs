@@ -3296,7 +3296,7 @@ impl Tool for ViewVideoTool {
                 payload["note"] = json!(
                     "Shown when the model takes video; a model that does not is told it could not watch the file."
                 );
-                vec![resolved.clone()]
+                vec![resolved]
             }
             Err(reason) => {
                 payload["shown_to_model"] = json!(false);

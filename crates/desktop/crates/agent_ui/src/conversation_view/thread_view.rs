@@ -1,3 +1,5 @@
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use crate::{
     CycleResponseSpeed, DEFAULT_THREAD_TITLE, SelectPermissionGranularity,
     conversation_view::thread_search_bar::{ThreadSearchBar, ThreadSearchBarEvent},

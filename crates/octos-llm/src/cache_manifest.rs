@@ -258,6 +258,7 @@ impl PromptCacheObserver {
 
         state.next_sequence = state.next_sequence.wrapping_add(1).max(1);
         let sequence = state.next_sequence;
+        let latest_manifest = redacted_manifest.clone();
         let observation = PromptCacheObservation {
             observation_schema: OBSERVATION_SCHEMA.to_owned(),
             event_kind: "manifest".to_owned(),
@@ -274,14 +275,14 @@ impl PromptCacheObserver {
             invalidation_reason,
             comparison,
             usage: None,
-            manifest: redacted_manifest.clone(),
+            manifest: redacted_manifest,
         };
 
         state.latest_by_stream.insert(
             stream_key.clone(),
             LatestObservation {
                 sequence,
-                manifest: redacted_manifest.clone(),
+                manifest: latest_manifest,
             },
         );
         touch_lru(&mut state.stream_lru, &stream_key);

@@ -100,7 +100,7 @@ pub fn claim_raw_session(
     let record = OwnerRecord {
         version: 1,
         profile_id: profile_id.to_owned(),
-        session_id: storage_id.0.clone(),
+        session_id: storage_id.0,
     };
     let body = serde_json::to_vec(&record)
         .map_err(|error| RawSessionOwnershipError::Invalid(error.to_string()))?;

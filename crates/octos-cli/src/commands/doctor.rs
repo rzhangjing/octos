@@ -847,7 +847,7 @@ fn provider_checks(config: &crate::config::Config, with_network: bool) -> Vec<Ch
                          and WILL be sent as a Bearer token"
                     ),
                 )
-                .with_value(env_name.clone()),
+                .with_value(env_name),
             ),
             Err(_) => checks.push(Check::pass(
                 CAT_PROVIDER,

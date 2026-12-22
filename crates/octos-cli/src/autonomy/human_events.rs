@@ -553,7 +553,7 @@ mod tests {
         let attempts = std::sync::Arc::new(StdMutex::new(Vec::new()));
         let attempts_in = attempts.clone();
         let bad_key = bad.clone();
-        let good_key = good.clone();
+        let good_key = good;
         flush_human_sink_drops_with(&map, now, move |marker| {
             attempts_in
                 .lock()
@@ -590,7 +590,7 @@ mod tests {
                 marker.session_id != bad_key
             },
         );
-        assert_eq!(*attempts.lock().unwrap(), vec![bad.0.clone()]);
+        assert_eq!(*attempts.lock().unwrap(), vec![bad.0]);
     }
 
     /// #2021 — agent wake and UI stream are two READ-ONLY projections of one

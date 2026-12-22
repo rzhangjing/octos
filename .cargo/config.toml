@@ -1,5 +1,8 @@
 [build]
 target-dir = "target"
 
+[alias]
+xtask = "run -p xtask --"
+
 [net]
 git-fetch-with-cli = true

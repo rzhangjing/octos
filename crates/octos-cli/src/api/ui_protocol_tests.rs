@@ -1497,7 +1497,7 @@ async fn unified_terminal_sink_failure_with_ack_queues_recovery_under_profile() 
             error_message: task.error.clone().unwrap(),
             suggested_alternatives: vec!["a".into(), "b".into(), "c".into()],
             parent_session_key: task.parent_session_key.clone(),
-            originating_client_message_id: task.originating_client_message_id.clone(),
+            originating_client_message_id: task.originating_client_message_id,
         }),
     };
 
@@ -1833,7 +1833,7 @@ fn event_ledger_recovery_runs_exactly_once_across_concurrent_initializers() {
     {
         let ledger = UiProtocolLedger::with_config(LedgerConfig::durable(temp.path().into()));
         let task: octos_core::ui_protocol::TaskUpdatedEvent = serde_json::from_value(json!({
-            "session_id": session_id.0.clone(),
+            "session_id": session_id.0,
             "task_id": octos_core::TaskId::new().to_string(),
             "title": "ghost task",
             "state": "running",

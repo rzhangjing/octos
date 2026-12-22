@@ -233,7 +233,7 @@ pub async fn serve(
         .on_receive_request(
             async move |request: NewSessionRequest, responder, _cx| {
                 let id = format!("octos-{}", uuid_like());
-                let cwd = request.cwd.clone();
+                let cwd = request.cwd;
                 new_session_map
                     .lock()
                     .expect("sessions")
@@ -248,7 +248,7 @@ pub async fn serve(
                     let current = if current_model.is_empty() {
                         available_models[0].clone()
                     } else {
-                        current_model.clone()
+                        current_model
                     };
                     let options = available_models
                         .iter()
@@ -305,8 +305,8 @@ pub async fn serve(
                     agent_session::spawn_run_with_tools(session_provider, prompt, cwd, tools);
                 let octos_abort = run.task.abort_handle();
                 let session_key = session_id.clone();
-                let session_id = request.session_id.clone();
-                let cx_task = cx.clone();
+                let session_id = request.session_id;
+                let cx_task = cx;
                 let running_map = running.clone();
 
                 let handle = tokio::spawn(async move {
@@ -387,7 +387,7 @@ pub async fn serve(
                                 break match result {
                                     Ok(Ok(task_result)) => {
                                         if !saw_stream && !task_result.output.is_empty() {
-                                            send_text(&cx_task, &session_id, task_result.output.clone())?;
+                                            send_text(&cx_task, &session_id, task_result.output)?;
                                         } else if !saw_stream && !response_text.is_empty() {
                                             send_text(&cx_task, &session_id, response_text.clone())?;
                                         }
@@ -430,8 +430,8 @@ pub async fn serve(
                     .expect("running")
                     .insert(session_key.clone(), octos_abort);
                 // 后台清理运行表（不阻塞 handler 返回，dispatch 循环立即可处理取消通知）。
-                let cleanup_map = running_map.clone();
-                let cleanup_key = session_key.clone();
+                let cleanup_map = running_map;
+                let cleanup_key = session_key;
                 tokio::spawn(async move {
                     let _ = handle.await;
                     cleanup_map.lock().expect("running").remove(&cleanup_key);
@@ -456,7 +456,7 @@ pub async fn serve(
                             session_providers
                                 .lock()
                                 .expect("session providers")
-                                .insert(session_key.clone(), provider);
+                                .insert(session_key, provider);
                             response_options = vec![SessionConfigOption::new(
                                 SessionConfigId::new("model"),
                                 "Model",

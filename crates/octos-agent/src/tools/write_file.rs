@@ -44,6 +44,7 @@ impl WriteFileTool {
     /// `ReadFileTool::with_window_enforcement` for why this is per-instance
     /// rather than process-global.
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn with_window_enforcement(mut self, armed: bool) -> Self {
         self.window_enforcement = Some(armed);
         self

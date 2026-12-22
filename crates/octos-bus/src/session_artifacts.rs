@@ -12,6 +12,8 @@
 //! authorization boundary: the session and path select a copy within that
 //! profile, not a separate per-session authorization grant (#2543-①).
 
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};

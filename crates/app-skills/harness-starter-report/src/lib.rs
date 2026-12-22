@@ -106,7 +106,7 @@ mod tests {
         let custom = "caller-controlled body line\n".repeat(20);
         let input = GenerateReportInput {
             topic: "custom".into(),
-            body: Some(custom.clone()),
+            body: Some(custom),
         };
         let out = generate_report(tmp.path(), &input).unwrap();
         let body = std::fs::read_to_string(tmp.path().join(&out.artifact_path)).unwrap();

@@ -190,7 +190,7 @@ pub fn resolve_config_context(cli_data_dir: Option<&Path>) -> ConfigContext {
     };
 
     // auth_home is GLOBAL: OCTOS_CONFIG_DIR if set, else XDG. NEVER data_dir.
-    let auth_home = octos_config_dir.clone().unwrap_or_else(xdg_config_home);
+    let auth_home = octos_config_dir.unwrap_or_else(xdg_config_home);
 
     // Normalize the RETURNED paths (expand a leading `~`, make absolute,
     // canonicalize-if-it-exists). Without this, an env value like
@@ -462,6 +462,7 @@ mod tests {
     use super::*;
 
     #[allow(unsafe_code)]
+    #[cfg(unix)]
     fn set_env(key: &str, val: &str) {
         // SAFETY: callers hold TEST_ENV_LOCK via with_pivoted_home.
         unsafe { std::env::set_var(key, val) };

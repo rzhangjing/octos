@@ -501,7 +501,7 @@ impl RecallStore {
             return Ok(());
         }
         let manifest = Manifest {
-            embedder_id: self.effective_embedder_id().clone(),
+            embedder_id: self.effective_embedder_id(),
             dimension: self.config.dimension,
             generation,
             layout,
@@ -1264,7 +1264,7 @@ impl RecallStore {
         let mut s = RecallStats {
             records: meta.len(),
             dimension: self.config.dimension,
-            embedder_id: self.effective_embedder_id().clone(),
+            embedder_id: self.effective_embedder_id(),
             graph_persisted: *self.graph_persisted.read().unwrap(),
             ..Default::default()
         };

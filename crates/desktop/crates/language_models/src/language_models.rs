@@ -270,9 +270,9 @@ fn register_language_model_providers(
     );
     registry.register_provider(
         Arc::new(DeepSeekLanguageModelProvider::new(
-        client.http_client(),
-        credentials_provider.clone(),
-        cx,
+            client.http_client(),
+            credentials_provider.clone(),
+            cx,
         )),
         cx,
     );

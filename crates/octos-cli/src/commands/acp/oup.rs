@@ -83,7 +83,10 @@ async fn open(
 }
 
 fn internal(error: impl std::fmt::Display) -> AcpError {
-    AcpError::new(agent_client_protocol::ErrorCode::INTERNAL_ERROR, error.to_string())
+    AcpError::new(
+        agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+        error.to_string(),
+    )
 }
 
 struct BusyTurn(Arc<ProtocolSession>);
@@ -359,8 +362,8 @@ async fn serve_with_sessions(
     // this connection's OUP sessions, without imposing a turn deadline.
     let (wire, drive_transport) =
         agent_client_protocol::ConnectTo::<AcpAgentRole>::into_channel_and_future(transport);
-    // ACP 5.4: 自定义传输拥有自己的 I/O，driver 为 Option。
-    let drive_transport = drive_transport.expect("transport owns its I/O");
+    // ACP 5.4: custom transports and Channel endpoints may have no separate
+    // connection driver; their channel halves own the lifetime.
     let (agent_transport, bridge) = agent_client_protocol::Channel::duplex();
     let input_stop = stop.clone();
     let incoming = async move {
@@ -378,8 +381,15 @@ async fn serve_with_sessions(
         }
         Ok::<_, AcpError>(())
     };
-    let io = async {
-        futures::try_join!(incoming, outgoing, drive_transport)?;
+    let io = async move {
+        match drive_transport {
+            Some(drive_transport) => {
+                futures::try_join!(incoming, outgoing, drive_transport)?;
+            }
+            None => {
+                futures::try_join!(incoming, outgoing)?;
+            }
+        }
         Ok::<_, AcpError>(())
     };
     let agent = AcpAgentRole
@@ -442,7 +452,10 @@ async fn serve_with_sessions(
         )
         .on_receive_request(
             async move |req: PromptRequest,
-                        responder: agent_client_protocol::Responder<PromptResponse, agent_client_protocol::V1>,
+                        responder: agent_client_protocol::Responder<
+                PromptResponse,
+                agent_client_protocol::V1,
+            >,
                         cx: ConnectionTo<Client>| {
                 let session = prompt_sessions
                     .lock()

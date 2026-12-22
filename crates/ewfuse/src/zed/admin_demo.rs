@@ -569,8 +569,8 @@ impl AdminDemoView {
         cx.spawn(async move |weak, cx| {
             // Waiting happens on GPUI's executor; the join handle is polled,
             // the runtime's workers are already draining the server.
-            let ended = async move { task.await };
-            let timeout = async move { deadline.await };
+            let ended = task;
+            let timeout = deadline;
             futures::pin_mut!(ended, timeout);
 
             let result = match future::select(ended, timeout).await {
@@ -839,7 +839,7 @@ fn show_window(cx: &mut App) {
             app_id: Some(ReleaseChannel::global(cx).app_id().to_owned()),
             ..Default::default()
         },
-        |_window, cx| cx.new(AdminDemoView::new).into(),
+        |_window, cx| cx.new(AdminDemoView::new),
     );
 
     match opened {

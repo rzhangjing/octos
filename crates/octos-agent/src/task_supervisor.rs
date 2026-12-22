@@ -2178,7 +2178,7 @@ impl TaskSupervisor {
             tool_call_id: original.tool_call_id.clone(),
             parent_session_key: original.parent_session_key.clone(),
             session_key: original.session_key.clone(),
-            tool_input: original.tool_input.clone().unwrap_or(Value::Null),
+            tool_input: original.tool_input.unwrap_or(Value::Null),
             opts,
         };
 
@@ -4353,7 +4353,7 @@ impl TaskSupervisor {
                         // this row. Seed a first-seen grace period instead of
                         // killing a worker that is live in this process. If it
                         // never heartbeats, the next timed-out sweep still reaps.
-                        heartbeats.insert(id.clone(), now);
+                        heartbeats.insert(id, now);
                         return None;
                     };
                     now.checked_duration_since(last)

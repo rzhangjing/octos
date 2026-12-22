@@ -3243,7 +3243,7 @@ mod digest_integration_tests {
             }),
         ));
 
-        let migration_path = path.clone();
+        let migration_path = path;
         let migration =
             std::thread::spawn(move || GoalLedger::open_with_busy_retry(migration_path));
         in_transaction_rx

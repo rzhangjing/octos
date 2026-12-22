@@ -460,7 +460,7 @@ where
             // deadlock because we are the single worker. Spawn an OS thread
             // so it can drive the future via the same runtime handle.
             let (tx, rx) = std::sync::mpsc::channel();
-            let thread_handle = handle.clone();
+            let thread_handle = handle;
             std::thread::spawn(move || {
                 let out = thread_handle.block_on(future);
                 let _ = tx.send(out);

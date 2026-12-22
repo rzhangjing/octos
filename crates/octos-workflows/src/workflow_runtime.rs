@@ -137,7 +137,7 @@ mod tests {
         let plan = WorkflowKind::ResearchPodcast.plan();
         assert_eq!(plan.kind(), WorkflowKind::ResearchPodcast);
 
-        let workflow = plan.clone().into_instance();
+        let workflow = plan.into_instance();
         assert_eq!(workflow.kind, WorkflowKind::ResearchPodcast);
         assert_eq!(workflow.current_phase.as_str(), "research");
     }

@@ -16,7 +16,7 @@ async fn should_fail_approval_send_when_ledger_persistence_fails() {
         &ws,
         &ledger,
         UiNotification::ApprovalCancelled(ApprovalCancelledEvent {
-            session_id: session_id.clone(),
+            session_id: session_id,
             topic: None,
             approval_id: ApprovalId::new(),
             turn_id: TurnId::new(),

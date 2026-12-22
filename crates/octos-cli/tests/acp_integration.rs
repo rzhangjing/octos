@@ -17,13 +17,14 @@
 
 use std::sync::Arc;
 
+use agent_client_protocol::Client;
 use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::schema::v1::{
+use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::{
     ContentBlock, InitializeRequest, InitializeResponse, LoadSessionRequest, NewSessionRequest,
     PromptRequest, PromptResponse, SessionId, SessionNotification, SessionUpdate, StopReason,
     TextContent,
 };
-use agent_client_protocol::{Client, ConnectionTo};
 
 use async_trait::async_trait;
 use octos_cli::commands::{OctosAcpAgentTransport, TestAgentFactory};
@@ -223,7 +224,7 @@ async fn should_stream_assistant_message_and_end_turn_when_driven_through_acp_in
     // Build the in-process ACP CLIENT and drive the protocol from its
     // `connect_with` closure. The octos ACP agent is the transport.
     let client_result = Client
-        .builder()
+        .v1()
         .name("octos-acp-test-client")
         .on_receive_notification(
             async move |notif: SessionNotification,
@@ -308,7 +309,7 @@ async fn should_accumulate_conversation_history_across_multiple_prompts() {
     let prompt_cwd = cwd.clone();
 
     Client
-        .builder()
+        .v1()
         .name("octos-acp-history-client")
         .on_receive_notification(
             async move |_notif: SessionNotification,
@@ -425,7 +426,7 @@ async fn should_restore_a_conversation_through_session_load() {
     let (client_one, server_one) = spawn_owned_acp_transport(factory_one);
     let cwd_one = cwd.clone();
     let first_result = Client
-        .builder()
+        .v1()
         .name("octos-acp-persist-1")
         .on_receive_notification(
             async move |_n: SessionNotification,
@@ -462,7 +463,7 @@ async fn should_restore_a_conversation_through_session_load() {
     let cwd_two = cwd.clone();
     let id_two = session_id.clone();
     let second_result = Client
-        .builder()
+        .v1()
         .name("octos-acp-persist-2")
         .on_receive_notification(
             async move |_n: SessionNotification,
@@ -516,7 +517,7 @@ async fn should_sanitize_stored_history_when_loading_a_session() {
     let sessions_dir = tmp.path().join("sessions");
     std::fs::create_dir_all(&memory_dir).unwrap();
 
-    let session_id = agent_client_protocol::schema::v1::SessionId::new("octos-seeded");
+    let session_id = agent_client_protocol::v1::schema::SessionId::new("octos-seeded");
     let key = octos_core::SessionKey::with_profile(
         octos_core::MAIN_PROFILE_ID,
         "acp",
@@ -582,7 +583,7 @@ async fn should_sanitize_stored_history_when_loading_a_session() {
     let id_for_client = session_id.clone();
     let cwd_for_client = cwd.clone();
     Client
-        .builder()
+        .v1()
         .name("octos-acp-sanitize-client")
         .on_receive_notification(
             async move |n: SessionNotification, _cx: ConnectionTo<agent_client_protocol::Agent>| {

@@ -1242,7 +1242,7 @@ impl PluginTool {
                     .map(|p| std::path::PathBuf::from(p.trim()))
                     .and_then(|path| {
                         if path.exists() {
-                            return Some(path.clone());
+                            return Some(path);
                         }
                         let in_work = work_dir.map(|d| d.join(&path));
                         let in_cwd = std::env::current_dir().ok().map(|d| d.join(&path));

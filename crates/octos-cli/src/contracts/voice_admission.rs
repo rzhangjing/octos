@@ -99,7 +99,7 @@ impl VoiceAdmissionStore {
             transcript: transcript.clone(),
         };
         records.insert(
-            admission_id.clone(),
+            admission_id,
             VoiceAdmissionRecord {
                 request_id,
                 session_id,

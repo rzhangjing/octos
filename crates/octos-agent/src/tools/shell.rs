@@ -1456,6 +1456,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     /// Build a ctx whose turn token is the given one.
+    #[allow(dead_code)]
     fn ctx_with_turn_cancel(
         token: tokio_util::sync::CancellationToken,
     ) -> crate::tools::ToolContext {

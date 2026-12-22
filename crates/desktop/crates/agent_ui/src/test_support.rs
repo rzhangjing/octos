@@ -1,3 +1,5 @@
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use acp_thread::{AgentConnection, StubAgentConnection};
 use agent_client_protocol::v2::schema as acp;
 use agent_servers::{AgentServer, AgentServerDelegate};

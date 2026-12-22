@@ -12,6 +12,7 @@ cargo test -p octos-agent test_name  # Run single test
 cargo clippy --workspace         # Lint
 cargo fmt --all                  # Format
 cargo fmt --all -- --check       # Check formatting
+cargo xtask fmt --check          # Windows-safe formatting check (batched)
 cargo install --path crates/octos-cli \
     --features "api,telegram,discord,whatsapp,feishu,twilio,wecom,wecom-bot,audio_mp3"
                                           # Install CLI locally with the

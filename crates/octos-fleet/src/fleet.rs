@@ -372,7 +372,7 @@ impl Fleet {
             budget: loaded.fleet.budget.clone(),
             generation: loaded.fleet.generation,
             revision: loaded.plan.revision,
-            objective: loaded.plan.objective.clone(),
+            objective: loaded.plan.objective,
             tasks,
         })
     }

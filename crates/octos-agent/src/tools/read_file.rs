@@ -989,6 +989,7 @@ mod tests {
 
     use octos_core::SessionScope;
 
+    #[allow(dead_code)]
     fn ctx_with_scope(scope: SessionScope) -> ToolContext {
         let mut ctx = ToolContext::zero();
         ctx.tool_id = "read-with-scope".to_string();

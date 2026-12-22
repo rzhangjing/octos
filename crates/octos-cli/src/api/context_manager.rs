@@ -5,6 +5,8 @@
 //! and fork-sanitizer contracts that SessionActor can wire into the production
 //! turn loop in later M16 workstreams.
 
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -755,7 +757,7 @@ pub(crate) fn remove_context_manager_store(
 
 fn context_ledger_artifact_path(data_dir: &Path, artifact_ref: &str) -> Result<PathBuf, String> {
     let root = data_dir.join("context_ledgers");
-    let mut path = root.clone();
+    let mut path = root;
     for component in Path::new(artifact_ref).components() {
         match component {
             Component::Normal(part) => {
@@ -2837,7 +2839,7 @@ impl ContextManager {
                     content: message.content.clone(),
                 },
                 TranscriptItemSource::SessionLog,
-                source_ref.clone(),
+                source_ref,
             )),
             MessageRole::User => ids.push(self.record_item_with_source_ref(
                 TranscriptItemKind::UserInput {
@@ -2845,7 +2847,7 @@ impl ContextManager {
                     media: message.media.clone(),
                 },
                 TranscriptItemSource::SessionLog,
-                source_ref.clone(),
+                source_ref,
             )),
             MessageRole::Assistant => {
                 if let Some(reasoning) = message.reasoning_content.as_ref() {
@@ -2902,8 +2904,8 @@ impl ContextManager {
                             content: assistant_content.to_string(),
                         },
                         TranscriptItemSource::AgentLoop,
-                        source_ref.clone(),
-                        tool_group_id.clone(),
+                        source_ref,
+                        tool_group_id,
                     ));
                 }
             }
@@ -2927,7 +2929,7 @@ impl ContextManager {
                         tool_call_id,
                         tool_name,
                         &message.content,
-                        source_ref.clone(),
+                        source_ref,
                     );
                     if !message.media.is_empty() {
                         self.attach_tool_output_media(&id, &message.media);
@@ -3428,7 +3430,7 @@ impl ContextManager {
             installed;
         self.next_item_seq += 1;
         self.journal.dirty(self.ledger_items.len());
-        self.ledger_items.push(compaction_item.clone());
+        self.ledger_items.push(compaction_item);
         retained = candidate;
         self.items = retained;
         self.generation = input_generation + 1;

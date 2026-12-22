@@ -32,7 +32,11 @@ impl AgentActivityKind {
             }
             Self::Error { message } => format!("错误：{message}"),
             Self::TurnFinished { cancelled } => {
-                if *cancelled { "已取消".to_string() } else { "完成".to_string() }
+                if *cancelled {
+                    "已取消".to_string()
+                } else {
+                    "完成".to_string()
+                }
             }
         }
     }
@@ -45,7 +49,10 @@ static ACTIVITY: Mutex<VecDeque<AgentActivity>> = Mutex::new(VecDeque::new());
 /// 记录一条动态（保留最近 `MAX_ITEMS` 条）。
 pub fn record(kind: AgentActivityKind) {
     let mut items = ACTIVITY.lock().expect("activity");
-    items.push_back(AgentActivity { at: Instant::now(), kind });
+    items.push_back(AgentActivity {
+        at: Instant::now(),
+        kind,
+    });
     while items.len() > MAX_ITEMS {
         items.pop_front();
     }

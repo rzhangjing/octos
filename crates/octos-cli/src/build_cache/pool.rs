@@ -10,6 +10,8 @@
 //! that are (a) unlocked, (b) whose holder pid is verifiably dead, and
 //! (c) whose `last_used` is past the stale window — never by mtime.
 
+#![allow(clippy::missing_const_for_thread_local)] // Initializers are already const.
+
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;

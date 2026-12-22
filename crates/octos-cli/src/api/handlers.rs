@@ -2272,7 +2272,7 @@ fn workspace_tree_listing(
         modified: String,
     }
     let mut entries: Vec<TreeEntry> = Vec::new();
-    let mut stack: Vec<(std::path::PathBuf, u32)> = vec![(list_root.clone(), 0)];
+    let mut stack: Vec<(std::path::PathBuf, u32)> = vec![(list_root, 0)];
     while let Some((dir, depth)) = stack.pop() {
         let Ok(read_dir) = std::fs::read_dir(&dir) else {
             continue;
@@ -3551,6 +3551,7 @@ pub struct SlideEditQuery {
     slug: String,
 }
 
+#[allow(clippy::result_large_err)]
 async fn slide_edit_location(
     state: &AppState,
     headers: &HeaderMap,

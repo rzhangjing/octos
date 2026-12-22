@@ -1328,10 +1328,23 @@ fn parse_u64_field(value: &str, name: &str) -> Result<u64, SharedString> {
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext, size};
-    use language_models::provider::cloud;
     use settings::SettingsStore;
 
     use super::*;
+
+    // The cloud provider test support module is not vendored in this checkout.
+    // Mirror the small configuration fixture that the layout regression needs.
+    fn young_account_configuration() -> impl IntoElement {
+        v_flex()
+            .debug_selector(|| "zed-ai-configuration".into())
+            .w_full()
+            .gap_2()
+            .child(Label::new(
+                "Your account is too new to use Zed AI. This restriction is in place \
+                 to prevent spam and will be lifted once your account is 30 days old.",
+            ))
+            .child(Button::new("continue", "Continue with Zed AI"))
+    }
 
     struct YoungAccountProviderRow;
 
@@ -1348,7 +1361,7 @@ mod tests {
                             "You have access to Zed's hosted models through your organization."
                                 .into(),
                         )),
-                        cloud::test_support::young_account_configuration(),
+                        young_account_configuration(),
                     )),
             )
         }

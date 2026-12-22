@@ -342,7 +342,7 @@ mod tests {
         // kernel stamp rule appended `(updated: <today>)`.
         assert_eq!(
             texts[0],
-            format!("prefers oolong (updated: 2026-11-09) ^m4k2abq")
+            "prefers oolong (updated: 2026-11-09) ^m4k2abq".to_string()
         );
         assert_eq!(receipt.version, sha256_hex(&texts[0]));
         assert_eq!(receipt.entry_id, "^m4k2abq");

@@ -139,7 +139,7 @@ fn should_accept_caller_vectors_and_reject_length_mismatch() {
         "2026-09-01T00:00:00Z",
     );
     let err = rt
-        .memory_upsert(&json!({"records": [rec.clone()], "vectors": []}).to_string())
+        .memory_upsert(&json!({"records": [rec], "vectors": []}).to_string())
         .unwrap_err();
     assert!(err.to_string().contains("vectors length 0"), "got: {err}");
 

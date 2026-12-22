@@ -257,7 +257,7 @@ impl AgentSummaryGenerator {
         let activity = Arc::clone(&self.activity);
         let supervisor = self.supervisor.clone();
         let watcher_task_id = task_id.clone();
-        let watcher_session_id = session_id.clone();
+        let watcher_session_id = session_id;
         let min_runtime = self.min_runtime;
 
         let handle = tokio::spawn(async move {

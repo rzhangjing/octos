@@ -395,6 +395,7 @@ fn test_ingress_bind_read_gates() -> &'static std::sync::Mutex<
 /// replaces the old active-turn lock barrier, which cannot order a read that
 /// now deliberately happens before that lock.
 #[cfg(test)]
+#[allow(dead_code)]
 fn install_ingress_bind_read_gate(session: &SessionKey) -> Arc<tokio::sync::Semaphore> {
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     test_ingress_bind_read_gates()
@@ -429,6 +430,7 @@ fn test_ingress_bind_admission_gates() -> &'static std::sync::Mutex<
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 fn install_ingress_bind_admission_gate(session: &SessionKey) -> IngressAdmissionGate {
     let gate = (
         Arc::new(tokio::sync::Semaphore::new(0)),

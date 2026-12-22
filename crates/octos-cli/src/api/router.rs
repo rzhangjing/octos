@@ -259,7 +259,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     // layer and must not become ambient browser authority.
     let allowed_origins: Arc<Vec<String>> = Arc::new(state_browser_origin_allowlist(&state));
     let cors = {
-        let allowed = allowed_origins.clone();
+        let allowed = allowed_origins;
         CorsLayer::new()
             .allow_origin(tower_http::cors::AllowOrigin::predicate(
                 move |origin, _| {

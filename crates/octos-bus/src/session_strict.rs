@@ -161,11 +161,10 @@ fn load_for_update(active: &Path, key: &SessionKey, budget: u64) -> Result<Optio
         use std::io::Write;
         // Publish the seal's missing active metadata from the strict snapshot;
         // the ordinary rewrite guard can then retain its sealed-count check.
-        let recovered = meta.clone();
         let tmp = rewrite_tmp_path(active);
         let result = (|| -> Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
-            writeln!(file, "{}", serde_json::to_string(&recovered)?)?;
+            writeln!(file, "{}", serde_json::to_string(&meta)?)?;
             file.sync_all()?;
             std::fs::rename(&tmp, active)?;
             if let Some(parent) = active.parent() {

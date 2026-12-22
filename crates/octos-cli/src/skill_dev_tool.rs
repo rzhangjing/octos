@@ -614,6 +614,7 @@ mod tests {
     /// A sandbox that runs nothing it is given: it notes the line and the
     /// cwd, and answers with a command of its own.
     #[derive(Default)]
+    #[allow(dead_code)]
     struct Recording {
         seen: std::sync::Mutex<Vec<(String, PathBuf)>>,
         refuse: Option<SandboxUnavailable>,

@@ -117,7 +117,7 @@ impl BuildCacheConfig {
             warnings.push("build_cache.stale_hours must be >= 1".to_string());
         }
         if let Err(error) = checked_stale_window_secs(self.stale_hours) {
-            warnings.push(error.to_string());
+            warnings.push(error);
         }
         warnings
     }

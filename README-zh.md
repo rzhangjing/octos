@@ -350,6 +350,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+Windows 上 `cargo fmt --all -- --check` 可能因命令行长度限制报 `os error 206`；
+请使用会分批检查的 `cargo xtask fmt --check`。
+
 协议变更需要同步维护规范、Rust 类型、运行时分发、能力公告与客户端行为。
 
 ### 从源码运行并实时打补丁（实验性）

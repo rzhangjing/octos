@@ -3368,7 +3368,6 @@ fn cmd_overlay_text(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[cfg(unix)]
     #[test]

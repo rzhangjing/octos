@@ -1332,7 +1332,7 @@ impl WorkspacePolicy {
         };
 
         let mut spawn_tasks = BTreeMap::new();
-        spawn_tasks.insert("fm_tts".into(), tts_contract.clone());
+        spawn_tasks.insert("fm_tts".into(), tts_contract);
         spawn_tasks.insert("voice_synthesize".into(), voice_synthesize_contract);
         spawn_tasks.insert("podcast_generate".into(), podcast_contract);
         spawn_tasks.insert("fm_voice_save".into(), fm_voice_save_contract);

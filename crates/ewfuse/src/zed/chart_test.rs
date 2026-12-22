@@ -333,7 +333,7 @@ pub fn open(cx: &mut App) {
     };
     match cx.open_window(options, |window, cx| {
         let view = ChartTestView::new(window, cx);
-        cx.new(|_| view).into()
+        cx.new(|_| view)
     }) {
         Ok(_) => log::info!("[chart-test] window opened"),
         Err(error) => log::error!("[chart-test] could not open the window: {error}"),

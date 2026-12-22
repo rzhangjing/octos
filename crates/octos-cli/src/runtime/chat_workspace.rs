@@ -16,6 +16,8 @@
 //! folder lives as long as the session and is removed when the session is
 //! deleted.
 
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 

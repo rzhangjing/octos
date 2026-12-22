@@ -103,6 +103,7 @@ impl PendingQuestionStore {
     /// Register a runtime-blocking question and return the oneshot the waiting
     /// tool awaits. Mirrors `PendingApprovalStore::request_runtime`.
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn request_runtime(
         &self,
         event: UserQuestionRequestedEvent,

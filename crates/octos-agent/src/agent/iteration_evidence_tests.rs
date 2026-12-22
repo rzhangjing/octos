@@ -130,7 +130,7 @@ fn delivery_retarget_preserves_the_stagnation_history_and_rejects_other_policy_e
     ));
     fs::create_dir_all(revision.parent().unwrap()).unwrap();
     fs::write(&revision, serde_json::to_vec(&json!({
-        "schema_version":1,"previous_policy":String::from_utf8(old.clone()).unwrap(),
+        "schema_version":1,"previous_policy":String::from_utf8(old).unwrap(),
         "new_policy_digest":digest(&bytes),"reason":"Move the final preview without resetting work"
     })).unwrap()).unwrap();
     fs::write(d.path().join(POLICY), &bytes).unwrap();

@@ -54,6 +54,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clap::Args;
 use eyre::{Result, WrapErr};
 
+#[cfg(feature = "api")]
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, ContentBlock, InitializeRequest, InitializeResponse, PromptCapabilities,
     SessionId,
@@ -64,8 +66,6 @@ use agent_client_protocol::v1::schema::{
     NewSessionResponse, PromptRequest, PromptResponse, SessionNotification, SessionUpdate,
     StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
-#[cfg(feature = "api")]
-use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{
     Agent as AcpAgentRole, Client, Error as AcpError, Stdio, on_receive_notification,
     on_receive_request,

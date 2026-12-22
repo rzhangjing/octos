@@ -179,7 +179,7 @@ impl CacheCommand {
         let ctx = super::resolve_command_context(self.data_dir.clone())?;
         let config = crate::config::Config::load_with_context(&cwd, &ctx)
             .wrap_err("failed to load config for [build_cache]")?;
-        Ok(config.build_cache.clone().unwrap_or_default())
+        Ok(config.build_cache.unwrap_or_default())
     }
 
     /// The pool root: `<data_dir>/build-cache`, the same derivation every

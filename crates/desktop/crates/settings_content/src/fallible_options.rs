@@ -1,3 +1,5 @@
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use std::{cell::RefCell, fmt::Display};
 
 use serde::Deserialize;

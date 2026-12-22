@@ -1,3 +1,5 @@
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use language::{Bias, LanguageAwareStyling, Point};
 use multi_buffer::{MBTextSummary, MultiBufferRow};
 use std::ops::Range;

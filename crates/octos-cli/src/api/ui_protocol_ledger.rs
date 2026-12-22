@@ -52,6 +52,8 @@
 //! See `~/home/octos/docs/M9-LEDGER-DURABILITY-ADR.md` for the full
 //! decision record and tradeoffs.
 
+#![allow(clippy::missing_const_for_thread_local)] // Initializers are already const.
+
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -1992,8 +1994,8 @@ impl UiProtocolLedger {
             }
             on_disk_delta = append_outcome.on_disk_delta;
             ledgered = LedgeredUiProtocolEvent {
-                cursor: cursor.clone(),
-                event: stamped.clone(),
+                cursor: cursor,
+                event: stamped,
                 recorded_at: Some(recorded_at),
                 from_connection: None,
                 external_prompt: append_outcome.external_prompt,

@@ -73,10 +73,10 @@ pub(super) fn emit_file_attached(
             .filter(|t| !t.is_empty())
             .map(ToOwned::to_owned),
         turn_id: turn_id.clone(),
-        path: path.clone(),
+        path: path,
         tool_call_id,
         attachment_owner: None,
-        mime: mime.clone(),
+        mime: mime,
     });
     // The attachment reaches the client as a native v2 `FileAttached`,
     // projected from this lifecycle notification (see

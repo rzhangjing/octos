@@ -4199,7 +4199,7 @@ impl ActorFactory {
                             "failed to write session workspace policy: {error}"
                         );
                     }
-                    Some(desired_session_policy.clone())
+                    Some(desired_session_policy)
                 }
                 Err(error) => {
                     warn!(
@@ -4319,7 +4319,7 @@ impl ActorFactory {
             // See [`forward_task_status_to_actor_inbox`].
             install_gateway_task_status_sinks(
                 &supervisor,
-                tx.clone(),
+                tx,
                 data_dir.clone(),
                 default_agent_orchestrator().clone(),
             );
@@ -4450,11 +4450,7 @@ impl ActorFactory {
         // the host.
         .with_sandbox(self.sandbox_config.clone())
         .with_agent_config(self.agent_config.clone())
-        .with_task_supervisor(
-            supervisor.clone(),
-            session_key.to_string(),
-            task_state_path.clone(),
-        )
+        .with_task_supervisor(supervisor.clone(), session_key.to_string(), task_state_path)
         // Embed-on-save + recall parity: without the profile's embedder
         // spawn workers store their episodes vectorless and their
         // episodic recall silently skips (same contract as the
@@ -4873,13 +4869,13 @@ impl ActorFactory {
             .with_system_prompt(system_prompt)
             // M8 fix-first item 8 (gap 1): wire the seeded per-actor
             // FileStateCache so file tools see resumed-state claims.
-            .with_file_state_cache(file_state_cache.clone())
+            .with_file_state_cache(file_state_cache)
             // M8 fix-first item 8 (gap 2): wire the M8.7 disk router and
             // periodic summary generator so spawn_only background tasks
             // surface output and status to dashboards.
             .with_subagent_output_router(self.subagent_output_router.clone())
             .with_subagent_summary_generator(subagent_summary_generator);
-        if let Some(scope) = session_scope_arc.clone() {
+        if let Some(scope) = session_scope_arc {
             agent = agent.with_session_scope(scope);
         }
 
@@ -4997,7 +4993,7 @@ impl ActorFactory {
             start: Some(start_rx),
             publish: Some(publish),
             startup_complete: Arc::new(AtomicBool::new(false)),
-            ticket: Some(ticket.clone()),
+            ticket: Some(ticket),
             construction_semaphore: Some(construction_semaphore),
             session_key: session_key.clone(),
             channel: channel.to_string(),
@@ -11541,7 +11537,7 @@ pub(crate) fn session_actor_for_goal_test(
         persistent_retry_state: Arc::new(std::sync::Mutex::new(LoopRetryState::default())),
         context_manager: Arc::new(std::sync::Mutex::new(ContextManager::new("gap67", None))),
         episode_handoff: None,
-        retry_state_path: Some(data_dir.clone().join("retry_state.json")),
+        retry_state_path: Some(data_dir.join("retry_state.json")),
         recovered_tasks: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         consecutive_recovery_turns: Arc::new(std::sync::Mutex::new(0)),
         current_command_cmid: None,

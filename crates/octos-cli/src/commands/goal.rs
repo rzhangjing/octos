@@ -805,7 +805,7 @@ impl Executable for GoalCommand {
             // ledger DIRECTLY (no serve required), --json / table shared
             // assembly via GoalStatusView.
             GoalSubcommand::Status(args) => {
-                let data_dir2 = data_dir.clone();
+                let data_dir2 = data_dir;
                 let goal_id = match args.goal.as_deref() {
                     Some(id) => id.to_owned(),
                     None => {

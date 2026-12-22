@@ -174,10 +174,11 @@ pub fn agent_repo_git(repo: &Path) -> Command {
     cmd
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn git(repo: &Path, args: &[&str]) {
         let out = Command::new("git")
             .arg("-C")
@@ -193,6 +194,7 @@ mod tests {
     }
 
     /// A committed repo whose local config/hooks an agent has poisoned.
+    #[cfg(unix)]
     fn poisoned_repo() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().join("repo");
@@ -256,6 +258,7 @@ mod tests {
         (temp, repo, markers)
     }
 
+    #[cfg(unix)]
     fn markers_in(markers: &Path) -> Vec<String> {
         std::fs::read_dir(markers)
             .unwrap()

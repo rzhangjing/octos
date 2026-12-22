@@ -8,13 +8,13 @@
 //! 说明：本 crate 最初用于验证 octos 侧 ACP 1.2 传输；合并 workspace 后 zed 侧为 ACP 5.4，
 //! 二者 schema 精确 pin 冲突，因此这里统一升级到 5.4（仅作为传输层验证，不参与产品路径）。
 
-use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
     NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionId,
     SessionNotification, SessionUpdate, StopReason, TextContent,
 };
-use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::{Agent, Client, Error};
 
 /// 启动最小 echo agent（服务端），消费给定传输端点，直到对端关闭。

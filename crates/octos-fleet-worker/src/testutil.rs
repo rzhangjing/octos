@@ -244,6 +244,7 @@ pub fn git_worktree_list(repo: &Path) -> String {
 /// commit that added it landed on the branch). Survives checkout removal, so it
 /// proves the worker's work is durable on the `fleet/*` branch, not just in the
 /// (later-removed) checkout.
+#[allow(dead_code)]
 pub fn git_branch_contains_file(repo: &Path, branch: &str, file: &str) -> bool {
     use std::process::Command as StdCommand;
     StdCommand::new("git")

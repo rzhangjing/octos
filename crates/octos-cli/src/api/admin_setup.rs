@@ -717,7 +717,7 @@ pub async fn post_deployment_mode(
         ));
     }
     let path = require_config_path(&state)?;
-    let mode = body.mode.clone();
+    let mode = body.mode;
     crate::config::write_mutation(&path, move |value| {
         let obj = value
             .as_object_mut()

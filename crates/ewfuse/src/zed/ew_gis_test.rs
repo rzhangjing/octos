@@ -747,7 +747,7 @@ pub fn open(cx: &mut App) {
         ..Default::default()
     };
     match cx.open_window(options, |window, cx| {
-        cx.new(|cx| EwGisTestView::new(window, cx)).into()
+        cx.new(|cx| EwGisTestView::new(window, cx))
     }) {
         Ok(_) => log::info!("[ew-gis-test] window opened"),
         Err(error) => log::error!("[ew-gis-test] could not open the window: {error}"),

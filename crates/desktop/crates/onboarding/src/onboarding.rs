@@ -15,8 +15,8 @@ use serde::Deserialize;
 use settings::{SettingsStore, VsCodeSettingsSource};
 use std::sync::Arc;
 use ui::{
-    Divider, KeyBinding, ParentElement as _, StatefulInteractiveElement,
-    WithScrollbar as _, prelude::*, rems_from_px,
+    Divider, KeyBinding, ParentElement as _, StatefulInteractiveElement, WithScrollbar as _,
+    prelude::*, rems_from_px,
 };
 
 pub use workspace::welcome::ShowWelcome;
@@ -346,21 +346,19 @@ impl Render for Onboarding {
                             .gap_4()
                             .justify_between()
                             .child(
-                                h_flex()
-                                    .gap_4()
-                                                    .child(
-                                        v_flex()
-                                            .child(
-                                                Headline::new("Welcome to ewfuse")
-                                                    .size(HeadlineSize::Small),
-                                            )
-                                            .child(
-                                                Label::new("Display & control workbench")
-                                                    .color(Color::Muted)
-                                                    .size(LabelSize::Small)
-                                                    .italic(),
-                                            ),
-                                    ),
+                                h_flex().gap_4().child(
+                                    v_flex()
+                                        .child(
+                                            Headline::new("Welcome to ewfuse")
+                                                .size(HeadlineSize::Small),
+                                        )
+                                        .child(
+                                            Label::new("Display & control workbench")
+                                                .color(Color::Muted)
+                                                .size(LabelSize::Small)
+                                                .italic(),
+                                        ),
+                                ),
                             )
                             .child({
                                 Button::new("finish_setup", "Finish Setup")

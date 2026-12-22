@@ -266,7 +266,7 @@ impl PermissionRecord {
         Self {
             version: RECORD_VERSION,
             profile_id: profile_id.unwrap_or("_main").to_owned(),
-            session_id: session_id.0.clone(),
+            session_id: session_id.0,
             mode: match state.selection.mode {
                 PermissionProfileMode::ReadOnly => "read_only",
                 PermissionProfileMode::WorkspaceWrite => "workspace_write",

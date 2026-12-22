@@ -7,6 +7,8 @@
 //! adapters can later add their own normalized manifests without logging raw
 //! prompt or tool-schema content.
 
+#![allow(clippy::missing_const_for_thread_local)] // Initializers are already const.
+
 use octos_core::Message;
 use octos_llm::{
     PromptCacheContext, SemanticCheckpointHint, ToolSpec, ToolSpecCacheSegment,

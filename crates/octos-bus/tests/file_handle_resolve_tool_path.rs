@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use octos_bus::file_handle::{ResolvedToolPath, ToolPathError, ToolPathScope, resolve_tool_path};
+#[cfg(unix)]
+use octos_bus::file_handle::ToolPathScope;
+use octos_bus::file_handle::{ResolvedToolPath, ToolPathError, resolve_tool_path};
 use tempfile::TempDir;
 
 struct Rig {
@@ -23,6 +25,7 @@ impl Rig {
     }
 }
 
+#[cfg(unix)]
 fn expect_resolved(result: Result<ResolvedToolPath, ToolPathError>) -> ResolvedToolPath {
     result.unwrap_or_else(|err| panic!("resolution must succeed, got {err}"))
 }

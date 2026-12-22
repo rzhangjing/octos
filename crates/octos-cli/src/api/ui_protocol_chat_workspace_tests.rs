@@ -440,7 +440,7 @@ async fn chat_tools_cannot_leave_the_chat_folder() {
     let upload = tempfile::tempdir_in(&uploads).unwrap();
     std::fs::write(upload.path().join("up.txt"), "upload").unwrap();
     let sent_escapes = [upload.path().join("up.txt").display().to_string()];
-    let (tx, mut queued) = mpsc::channel(8);
+    let (tx, _queued) = mpsc::channel(8);
     let chat_send_file = || {
         let admitted = runtime.chat_root.clone().expect("a chat runtime");
         let (root, records) = (&runtime.workspace_root, &runtime.chat_records_dir);

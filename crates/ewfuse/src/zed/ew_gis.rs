@@ -460,7 +460,7 @@ impl EwGisView {
         let origin = view_bounds.origin;
 
         if !self.control_visible {
-            let weak = view.clone();
+            let weak = view;
             let vertical = "态\n势\n元\n素\n显\n隐";
             return div()
                 .absolute()
@@ -587,8 +587,6 @@ impl EwGisView {
                 .child(div().text_sm().child("无态势元素"))
                 .into_any()
         } else {
-            let rows = rows;
-            let weak = weak.clone();
             let scroll_handle = self.control_scroll.clone();
             div()
                 .relative()
@@ -756,7 +754,7 @@ impl EwGisView {
             .child(panel);
         if self.control_gesture.is_some() {
             let move_weak = view.clone();
-            let up_weak = view.clone();
+            let up_weak = view;
             root = root.child(
                 div()
                     .id("ew-gis-control-gesture-layer")
@@ -1155,8 +1153,6 @@ fn render_control_row(row: ControlRowView, weak: &WeakEntity<EwGisView>) -> AnyE
     };
     let toggle_visibility = {
         let weak = weak.clone();
-        let key = key.clone();
-        let business_id = business_id.clone();
         move |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| {
             let _ = weak.update(cx, |view, cx| {
                 if let Some(business_id) = business_id.clone() {
@@ -1473,8 +1469,8 @@ fn build_context_menu(
     let tree = Arc::new(resolved);
     let keep_open = tree.root.iter().any(node_keeps_open);
     let root = Arc::new(tree.root.clone());
-    let tree_for_build = tree.clone();
-    let input_for_build = input.clone();
+    let tree_for_build = tree;
+    let input_for_build = input;
     let host_for_build = host_commands.clone();
     if keep_open {
         // The entry-level API has no per-item keep-open flag; a persistent
@@ -1679,7 +1675,7 @@ fn action_entry(
     match command {
         CommandTarget::Plot(command) if node.enabled => {
             let command = command.clone();
-            let input = input.clone();
+            let input = input;
             let tree = tree.clone();
             entry = entry.handler(move |_window, _cx| {
                 if let Some(input) = &input {
@@ -1835,7 +1831,6 @@ impl Render for EwGisView {
                 let input = input.clone();
                 let focus_handle = focus_handle.clone();
                 let view = view_weak.clone();
-                let view_bounds = view_bounds;
                 move |event, window, cx| {
                     cx.stop_propagation();
                     window.prevent_default();
@@ -1877,7 +1872,7 @@ impl Render for EwGisView {
             })
             .on_mouse_down(MouseButton::Left, {
                 let input = input.clone();
-                let focus_handle = focus_handle.clone();
+                let focus_handle = focus_handle;
                 let view = view_weak.clone();
                 move |event, window, cx| {
                     if view
@@ -2178,8 +2173,8 @@ impl Render for EwGisView {
                 }
             })
             .on_key_down({
-                let input = input.clone();
-                let view = view_weak.clone();
+                let input = input;
+                let view = view_weak;
                 move |event, _window, cx| {
                     if view
                         .update(cx, |view, _| view.context_menu.is_some())

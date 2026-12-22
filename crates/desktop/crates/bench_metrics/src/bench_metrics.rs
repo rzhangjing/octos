@@ -27,6 +27,8 @@
 //! criterion_main!(group);
 //! ```
 
+#![allow(clippy::missing_const_for_thread_local)] // Initializers are already const.
+
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,

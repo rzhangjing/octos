@@ -700,7 +700,7 @@ fn materialize_one(
     let published = {
         let first = uploads_dir.join(&base);
         match std::fs::hard_link(&tmp, &first) {
-            Ok(()) => Some(base.clone()),
+            Ok(()) => Some(base),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let unique = format!("{}-{base}", uuid::Uuid::now_v7());
                 std::fs::hard_link(&tmp, uploads_dir.join(&unique))

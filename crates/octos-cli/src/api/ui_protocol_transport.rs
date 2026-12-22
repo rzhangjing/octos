@@ -1,5 +1,7 @@
 //! UI Protocol v1 WebSocket transport.
 
+#![allow(clippy::missing_const_for_thread_local)] // Initializer is already const.
+
 use octos_core::ui_protocol::user_question_cancelled_reasons;
 
 #[path = "ui_protocol_transport/dto.rs"]
@@ -3827,7 +3829,7 @@ async fn appui_context_status_snapshot_for_state(
                 sessions_guard
                     .load(session_id)
                     .await
-                    .map(|session| (data_dir, session.messages.clone()))
+                    .map(|session| (data_dir, session.messages))
             } else {
                 None
             }
@@ -4680,7 +4682,7 @@ fn handle_session_compact_mode_set(
     request: &RpcRequest<Value>,
 ) -> Result<Value, RpcError> {
     let params: RawProfileParams = parse_raw_params(request)?;
-    let Some(session_id) = params.session_id.clone() else {
+    let Some(session_id) = params.session_id else {
         return Err(RpcError::invalid_params("session_id is required"));
     };
     let llm = match request.params.get("mode").and_then(Value::as_str) {
@@ -5174,7 +5176,7 @@ impl PromptContextManager for AppUiPromptContextBridge {
                     ContextCompactionStartedEvent {
                         session_id: self.session_id.clone(),
                         context_state: ui_context_state_for(&self.session_id, &scratch.manager),
-                        trigger: trigger.clone(),
+                        trigger: trigger,
                         threshold_tokens: Self::threshold_tokens(&request),
                     },
                 ));
@@ -12876,8 +12878,8 @@ fn profile_llm_list_result(
         .unwrap_or_default();
     json!({
         "profile_id": profile_id,
-        "primary": primary.clone(),
-        "fallbacks": fallbacks.clone(),
+        "primary": primary,
+        "fallbacks": fallbacks,
         "llm": {
             "primary": primary,
             "fallbacks": fallbacks,
@@ -17165,7 +17167,7 @@ fn raw_peer_context_open_from(
     // the link's target.
     crate::peers::app_binding::verify_bound_dir(&peer.cwd)
         .map_err(|reason| host_peer_error("peer_workspace_changed", reason))?;
-    let peer_root = peer.cwd.clone();
+    let peer_root = peer.cwd;
     let requested_cwd = match params.cwd.as_deref() {
         Some(cwd) => {
             let canonical = dunce::canonicalize(cwd).map_err(|err| {
@@ -17268,8 +17270,8 @@ fn raw_peer_context_open_from(
                 &context_id,
                 &PeerContextBinding {
                     version: 1,
-                    cwd: requested_cwd.clone(),
-                    memory_namespace: namespace.clone(),
+                    cwd: requested_cwd,
+                    memory_namespace: namespace,
                     closed: false,
                     share_history,
                     read_parent: params.read_parent,
@@ -27347,7 +27349,7 @@ async fn handle_voice_admit(
                 session_id,
                 params.turn_id.clone(),
                 audio_paths,
-                transcript.clone(),
+                transcript,
             );
             let _ = send_rpc_result(
                 ws,
@@ -30092,7 +30094,7 @@ async fn handle_task_artifact_read(
         return;
     }
     let data_dir = match &state.sessions {
-        Some(sessions) => Some(sessions.lock().await.data_dir().to_path_buf()),
+        Some(sessions) => Some(sessions.lock().await.data_dir()),
         None => None,
     };
     match task_artifact_read_result(
@@ -40208,9 +40210,7 @@ async fn run_standalone_turn(
                     .originating_thread_id
                     .clone()
                     .filter(|tid| !tid.is_empty());
-                let thread_id = originating_thread_id
-                    .clone()
-                    .unwrap_or_else(|| payload_thread_id.clone());
+                let thread_id = originating_thread_id.unwrap_or_else(|| payload_thread_id.clone());
                 let task_label = payload.task_label.clone();
                 // `effective_envelope_media` carries the artifact list on
                 // the background-child payload. The `NotConfigured`
@@ -40233,8 +40233,7 @@ async fn run_standalone_turn(
                     .originating_client_message_id
                     .clone()
                     .filter(|s| !s.is_empty());
-                let originating_tool_call_id =
-                    payload.tool_call_id.clone().filter(|s| !s.is_empty());
+                let originating_tool_call_id = payload.tool_call_id.filter(|s| !s.is_empty());
                 let turn_id = payload_turn_id.clone();
                 let context_manager = payload_context_manager.clone();
                 let context_dir = payload_context_dir.clone();
@@ -40571,7 +40570,7 @@ async fn run_standalone_turn(
                     let fork = parent.fork_child_history(&ForkPolicy::default());
                     ContextManager::from_forked_child_context(
                         child_session_id.to_string(),
-                        request.task_id.clone(),
+                        request.task_id,
                         fork,
                     )
                 };

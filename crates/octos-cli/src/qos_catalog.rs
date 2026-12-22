@@ -696,10 +696,10 @@ pub(crate) fn build_adaptive_provider_chain(
     if exporter == ExporterMode::Spawn {
         if let Some(ref router) = adaptive_router_ref {
             let metrics_router = router.clone();
-            let exporter_path = catalog_path.clone();
+            let exporter_path = catalog_path;
             // The periodic exporter merges each fresh export onto the same full
             // base, so the 30s rewrite never shrinks the on-disk catalog.
-            let exporter_base = persist_base.clone();
+            let exporter_base = persist_base;
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
                 loop {

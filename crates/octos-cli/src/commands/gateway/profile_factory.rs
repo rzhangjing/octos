@@ -997,7 +997,7 @@ impl ProfileActorFactoryBuilder {
                 }
                 if registered > 1 { Some(router) } else { None }
             };
-            provider_router = child_router.clone();
+            provider_router = child_router;
 
             // RFC-0 (#1289): LRU tool deferral + the `activate_tools`
             // meta-tool were removed. Every enabled tool is emitted every

@@ -243,7 +243,7 @@ impl Executable for AccountCommand {
                         .config
                         .channels
                         .retain(|ch| !matches!(ch, ChannelCredentials::Telegram { .. }));
-                    let senders = telegram_senders.clone().unwrap_or_default();
+                    let senders = telegram_senders.unwrap_or_default();
                     profile.config.channels.push(ChannelCredentials::Telegram {
                         token_env: env_name.clone(),
                         allowed_senders: senders,

@@ -943,7 +943,7 @@ mod tests {
         std::fs::write(outside.join("img.png"), &redirected).unwrap();
         let link_target = ws.join("sub");
         let renamed = ws.join("sub-original");
-        let outside_in_hook = outside.clone();
+        let outside_in_hook = outside;
 
         let result = read_media_no_follow_inner(&path, Some(&ws), move || {
             // cap-std may intentionally deny deletion of an already-open parent

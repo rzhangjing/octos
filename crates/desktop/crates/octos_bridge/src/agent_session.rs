@@ -12,8 +12,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use octos_agent::progress::{ProgressEvent, ProgressReporter};
 use octos_agent::Agent;
+use octos_agent::progress::{ProgressEvent, ProgressReporter};
 use octos_core::{AgentId, Task, TaskContext, TaskKind};
 use octos_llm::LlmProvider;
 use octos_memory::EpisodeStore;
@@ -37,12 +37,13 @@ pub struct AgentRun {
 }
 
 /// 在 octos 运行时上启动一次 prompt。
-pub fn spawn_run(
-    provider: Arc<dyn LlmProvider>,
-    prompt: String,
-    working_dir: PathBuf,
-) -> AgentRun {
-    spawn_run_with_tools(provider, prompt, working_dir, octos_agent::tools::ToolRegistry::new())
+pub fn spawn_run(provider: Arc<dyn LlmProvider>, prompt: String, working_dir: PathBuf) -> AgentRun {
+    spawn_run_with_tools(
+        provider,
+        prompt,
+        working_dir,
+        octos_agent::tools::ToolRegistry::new(),
+    )
 }
 
 /// 同 `spawn_run`，但允许注入工具注册表（测试 / 后续按设置启用工具）。
@@ -54,9 +55,8 @@ pub fn spawn_run_with_tools(
 ) -> AgentRun {
     let (sender, events) = mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
-        let memory = Arc::new(
-            EpisodeStore::in_memory().map_err(|error| format!("episode store: {error}"))?,
-        );
+        let memory =
+            Arc::new(EpisodeStore::in_memory().map_err(|error| format!("episode store: {error}"))?);
         let agent = Agent::new(AgentId("ewfuse".to_string()), provider, tools, memory)
             .with_reporter(Arc::new(ChannelReporter { sender }));
 
@@ -80,7 +80,7 @@ pub fn spawn_run_with_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{build_provider, ProviderSpec};
+    use crate::provider::{ProviderSpec, build_provider};
 
     /// 用 StubProvider 跑一次完整 Agent 循环：验证 octos Agent 在本进程内可运行，
     /// 且 `ProgressEvent` 能通过 channel 送到 ACP 层。

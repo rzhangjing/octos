@@ -1188,7 +1188,7 @@ fn install_via_git_result(
                 "SKIP".yellow(),
                 name
             );
-            skipped.push(name.clone());
+            skipped.push(name);
         } else {
             // Remote proof/build happens in the temp clone before touching
             // any existing live install.
@@ -1196,9 +1196,9 @@ fn install_via_git_result(
             source_runtime::clear_for_installed_tree(&dest)?;
             copy_dir_recursive(&src, &dest)?;
             if src.join("SKILL.md").exists() {
-                installed.push(name.clone());
+                installed.push(name);
             } else {
-                deps_installed.push(name.clone());
+                deps_installed.push(name);
             }
         }
 
@@ -2843,7 +2843,7 @@ pub(crate) fn install_reviewed_skill_with_registry(
     // Locate the reviewed skill inside the pinned tree: the repository root
     // when it IS the skill, else the single named subdirectory.
     let payload_src = if clone_dir.join("SKILL.md").is_file() {
-        clone_dir.clone()
+        clone_dir
     } else {
         let subdir = clone_dir.join(&skill_name);
         if !subdir.join("SKILL.md").is_file() {
@@ -2922,7 +2922,7 @@ pub(crate) fn install_reviewed_skill_with_registry(
     let receipt = ReviewedInstallReceipt {
         schema: REVIEWED_INSTALL_RECEIPT_SCHEMA.to_string(),
         package: request.package.clone(),
-        repo: resolved.entry.repo.clone(),
+        repo: resolved.entry.repo,
         source_commit: request.source_commit.to_lowercase(),
         reviewed_at: request.reviewed_at.clone(),
         platform: request.platform.clone(),
