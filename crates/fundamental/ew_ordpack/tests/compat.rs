@@ -1,26 +1,25 @@
 //! `#[ordpack(compat)]`：带长度前缀的向后 / 向前兼容模式。
 //!
-//! 普通模式下，结构体头部只有 `u16le(字段数)`；旧类型读到「字段数更多」的数据
-//! 会直接报错。`compat` 模式在字段数之后**追加一个 `varint(payload_len)`**：
+//! `packed` 模式没有字段数头或长度头，布局固定；`compat` 模式在字段数之后
+//! **追加一个固定 8 字节的 `u64le(payload_len)`**：
 //!
 //! * 旧数据（字段少）→ 新类型：缺失字段取 `default`；
 //! * 新数据（字段多）→ 旧类型：解完自己认识的字段后，按 payload 长度跳过未知尾部；
 //! * 两种方向都必须校验「实际消费的字节数 == 声明的 payload 长度」。
 //!
-//! 代价是每条记录多出 2~3 字节开销（字段数 2 字节 + 长度前缀）。
+//! 代价是每个 compat 结构体多出 8 字节长度前缀（字段数头仍然保留）。
 //!
 //! # 兼容性矩阵
 //!
 //! | 写入方 | 读取方 | 结果 |
 //! |---|---|---|
-//! | 普通 V1 | 普通 V2（新字段有 `default`） | 成功，新字段取默认值 |
-//! | 普通 V2 | 普通 V1 | 失败（`FieldCount`），不静默丢字段 |
+//! | packed V1 | packed V2 | 不支持演进：缺少尾部字段，会解码失败或错位 |
+//! | packed V2 | packed V1 | 不支持演进：多出的字段不会被跳过 |
 //! | compat V1 | compat V2 | 成功，新字段取默认值 |
 //! | compat V2 | compat V1 | 成功，按 payload 长度跳过未知尾部 |
-//! | 任意 | 任意（长度被篡改） | 失败，末尾一致性检查兜底 |
+//! | compat 任意 | compat 任意（长度被篡改） | 失败，末尾一致性检查兜底 |
 //!
-//! 也就是说：`compat` 提供的是**双向**兼容，普通模式只提供「旧 → 新」（依赖
-//! `default`）。选择哪一种取决于数据是否需要被旧版本程序读取。
+//! 也就是说：只有 `compat` 提供版本演进能力；`packed` 的布局固定，不能增删字段。
 //!
 //! # 为什么长度前缀不能替代字段数
 //!
@@ -35,10 +34,11 @@
 //! 也就无法安全地应用 `default`。两者都保留，才能同时支持「缺字段补齐」与
 //! 「多字段跳过」。
 //!
-//! 另外注意：`compat` 的头部用 **`varint`** 而不是定长整数写长度——小记录
-//! （常见情况）只需 1 字节长度前缀，比 4 字节定长更省。
+//! 另外注意：`compat` 的头部使用固定 8 字节小端 `u64` 写长度，而不是 varint。
+//! 这样头部宽度固定、读取和跳转不需要先解 varint；代价是无论 payload 大小
+//! 都固定多出 8 字节。
 
-use ew_ordpack::{Decode, Encode};
+use ew_ordpack::{Decode, Encode, ErrorKind};
 
 // V1 与 V2 共享相同前缀；V2 在尾部追加了一个带默认值的字段。
 /// 旧版本：两个字段。
@@ -64,10 +64,11 @@ struct V2 {
     score: u32,
 }
 
-/// `compat` 的线格式：`u16le(字段数)` + `varint(payload 长度)` + 字段。
+/// `compat` 的线格式：`u16le(字段数)` + `u64le(payload 长度)` + 字段。
 ///
 /// `V1 { id: 1, name: "a" }` 的 payload 为 3 字节（id 1 字节 + 长度前缀 1 字节
-/// + `'a'` 1 字节），因此整体是 `02 00 03 01 01 61`。
+/// + `'a'` 1 字节），因此整体是：
+/// `02 00 | 03 00 00 00 00 00 00 00 | 01 01 61`。
 #[test]
 fn compat_wire_format() {
     let v1 = V1 {
@@ -75,8 +76,11 @@ fn compat_wire_format() {
         name: "a".into(),
     };
     let bytes = ew_ordpack::to_vec(&v1).unwrap();
-    // 字段数 2，payload 长度 3（id(1) + 长度前缀(1) + 'a'(1)）。
-    assert_eq!(bytes, vec![0x02, 0x00, 0x03, 0x01, 0x01, 0x61]);
+    // 字段数 2，payload 长度 3（u64 小端），后面是 id / "a"。
+    assert_eq!(
+        bytes,
+        vec![0x02, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x61]
+    );
     assert_eq!(ew_ordpack::from_slice::<V1>(&bytes).unwrap(), v1);
 }
 
@@ -101,7 +105,7 @@ fn compat_old_to_new() {
 
 /// 新数据 → 旧类型：忽略（跳过）未知的尾部字段，而不是报错。
 ///
-/// 这是 `compat` 相对普通模式唯一的「宽松」之处：依靠 payload 长度精确跳过
+/// 这是 `compat` 相对 `packed` 的核心能力：依靠 payload 长度精确跳过
 /// 自己不认识的部分，因此不会把后续字节读错位。
 #[test]
 fn compat_new_to_old_skips_unknown_tail() {
@@ -148,7 +152,7 @@ fn compat_nested() {
 
 /// 篡改 payload 长度（改小）必须被检测出来。
 ///
-/// 这里把长度字节从 3 改成 1：解码器会先把两个字段读完（位置越过声明的结尾），
+/// 这里把长度字段从 3 改成 1：解码器会先把两个字段读完（位置越过声明的结尾），
 /// 最终的 `position() != end` 检查必须报错，而不是静默接受。
 #[test]
 fn compat_length_is_checked() {
@@ -159,8 +163,22 @@ fn compat_length_is_checked() {
         name: "a".into(),
     })
     .unwrap();
-    bytes[2] = 1;
+    bytes[2..10].copy_from_slice(&1u64.to_le_bytes());
     assert!(ew_ordpack::from_slice::<V1>(&bytes).is_err());
+}
+
+/// 声明的负载长度超出实际剩余字节时必须拒绝。
+#[test]
+fn compat_oversized_length_is_rejected() {
+    let mut bytes = ew_ordpack::to_vec(&V1 {
+        id: 1,
+        name: "a".into(),
+    })
+    .unwrap();
+    bytes[2..10].copy_from_slice(&1_000_000u64.to_le_bytes());
+
+    let err = ew_ordpack::from_slice::<V1>(&bytes).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
 }
 
 /// payload 被截断（长度前缀未变，实际数据变少）必须报错。

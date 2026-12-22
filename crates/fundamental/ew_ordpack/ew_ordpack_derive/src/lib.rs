@@ -5,30 +5,27 @@
 //!
 //! # 展开策略
 //!
-//! * **`Encode`**：生成 `FINGERPRINT` / `KIND` 两个常量、`encoded_len()` 与
-//!   `encode()`。编码顺序严格按字段声明顺序，头部是 `u16le(参与编码的字段数)`。
-//! * **`Decode`**：生成 `decode()`。分两条路径：
-//!   - *快路径*：线上字段数恰好等于当前类型的字段数，直接顺序解码，不做逐字段
-//!     存在性判断；
-//!   - *慢路径*：线上字段数更少（旧版本数据），按 `wire_index` 逐字段判断
-//!     「还有没有该字段」，缺失时取 `#[ordpack(default)]` 或报错。
+//! 每个派生类型必须显式选择 `packed` 或 `compat`；枚举只能使用 `packed`。
 //!
-//! # 展开细节：快路径与慢路径
+//! * **`packed`**：按字段声明顺序直接编码/解码，没有字段数头或长度头。
+//! * **`compat`**（仅结构体）：写入 `u16le(字段数)` 与 `u64le(payload_len)`；
+//!   解码时字段数相等走快路径、更少时逐字段取 `default`、更多时跳过未知尾部。
+//! * **`Encode`**：生成 `FINGERPRINT` / `KIND`、`encoded_len()` 与 `encode()`。
+//! * **`Decode`**：生成 `decode()`；枚举只支持 packed 的直接字段解码。
 //!
-//! 结构体解码生成的是「两段代码 + 一个分支」：
+//! # 展开细节：compat 的快路径与慢路径
+//!
+//! `compat` 结构体解码生成的是：
 //!
 //! ```text
 //! let n = 读字段数();
+//! let len = 读 u64le 负载长度();
 //! if n == 当前字段数 { 逐个解码全部字段 }        // 快路径
-//! else              { 逐字段判断 __n > wire_index }  // 慢路径
+//! else if n < 当前字段数 { 逐字段判断 __n > wire_index }  // 缺省补齐
+//! else { 解完已知字段后跳过未知尾部 }
 //! ```
 //!
-//! 快路径没有逐字段存在性判断，因此这是稳态下唯一执行的路径；慢路径只在读取
-//! 旧版本数据时才会走到，它按 `wire_index` 判断「线上是否还有这个字段」，缺失
-//! 时回退到 `default`（或报 `MissingField`）。
-//!
-//! `packed` 类型没有字段数头，因此只有快路径；`compat` 类型在两条路径之外还有
-//! 第三条分支（线上字段更多时，解完已知字段后按 payload 长度跳过未知尾部）。
+//! packed 没有字段数头，因此直接按声明顺序解码全部字段，不支持版本演进。
 //!
 //! # 展开细节：泛型与生命周期
 //!
@@ -56,9 +53,8 @@
 //! | 属性 | 作用 |
 //! |---|---|
 //! | `crate = "path"` | 指定要生成代码调用的 crate 路径 |
-//! | `transparent` | 只写唯一字段的内容，不写字段数头 |
 //! | `packed` | 省掉字段数头（不支持版本演进） |
-//! | `compat` | 追加 `varint(payload_len)`，允许跳过未知尾部 |
+//! | `compat` | 追加 `u64le(payload_len)`，允许跳过未知尾部 |
 //! | `bound = "..."` | 追加 where 谓词 |
 //! | `rename = "..."` | 仅用于诊断信息 |
 //!
@@ -71,7 +67,7 @@
 //! # 校验与错误
 //!
 //! 属性组合非法时会在**宏展开期**报错（而不是生成出错误的运行时代码）：
-//! 例如 `compat` + `packed`、`transparent` 用于多字段类型、`compat` 用于枚举、
+//! 例如同时写 `compat` 和 `packed`、没有选择模式、`compat` 用于枚举、
 //! 在字段上写类型级属性、未知属性名。错误位置用 `Span::call_site()`，因此会
 //! 指向 `#[derive(...)]` 这一行。
 //!
@@ -119,7 +115,7 @@ use syn::{
 // 任何提示」的结果——例如 `default` 拼错后，缺失字段会在运行时变成
 // `MissingField` 错误，排查成本远高于编译期报错。
 //
-// 为什么字段级解析要拒绝类型级属性：`transparent` / `packed` 需要看整个类型
+// 为什么字段级解析要拒绝类型级属性：`packed` 需要看整个类型
 // 的字段集合才能生效。写在字段上不仅无效，还容易让读者误以为该字段「被透明
 // 处理了」。因此显式报 `type-level attribute used on a field`。
 //
@@ -128,21 +124,18 @@ use syn::{
 
 /// 容器级（结构体 / 枚举）属性 `#[ordpack(...)]` 的解析结果。
 ///
-/// 所有字段都是「默认关闭」的布尔开关或可选值，因此 `Default` 就代表
-/// 「没有任何容器级属性」的基线行为。
+/// 开关默认关闭；派生类型必须显式选择 `packed` 或 `compat`。
 #[derive(Default)]
 struct ContainerAttrs {
     /// `crate = "..."`：自定义 crate 路径（默认 `::ew_ordpack`）。
     ///
     /// 用于本 crate 被重命名引入、或宏在 crate 内部使用时。
     krate: Option<Path>,
-    /// `transparent`：只写唯一字段的内容，不写字段数头。
-    transparent: bool,
     /// `packed`：省掉字段数头，字段紧邻写出。
     ///
     /// 代价是**没有任何自描述能力**：解码端无法判断字段数，因此不支持版本演进。
     packed: bool,
-    /// `compat`：在字段数之后追加 `varint(payload_len)`，允许旧版本跳过未知尾部。
+    /// `compat`：在字段数之后追加 `u64le(payload_len)`，允许旧版本跳过未知尾部。
     compat: bool,
     /// `bound = "..."`：追加到 where 子句的额外约束。
     bound: Option<Punctuated<WherePredicate, Token![,]>>,
@@ -211,8 +204,9 @@ fn parse_container_attrs(attrs: &[Attribute]) -> syn::Result<ContainerAttrs> {
                 out.krate = Some(s.parse()?);
                 Ok(())
             } else if meta.path.is_ident("transparent") {
-                out.transparent = true;
-                Ok(())
+                Err(meta.error(
+                    "`transparent` is no longer supported; use `packed` or `compat`",
+                ))
             } else if meta.path.is_ident("packed") {
                 out.packed = true;
                 Ok(())
@@ -240,9 +234,45 @@ fn parse_container_attrs(attrs: &[Attribute]) -> syn::Result<ContainerAttrs> {
     Ok(out)
 }
 
+/// 校验容器模式：结构体恰好选择 `packed` 或 `compat`，枚举只能选择 `packed`。
+fn validate_container_mode(attrs: &ContainerAttrs, data: &Data) -> syn::Result<()> {
+    if attrs.packed && attrs.compat {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "`packed` and `compat` are mutually exclusive",
+        ));
+    }
+    match data {
+        Data::Struct(_) => {
+            if !attrs.packed && !attrs.compat {
+                return Err(syn::Error::new(
+                    proc_macro2::Span::call_site(),
+                    "each struct must specify `#[ordpack(packed)]` or `#[ordpack(compat)]`",
+                ));
+            }
+        }
+        Data::Enum(_) => {
+            if attrs.compat {
+                return Err(syn::Error::new(
+                    proc_macro2::Span::call_site(),
+                    "`compat` is only supported on structs",
+                ));
+            }
+            if !attrs.packed {
+                return Err(syn::Error::new(
+                    proc_macro2::Span::call_site(),
+                    "enums must specify `#[ordpack(packed)]`",
+                ));
+            }
+        }
+        Data::Union(_) => {}
+    }
+    Ok(())
+}
+
 /// 解析字段上的全部 `#[ordpack(...)]` 属性。
 ///
-/// 与容器级解析的关键差异：`transparent` / `packed` 是类型级开关，出现在字段上
+/// 与容器级解析的关键差异：`packed` 是类型级开关，出现在字段上
 /// 属于误用，因此显式报错（而不是悄悄忽略）。
 ///
 /// # 参数
@@ -283,7 +313,11 @@ fn parse_field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAttrs> {
             } else if meta.path.is_ident("sort") {
                 out.sort = true;
                 Ok(())
-            } else if meta.path.is_ident("transparent") || meta.path.is_ident("packed") {
+            } else if meta.path.is_ident("transparent") {
+                Err(meta.error(
+                    "`transparent` is no longer supported; use `packed` or `compat`",
+                ))
+            } else if meta.path.is_ident("packed") {
                 Err(meta.error("type-level attribute used on a field"))
             } else {
                 Err(meta.error("unknown ew_ordpack field attribute"))
@@ -562,13 +596,11 @@ struct EncodeParts {
 
 /// 为结构体生成编码实现。
 ///
-/// 依次决定：是否透明、是否有 `compat` 长度前缀、是否 `packed`，然后生成
-/// 指纹、长度计算与写入语句。
+/// 只支持 `packed` / `compat` 两种模式，然后生成指纹、长度计算与写入语句。
 ///
 /// # 参数
 ///
 /// * `fields` —— 字段信息；
-/// * `kind` —— 字段形态；
 /// * `attrs` —— 容器属性；
 /// * `krate` —— crate 路径；
 /// * `name` —— 类型名（拼进指纹与 `KIND`）。
@@ -578,7 +610,6 @@ struct EncodeParts {
 /// [`EncodeParts`]，或在属性组合非法时返回编译错误。
 fn struct_encode_parts(
     fields: &[FieldInfo],
-    kind: FieldsKind,
     attrs: &ContainerAttrs,
     krate: &Path,
     name: &str,
@@ -594,31 +625,8 @@ fn struct_encode_parts(
         quote!(<#ty as #krate::Encode>::KIND)
     });
 
-    // 单字段元组结构体（newtype）自动透明；显式 `transparent` 必须恰好一字段。
-    let is_transparent =
-        attrs.transparent || (kind == FieldsKind::Unnamed && count == 1 && fields.len() == 1);
-    if attrs.transparent && count != 1 {
-        return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
-            "`transparent` requires exactly one encoded field",
-        ));
-    }
-
-    // `compat` 与其它模式存在语义冲突，先做前置校验，尽早给出清晰错误。
+    // `compat` 依赖「能精确算出 payload 长度」，而 `with` 字段的长度未知。
     if attrs.compat {
-        if attrs.packed {
-            return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
-                "`compat` and `packed` are mutually exclusive",
-            ));
-        }
-        if is_transparent {
-            return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
-                "`compat` cannot be used on a transparent type",
-            ));
-        }
-        // `compat` 依赖「能精确算出 payload 长度」，而 `with` 字段的长度未知。
         if encoded.iter().any(|field| field.with.is_some()) {
             return Err(syn::Error::new(
                 proc_macro2::Span::call_site(),
@@ -634,23 +642,6 @@ fn struct_encode_parts(
         &[#count as u64, #(#fingerprint_fields),*],
     ));
     let kind = quote!(#krate::fingerprint_init(concat!(module_path!(), "::", #name)));
-
-    // 透明类型：完全委托给唯一字段，连指纹都直接用字段的 KIND，
-    // 从而与「裸字段」在 schema 层面等价。
-    if is_transparent {
-        let field = encoded[0];
-        let access = field.bound_access();
-        let ty = &field.ty;
-        return Ok(EncodeParts {
-            fingerprint,
-            kind: quote!(<#ty as #krate::Encode>::KIND),
-            encoded_len: quote!(#krate::Encode::encoded_len(#access)),
-            encode: quote!(#krate::Encode::encode(#access, __e)),
-        });
-    }
-
-    // 头部长度：非 packed 时是 2 字节字段数，packed 时没有头部。
-    let base = if attrs.packed { 0usize } else { 2usize };
 
     // 每个字段的写入语句：sort 优先（无序遍历容器）、其次 with、最后默认路径。
     let writes = encoded.iter().map(|field| {
@@ -674,22 +665,14 @@ fn struct_encode_parts(
             let access = field.bound_access();
             quote!(__len = __len.checked_add(#krate::Encode::encoded_len(#access)?)?;)
         });
-        if attrs.packed {
-            quote!({
-                let mut __len = 0usize;
-                #(#lens)*
-                ::core::option::Option::Some(__len)
-            })
-        } else {
-            quote!({
-                let mut __len = #base;
-                #(#lens)*
-                ::core::option::Option::Some(__len)
-            })
-        }
+        quote!({
+            let mut __len = 0usize;
+            #(#lens)*
+            ::core::option::Option::Some(__len)
+        })
     };
 
-    // `compat` 模式：头部变成 `u16(字段数) + varint(payload 长度)`，
+    // `compat` 模式：头部变成 `u16(字段数) + u64le(payload 长度)`，
     // 长度让旧版本解码器可以跳过它不认识的尾部字段。
     if attrs.compat {
         let payload_lens: Vec<TokenStream2> = encoded
@@ -704,9 +687,9 @@ fn struct_encode_parts(
             let mut __p = ::core::option::Option::Some(0usize);
             #(#payload_lens)*
             match __p {
-                ::core::option::Option::Some(__p) => ::core::option::Option::Some(
-                    2 + #krate::varint_len(__p as u64) + __p,
-                ),
+                ::core::option::Option::Some(__p) => {
+                    ::core::option::Option::Some(10 + __p)
+                }
                 ::core::option::Option::None => ::core::option::Option::None,
             }
         });
@@ -726,7 +709,7 @@ fn struct_encode_parts(
                 }
             };
             __e.write_field_count(#count)?;
-            __e.write_varint(__p as u64)?;
+            __e.write_u64_le(__p as u64)?;
             #(#writes)*
             ::core::result::Result::Ok(())
         });
@@ -739,19 +722,12 @@ fn struct_encode_parts(
         });
     }
 
-    // 普通路径：packed 时不写字段数，否则先写 `u16` 字段数。
-    let count_write = if attrs.packed {
-        quote!()
-    } else {
-        quote!(__e.write_field_count(#count)?;)
-    };
-
+    // packed：没有字段数头和长度头，字段按声明顺序紧邻写出。
     Ok(EncodeParts {
         fingerprint,
         kind,
         encoded_len: plain_encoded_len,
         encode: quote!({
-            #count_write
             #(#writes)*
             ::core::result::Result::Ok(())
         }),
@@ -760,14 +736,12 @@ fn struct_encode_parts(
 
 /// 为枚举生成编码实现。
 ///
-/// 每个变体生成一个 match 分支：写 `varint(tag)`，再按 `packed` 与否写字段数，
-/// 最后写各字段。单元变体只写 tag（没有字段数头），这是解码端必须一致遵守的
-/// 约定。
+/// 枚举只支持 `packed`：每个变体写 `varint(tag)` 后直接写各字段，
+/// 不写字段数头。单元变体只写 tag。
 ///
 /// # 参数
 ///
 /// * `variants` —— 变体列表；
-/// * `attrs` —— 容器属性；
 /// * `krate` —— crate 路径；
 /// * `name` —— 类型名。
 ///
@@ -776,7 +750,6 @@ fn struct_encode_parts(
 /// [`EncodeParts`]。
 fn enum_encode_parts(
     variants: &Punctuated<Variant, Token![,]>,
-    attrs: &ContainerAttrs,
     krate: &Path,
     name: &str,
 ) -> syn::Result<EncodeParts> {
@@ -850,15 +823,8 @@ fn enum_encode_parts(
                 }
             });
 
-        let count_write = if attrs.packed {
-            quote!()
-        } else {
-            quote!(__e.write_field_count(#count)?;)
-        };
-
         encode_arms.push(quote!(#pattern => {
             __e.write_tag(#tag)?;
-            #count_write
             #(#writes)*
         }));
 
@@ -875,9 +841,8 @@ fn enum_encode_parts(
                     let binding = &bindings[i];
                     quote!(__len = __len.checked_add(#krate::Encode::encoded_len(#binding)?)?;)
                 });
-            let base = if attrs.packed { 0usize } else { 2usize };
             len_arms.push(quote!(#pattern => {
-                let mut __len = #krate::varint_len(#tag) + #base;
+                let mut __len = #krate::varint_len(#tag);
                 #(#lens)*
                 ::core::option::Option::Some(__len)
             }));
@@ -916,6 +881,7 @@ fn enum_encode_parts(
 /// 生成的 `impl Encode` 代码，或编译错误。
 fn expand_encode(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let attrs = parse_container_attrs(&input.attrs)?;
+    validate_container_mode(&attrs, &input.data)?;
     // 默认路径是绝对路径 `::ew_ordpack`，因此调用方无需 `use` 具体模块。
     let krate = attrs
         .krate
@@ -929,17 +895,11 @@ fn expand_encode(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
     let parts = match &input.data {
         Data::Struct(data) => {
-            let (fields, kind) = collect_fields(&data.fields)?;
-            struct_encode_parts(&fields, kind, &attrs, &krate, &name_str)?
+            let (fields, _) = collect_fields(&data.fields)?;
+            struct_encode_parts(&fields, &attrs, &krate, &name_str)?
         }
         Data::Enum(data) => {
-            if attrs.compat {
-                return Err(syn::Error::new(
-                    proc_macro2::Span::call_site(),
-                    "`compat` is only supported on structs",
-                ));
-            }
-            enum_encode_parts(&data.variants, &attrs, &krate, &name_str)?
+            enum_encode_parts(&data.variants, &krate, &name_str)?
         }
         Data::Union(_) => {
             return Err(syn::Error::new(
@@ -986,20 +946,23 @@ fn expand_encode(input: &DeriveInput) -> syn::Result<TokenStream2> {
 // 解码展开
 // ---------------------------------------------------------------------------
 
-// 解码展开比编码多一层「字段可能不存在」的复杂度，因此这里单独说明生成代码的
-// 形状。以 `struct S { a: u8, b: String }` 为例，生成的主体是：
+// packed 直接按声明顺序解码；compat 才存在「字段可能缺失或多出」的情况。
+// 以兼容模式 `struct S { a: u8, b: String }` 为例，生成的主体是：
 //
 // ```text
 // let __n = __d.read_field_count()?;      // 2 字节字段数
+// let __len = __d.read_u64_le()?;         // 8 字节负载长度
+// let __end = __d.position() + __len;
 // if __n == 2 {
 //     let a = <u8 as Decode>::decode(__d)?;
 //     let b = <String as Decode>::decode(__d)?;
 //     Ok(S { a, b })
-// } else {
-//     if __n > 2 { return Err(FieldCount { got: __n, expected: 2 }); }
+// } else if __n < 2 {
 //     let a = if __n > 0 { <u8 as Decode>::decode(__d)? } else { default };
 //     let b = if __n > 1 { <String as Decode>::decode(__d)? } else { missing("b") };
 //     Ok(S { a, b })
+// } else {
+//     解出已知字段后跳过到 __end
 // }
 // ```
 //
@@ -1009,17 +972,15 @@ fn expand_encode(input: &DeriveInput) -> syn::Result<TokenStream2> {
 //   不会让后面的字段序号错位。
 // * 慢路径优先「解出已存在的字段」，因此旧数据的字段顺序必须与新类型的前缀
 //   一致——这是「只能尾部追加字段」这条兼容规则的来源。
-// * `compat` 模式额外读一个 `varint(payload_len)`，并在最后强制
+// * compat 模式额外读一个 `u64le(payload_len)`，并在最后强制
 //   `position() == end`：既防止「声明的长度小于实际内容」（错位读），也防止
 //   「声明的长度大于实际内容」（漏读）。
 
 /// 为结构体生成解码实现。
 ///
-/// 三种模式：
-/// * **透明**：只解码唯一字段；
+/// 两种模式：
 /// * **packed**：无字段数头，直接顺序解码；
-/// * **普通 / compat**：先读字段数，字段数相等走快路径，否则走「逐字段判断存在性」
-///   的慢路径（缺失字段取默认值或报错）。
+/// * **compat**：先读字段数与 payload 长度，再按字段数走快路径、缺省补齐或跳过尾部。
 ///
 /// # 参数
 ///
@@ -1039,25 +1000,6 @@ fn struct_decode_parts(
 ) -> syn::Result<TokenStream2> {
     let count = encoded_count(fields);
     let encoded: Vec<&FieldInfo> = fields.iter().filter(|field| !field.skip).collect();
-    let is_transparent =
-        attrs.transparent || (kind == FieldsKind::Unnamed && count == 1 && fields.len() == 1);
-
-    if is_transparent {
-        if count != 1 {
-            return Err(syn::Error::new(
-                proc_macro2::Span::call_site(),
-                "`transparent` requires exactly one encoded field",
-            ));
-        }
-        let field = encoded[0];
-        let ty = &field.ty;
-        let ctor = ctor_for(fields, kind);
-        let binding = binding_for(field);
-        return Ok(quote!({
-            let #binding = <#ty as #krate::Decode<'__de>>::decode(__d)?;
-            ::core::result::Result::Ok(#ctor)
-        }));
-    }
 
     let ctor = ctor_for(fields, kind);
 
@@ -1089,13 +1031,6 @@ fn struct_decode_parts(
 
     // 慢路径：线上字段数少于当前类型。`__n > wire_index` 表示该字段存在。
     let mut slow = Vec::new();
-    slow.push(quote! {
-        if __n > #count {
-            return ::core::result::Result::Err(__d.err(
-                #krate::ErrorKind::FieldCount { got: __n, expected: #count }
-            ));
-        }
-    });
 
     for field in fields {
         let binding = binding_for(field);
@@ -1144,7 +1079,16 @@ fn struct_decode_parts(
     if attrs.compat {
         return Ok(quote!({
             let __n = __d.read_field_count()?;
-            let __len = __d.read_len()?;
+            let __len = match <usize as ::core::convert::TryFrom<u64>>::try_from(
+                __d.read_u64_le()?,
+            ) {
+                ::core::result::Result::Ok(len) => len,
+                ::core::result::Result::Err(_) => {
+                    return ::core::result::Result::Err(
+                        __d.err(#krate::ErrorKind::LengthOverflow),
+                    );
+                }
+            };
             // 长度超出剩余输入，说明数据被截断。
             if __len > __d.remaining() {
                 return ::core::result::Result::Err(__d.err(#krate::ErrorKind::UnexpectedEof));
@@ -1187,28 +1131,21 @@ fn struct_decode_parts(
         }));
     }
 
-    Ok(quote!({
-        let __n = __d.read_field_count()?;
-        if __n == #count {
-            #(#fast)*
-            ::core::result::Result::Ok(#ctor)
-        } else {
-            #(#slow)*
-            ::core::result::Result::Ok(#ctor)
-        }
-    }))
+    Err(syn::Error::new(
+        proc_macro2::Span::call_site(),
+        "each struct must select `packed` or `compat`",
+    ))
 }
 
 /// 为枚举生成解码实现。
 ///
 /// 先读 `varint(tag)`，再按 tag 匹配；未知 tag 返回
-/// [`ew_ordpack::ErrorKind::InvalidVariant`]。单元变体不读字段数（与编码端一致），
-/// 其余变体先读 `u16` 字段数，再按「字段是否存在」逐字段解码。
+/// [`ew_ordpack::ErrorKind::InvalidVariant`]。枚举只支持 `packed`：
+/// 单元变体只有 tag，其余变体直接按声明顺序解码字段，不读字段数头。
 ///
 /// # 参数
 ///
 /// * `variants` —— 变体列表；
-/// * `attrs` —— 容器属性；
 /// * `krate` —— crate 路径。
 ///
 /// # 返回
@@ -1216,7 +1153,6 @@ fn struct_decode_parts(
 /// `decode` 函数体。
 fn enum_decode_parts(
     variants: &Punctuated<Variant, Token![,]>,
-    attrs: &ContainerAttrs,
     krate: &Path,
 ) -> syn::Result<TokenStream2> {
     let mut arms = Vec::new();
@@ -1236,18 +1172,6 @@ fn enum_decode_parts(
         }
 
         let mut statements = Vec::new();
-        // packed 模式没有字段数头，所有字段都必然按顺序出现。
-        if !attrs.packed {
-            statements.push(quote! {
-                let __n = __d.read_field_count()?;
-                if __n > #count {
-                    return ::core::result::Result::Err(__d.err(
-                        #krate::ErrorKind::FieldCount { got: __n, expected: #count }
-                    ));
-                }
-            });
-        }
-
         for field in &fields {
             let binding = binding_for(field);
             let ty = &field.ty;
@@ -1256,24 +1180,9 @@ fn enum_decode_parts(
                 statements.push(quote! { let #binding = #default; });
                 continue;
             }
-            let wire_index = field.wire_index;
-            let name = &field.name;
-            let fallback = match &field.default {
-                Some(_) => default_expr(field, krate)?,
-                None => quote!(return ::core::result::Result::Err(__d.missing(#name))),
-            };
-            let expr = if attrs.packed {
-                quote!(<#ty as #krate::Decode<'__de>>::decode(__d)?)
-            } else {
-                quote! {
-                    if __n > #wire_index {
-                        <#ty as #krate::Decode<'__de>>::decode(__d)?
-                    } else {
-                        #fallback
-                    }
-                }
-            };
-            statements.push(quote! { let #binding = #expr; });
+            statements.push(quote! {
+                let #binding = <#ty as #krate::Decode<'__de>>::decode(__d)?;
+            });
         }
 
         let bindings: Vec<TokenStream2> = fields.iter().map(binding_for).collect();
@@ -1361,6 +1270,7 @@ fn default_expr(field: &FieldInfo, _krate: &Path) -> syn::Result<TokenStream2> {
 /// 生成的 `impl` 代码，或编译错误。
 fn expand_decode(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let attrs = parse_container_attrs(&input.attrs)?;
+    validate_container_mode(&attrs, &input.data)?;
     let krate = attrs
         .krate
         .clone()
@@ -1376,14 +1286,7 @@ fn expand_decode(input: &DeriveInput) -> syn::Result<TokenStream2> {
             struct_decode_parts(&fields, kind, &attrs, &krate)?
         }
         Data::Enum(data) => {
-            // `compat` 需要长度前缀来跳过尾部，而枚举的变体载荷不支持该机制。
-            if attrs.compat {
-                return Err(syn::Error::new(
-                    proc_macro2::Span::call_site(),
-                    "`compat` is only supported on structs",
-                ));
-            }
-            enum_decode_parts(&data.variants, &attrs, &krate)?
+            enum_decode_parts(&data.variants, &krate)?
         }
         Data::Union(_) => {
             return Err(syn::Error::new(
@@ -1414,7 +1317,7 @@ fn expand_decode(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
 /// 为类型派生 [`Encode`](https://docs.rs/ew-ordpack/latest/ew_ordpack/trait.Encode.html)。
 ///
-/// 支持的容器属性：`crate`、`transparent`、`packed`、`compat`、`bound`、`rename`；
+/// 支持的容器属性：`crate`、`packed`、`compat`、`bound`、`rename`；
 /// 字段属性：`skip`、`default`、`with`、`rename`、`sort`；变体属性：`tag`、`rename`。
 #[proc_macro_derive(Encode, attributes(ordpack))]
 pub fn derive_encode(input: TokenStream) -> TokenStream {

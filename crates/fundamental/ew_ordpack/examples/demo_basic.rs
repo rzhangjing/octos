@@ -3,11 +3,11 @@
 //! 运行：`cargo run --example demo_basic`
 //!
 //! 本示例按「线格式由类型定义决定」这条主线组织：每一步都打印实际字节，
-//! 便于对照理解 `u16le(字段数) + 顺序字段` 的布局。
+//! 便于对照理解 `packed` 的顺序字段布局，以及 `compat` 的字段数 + 长度头。
 //!
 //! 阅读顺序建议：
 //!
-//! 1. 结构体 → 看到字段数头与字段顺序；
+//! 1. 结构体 → 看到 packed 的字段顺序（无头部）；
 //! 2. 嵌套容器 → 看到长度前缀如何逐层嵌套；
 //! 3. `to_slice` → 确认可以不分配；
 //! 4. 借用解码 → 确认结果是输入缓冲区的一部分；
@@ -20,9 +20,9 @@
 //!
 //! `hex()` 打印的是**真实线格式**，可以直接对照下面的规律核对：
 //!
-//! * 结构体前缀是 `03 00` 这样的 2 字节字段数（小端）；
+//! * packed 结构体没有头部；`compat` 结构体才写 `u16le(字段数)` + `u64le(长度)`；
 //! * 字符串 / 序列前缀是 1 字节（小值）长度，随后才是内容；
-//! * 枚举先写 tag（`00` / `01` / …），再写字段数与该变体的字段；
+//! * 枚举只支持 `packed`：先写 tag（`00` / `01` / …），再写该变体的字段；
 //! * 定长数组没有长度前缀，字节长度恰好等于 `N`；
 //! * `Bytes` 与 `Vec<u8>` 的输出必须逐字节相同（第 6 步与第 7 步可对比）。
 //!
@@ -52,6 +52,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// 最小结构体：两个 `i32`（zigzag varint）。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct Point {
     /// 横坐标。
     x: i32,
@@ -61,6 +62,7 @@ struct Point {
 
 /// 混合字段结构体：演示 varint、长度前缀字符串与序列。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct User {
     /// 用户 ID。
     id: u64,
@@ -74,6 +76,7 @@ struct User {
 
 /// 三种变体形态的枚举。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 enum Message {
     /// 无载荷变体（只写 tag）。
     Ping,
@@ -85,7 +88,7 @@ enum Message {
 
 /// 示例入口。
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1) 结构体：线格式 = u16 字段数 + 按声明顺序的字段
+    // 1) 结构体：packed，按声明顺序直接写字段
     let point = Point { x: 1, y: -2 };
     let bytes = ew_ordpack::to_vec(&point)?;
     println!("Point   : {}", hex(&bytes));

@@ -2,7 +2,7 @@
 //!
 //! 组织方式：按「类型族」分组，每组既验证往返一致，也验证**冻结下来的线格式
 //! 细节**（字节长度、错误种类）。这样一旦有人改动编码规则（例如把 `u8` 改成
-//! varint、把字段数从 `u16` 改成 varint），这里会立刻失败。
+//! varint、把 `compat` 长度头从 `u64le` 改成 varint），这里会立刻失败。
 //!
 //! 约定：所有测试都以「编码 → 解码 → 与原值比较」为主线；涉及错误的分支则断言
 //! 具体的 [`ErrorKind`]，避免错误的种类被悄悄弱化。
@@ -18,7 +18,7 @@
 //! | 可选与结果 | `Option`、`Result`、四层嵌套容器 | tag 严格性、嵌套深度计数 |
 //! | 指针与包装 | `Box`、`Rc`、`Arc`、`Cow`、`Wrapping`、`Reverse`、`Cell`、`RefCell`、锁 | 透明性、仅编码的 unsized 内容 |
 //! | 不变量类型 | `NonZero*`、`Duration`、`SystemTime`、IP / 套接字、路径、C 字符串 | 解码期重新校验 |
-//! | 健壮性 | 逐字节截断、超大长度、字段数不符、尾随字节 | 不 panic、不巨量分配 |
+//! | 健壮性 | 逐字节截断、超大长度、尾随字节 | 不 panic、不巨量分配 |
 //! | 路径一致性 | `encoded_len` 精确性、`to_vec` 与 `to_slice` 一致 | 三条编码路径行为不漂移 |
 //!
 //! # 新增测试的放置规则
@@ -26,7 +26,7 @@
 //! * **线格式**（具体字节）→ `tests/golden.rs`。那里冻结字节，改动即警报。
 //! * **类型面**（某个类型能不能往返）→ `tests/roundtrip.rs`。
 //! * **边界与错误种类**（必须精确断言 `ErrorKind`）→ 本文件。
-//! * **属性语义**（`skip` / `transparent` / `packed` / `sort` / `compat`）→
+//! * **属性语义**（`skip` / `packed` / `sort` / `compat`）→
 //!   对应专题文件（`sort.rs`、`compat.rs`）或本文件的属性用例。
 //! * **健壮性**（截断、超大长度、随机字节）→ 本文件的 Robustness 段或
 //!   `tests/fuzz_smoke.rs`。
@@ -625,6 +625,7 @@ fn non_utf8_os_string_is_rejected() {
 
 /// 递归枚举：用于验证递归类型的指纹仍可计算、且能正常往返。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 enum Tree {
     /// 叶子变体（无载荷）。
     Leaf,
@@ -673,6 +674,7 @@ fn nesting_limit_is_enforced() {
 
 /// 带 const 泛型参数的派生类型。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct FixedArray<const N: usize> {
     /// 定长字节数组（线上不写长度）。
     data: [u8; N],
@@ -695,6 +697,7 @@ fn const_generics() {
 
 /// 带类型参数的派生结构体。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct Generic<T> {
     /// 泛型字段。
     value: T,
@@ -714,6 +717,7 @@ fn generic_struct() {
 
 /// 通过 `#[ordpack(bound = "...")]` 追加额外约束的结构体。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 #[ordpack(bound = "T: Copy")]
 struct Bounded<T> {
     /// 泛型字段（额外要求 `Copy`）。
@@ -724,6 +728,7 @@ struct Bounded<T> {
 ///
 /// 用于在 `ew_ordpack` 被重命名引入时仍能生成正确的路径。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 #[ordpack(crate = "ew_ordpack")]
 struct WithCrate {
     /// 单个字段，便于核对字节。
@@ -732,6 +737,7 @@ struct WithCrate {
 
 /// 字段重命名：仅用于诊断信息，不影响字节。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct Renamed {
     /// 声明为 `value`，但 `rename` 只改变错误信息里的字段名。
     #[ordpack(rename = "wire_name_is_not_written")]
@@ -740,7 +746,7 @@ struct Renamed {
 
 /// 容器级属性的行为验证：`bound` / `crate` 不影响线格式，`rename` 不产生字节。
 ///
-/// `Renamed { value: 7 }` 的字节是 `01 00 07`（字段数 2 字节 + varint 7），
+/// `Renamed { value: 7 }` 的字节是 `07`（packed 无字段数头，直接是 varint 7），
 /// 与没有 `rename` 时完全相同——这条断言正是「零字段元数据」的直接证据。
 #[test]
 fn attributes() {
@@ -748,10 +754,7 @@ fn attributes() {
     assert_eq!(roundtrip(&WithCrate { value: 7 }), WithCrate { value: 7 });
 
     // 重命名只影响诊断信息，字节不变。
-    assert_eq!(
-        ew_ordpack::to_vec(&Renamed { value: 7 }).unwrap(),
-        vec![1, 0, 7]
-    );
+    assert_eq!(ew_ordpack::to_vec(&Renamed { value: 7 }).unwrap(), vec![7]);
 }
 
 // ---------------------------------------------------------------------------
@@ -766,9 +769,7 @@ fn attributes() {
 // 2. **超大长度前缀**：声明 40 亿元素但只给 5 字节输入。防线是
 //    `read_seq_len` / `read_bytes` 的「长度 vs 剩余字节」校验，因此不会真的
 //    分配 40 亿个元素。
-// 3. **字段数不符**：声明 9 个字段但类型只有 2 个。严格模式必须报
-//    `FieldCount`，绝不能「尽力解析」。
-// 4. **尾随字节**：`from_slice` 要求输入被完整消费，多余字节报
+// 3. **尾随字节**：`from_slice` 要求输入被完整消费，多余字节报
 //    `TrailingBytes`；需要允许多条记录串接时改用 `from_slice_prefix`。
 //
 // 断言方式的选择：截断测试只断言 `is_err()`（不同截断点命中不同检查点），
@@ -776,6 +777,7 @@ fn attributes() {
 
 /// 用于截断测试的复合结构体：覆盖多种字段编码。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct Complex {
     /// 多字节 varint。
     a: u64,
@@ -828,33 +830,6 @@ fn oversized_lengths_are_rejected() {
     ])
     .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
-}
-
-/// 字段数多于声明时必须拒绝（严格模式不支持「忽略未知尾部字段」）。
-///
-/// 若允许忽略，旧解码器就会静默丢弃新版本追加的数据，从而掩盖版本不兼容；
-/// 需要「跳过未知尾部」的场景应显式使用 `#[ordpack(compat)]`。
-#[test]
-fn field_count_mismatch_is_rejected() {
-    /// 两个字段的结构体。
-    #[derive(Encode, Decode, PartialEq, Debug)]
-    struct Pair {
-        /// 第一个字段。
-        a: u8,
-        /// 第二个字段。
-        b: u8,
-    }
-
-    // 声明字段数为 9，实际类型只有 2 个字段。
-    assert_eq!(
-        ew_ordpack::from_slice::<Pair>(&[0x09, 0x00])
-            .unwrap_err()
-            .kind(),
-        ErrorKind::FieldCount {
-            got: 9,
-            expected: 2
-        }
-    );
 }
 
 /// 尾随字节必须被 `from_slice` 拒绝，而 `from_slice_prefix` 只消费自己的部分。
@@ -927,6 +902,7 @@ mod raw_u32 {
 
 /// 使用自定义编解码器的结构体。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct WithCustom {
     /// 采用 `raw_u32`（固定 4 字节），因此整个类型的 `encoded_len` 不可预计算。
     #[ordpack(with = "raw_u32")]

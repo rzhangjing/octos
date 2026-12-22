@@ -1,6 +1,6 @@
 # ew_ordpack
 
-**编译期 schema 驱动的二进制序列化：线格式里没有任何字段元数据，只有 2 字节的字段个数。**
+**编译期 schema 驱动的二进制序列化：每个类型显式选择 `packed`（无头部）或 `compat`（字段数 + 8 字节长度头），线格式里不写字段名或字段 ID。**
 
 [用户手册](docs/manual.md) · [设计文档](docs/design.md) · [基准](examples/bench.rs)
 
@@ -8,6 +8,7 @@
 use ew_ordpack::{Decode, Encode};
 
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct User {
     id: u64,
     name: String,
@@ -17,21 +18,21 @@ struct User {
 let user = User { id: 1, name: "ab".into(), active: true };
 let bytes = ew_ordpack::to_vec(&user).unwrap();
 
-// 03 00 | 01 | 02 61 62 | 01
-// 字段数   id    "ab"    active
+// 01 | 02 61 62 | 01
+// id    "ab"    active
 let decoded: User = ew_ordpack::from_slice(&bytes).unwrap();
 assert_eq!(decoded, user);
 ```
 
 ## 设计要点
 
-- **不写字段名、不写字段 ID**：结构体头部只有 `u16le(字段个数)`，字段按声明顺序排列。
+- **不写字段名、不写字段 ID**：`packed` 结构体直接把字段按声明顺序写出，没有任何头部；`compat` 结构体在字段前写 `u16le(字段数)` 和 `u64le(负载长度)`。
 - **解码全靠类型定义**：没有运行期形状表、没有 visitor，全部单态化后被 LLVM 内联。
-- **唯一的安全演进方式：尾部追加字段**。旧数据解码到新类型时，缺失字段用 `#[ordpack(default)]` 补齐。
+- **唯一的安全演进方式：在 `compat` 结构体的尾部追加字段**。旧数据解码到新类型时，缺失字段用 `#[ordpack(default)]` 补齐；新数据解码到旧类型时，旧类型按长度跳过未知尾部。`packed` 布局固定，不支持字段演进。
 - **零拷贝**：`&'de str` / `&'de [u8]` 直接借用输入切片。
 - **默认零 `unsafe`**；`no_std` 可用（core-only 或 +alloc）。
 
-## 线格式（v1）
+## 线格式（v3）
 
 | Rust 类型 | 编码 |
 |---|---|
@@ -45,38 +46,49 @@ assert_eq!(decoded, user);
 | `Vec<T>` / `&[T]` | `varint(len)` + 元素 |
 | `[T; N]` | 元素（无长度） |
 | `Option` / `Result` | 1 字节 tag |
-| 结构体 | `u16le(字段数)` + 字段（声明顺序） |
-| 枚举 | `varint(变体号)` + `[u16le(字段数) + 字段]` |
-| newtype / `#[ordpack(transparent)]` | 透明，无字段数 |
+| 结构体（`packed`） | 字段按声明顺序，无头部 |
+| 结构体（`compat`） | `u16le(字段数)` + `u64le(负载长度)` + 字段 |
+| 枚举（`packed`） | `varint(变体号)` + 该变体的字段；unit 变体只有 tag |
+
+每个派生结构体和枚举都必须显式选择 `packed` 或 `compat`；枚举只能使用 `packed`，`compat` 仅支持结构体。`#[ordpack(transparent)]` 已移除，newtype 也必须选择一种模式。
+
+当前 `FORMAT_VERSION` 为 3。v2 把 `compat` 的负载长度从 varint 改为固定 8 字节小端 `u64`；v3 移除了默认字段数模式和 `transparent`，并把枚举限定为 `packed`。旧数据与旧指纹都不兼容，需要迁移或保留旧读取器。
 
 ## 属性
 
 ```rust
 #[derive(Encode, Decode)]
+#[ordpack(compat)]
 struct Config {
     id: u64,
     #[ordpack(default)]              // 旧数据缺这个字段时用 Default 补齐
     retries: u32,
-    #[ordpack(skip)]                 // 不编码、不计入字段数
+    #[ordpack(skip)]                 // 不编码，解码用默认值
     cache: Option<String>,
+}
+
+#[derive(Encode, Decode)]
+#[ordpack(packed)]
+struct Timestamped {
     #[ordpack(with = "chrono_codec")] // 自定义字段编解码
     timestamp: MyTime,
 }
 
 #[derive(Encode, Decode)]
+#[ordpack(packed)]
 enum Event {
     Tick,
     #[ordpack(tag = 7)]              // 钉死变体号
     Key(u32),
-    Resize { w: u16, h: u16 },      // 变体内部也带字段数
+    Resize { w: u16, h: u16 },
 }
 
 #[derive(Encode, Decode)]
-#[ordpack(packed)]                   // 不写字段数：版本锁定，最省最快
+#[ordpack(packed)]                   // 无头部：布局固定，最省最快
 struct Header { magic: u32, version: u16 }
 
 #[derive(Encode, Decode)]
-#[ordpack(compat)]                   // 额外写负载长度：新数据可被旧类型解码
+#[ordpack(compat)]                   // 写字段数与 8 字节负载长度：新数据可被旧类型解码
 struct Record {
     id: u64,
     #[ordpack(default)]
@@ -84,34 +96,38 @@ struct Record {
 }
 
 #[derive(Encode, Decode)]
+#[ordpack(packed)]
 struct Registry {
     #[ordpack(sort)]                 // 按编码后的键排序，输出与哈希顺序无关
     entries: HashMap<String, u64>,
 }
 ```
 
-完整清单：`default`、`skip`、`with`、`tag`、`transparent`、`packed`、`compat`、`sort`、`rename`、`bound`、`crate`。
+完整清单：容器级 `crate`、`packed`、`compat`、`bound`、`rename`（当前仅解析，不生效）；字段级 `skip`、`default`、`default = "path"`、`with`、`rename`、`sort`；变体级 `tag`、`rename`。`compat` 不能包含 `with` 字段。
 
 ## 性能
 
-`cargo run --release --example bench`（x86_64，release + thin LTO，多轮中位）：
+`cargo run --release --example bench`（x86_64，release + thin LTO，多轮本机运行的代表值）：
 
 | 负载 | 大小 | encode | decode |
 |---|---|---|---|
-| `Point { i32, i32 }` | 4 B | **1.2 ns** | **4.3 ns** |
-| `Point`（`#[ordpack(packed)]`，无字段计数） | 2 B | 1.0 ns | 4.1 ns |
-| `User { u64, String, bool, f64 }` | 22 B | 3.0 ns | 29.8 ns |
-| `Vec<u32>` × 1000 | 1874 B | 2.9 GB/s | 1.0 GB/s |
-| `Vec<u8>` × 1 KiB | 1026 B | 44 GB/s | 1.6 GB/s |
-| `Bytes<Vec<u8>>` × 1 KiB | 1026 B | 124 GB/s | **29 GB/s** |
-| `Bytes<Vec<u8>>` × 64 KiB | 65539 B | 69 GB/s | **3.8 GB/s** |
-| `Point`（bincode 2 对照） | 2 B | 1.3 ns | 5.6 ns |
-| `Point`（无检查手写） | 4 B | 1.4 ns | 1.6 ns |
+| `Point` | 2 B | **1.1 ns** | **4.1 ns** |
+| `User` | 20 B | 3.0 ns | 37.3 ns |
+| `User`（`compat`） | 30 B | 3.5 ns | 33.9 ns |
+| `Vec<Point>` × 1000 | 3873 B | 1627 MB/s | 1082 MB/s |
+| `Vec<u32>` × 1000 | 1874 B | 2863 MB/s | 1007 MB/s |
+| `Vec<u8>` × 1 KiB | 1026 B | 55646 MB/s | 1573 MB/s |
+| `Bytes<Vec<u8>>` × 1 KiB | 1026 B | 95424 MB/s | **28546 MB/s** |
+| `Bytes<Vec<u8>>` × 64 KiB | 65539 B | 71876 MB/s | **23608 MB/s** |
+| `Point`（bincode 2 对照） | 2 B | 3.4 ns | 6.7 ns |
+| `Point`（无检查手写） | 2 B | 1.6 ns | 1.6 ns |
 
-- 编码 **0.92×** bincode 2（略快），解码 **0.72×**（快约 30%）。
-- 与无检查手写相比：编码 **0.85×**（更快），解码 2.5×（差在 `Result` 传播与边界检查）。
-- `packed` 版本与 bincode 同样是 2 字节：编码 0.81×、解码 0.84×。
-- 二进制 blob 用 `Bytes<T>`：解码比 `Vec<u8>` 快 7–16 倍（小对象更明显）。
+`Point` 与 `User` 使用 `packed`，`User (compat)` 使用 `compat`。
+
+- 编码 **0.31×** bincode 2，解码 **0.61×**（快约 39%）。
+- 与无检查手写相比：编码 **0.65×**（更快），解码 2.54×（差在 `Result` 传播与边界检查）。
+- `Point` 现在是 `packed` 布局，2 字节，与 bincode 2 同字节数；`compat` 结构体额外带 10 字节头部（2 字节字段数 + 8 字节长度）。
+- 二进制 blob 用 `Bytes<T>`：解码比 `Vec<u8>` 快约 18 倍（1 KiB）。
 - 需要再压编码时可用 `unchecked` feature + `to_slice_unchecked`（约再快 25%，但需保证缓冲区足够大）。
 
 ## 性能技巧
@@ -151,6 +167,8 @@ let second: Row = decoder.decode()?;  // 剩下的仍在缓冲区里
 ## 当前限制
 
 - `compat` 目前只支持结构体（枚举会编译报错）。
+- `compat` 每个结构体在 `u16le(字段数)` 之后固定多 8 字节 `u64le` 负载长度；`packed` 没有头部，但布局固定、不能演进。
+- newtype（单字段元组结构体）不再自动透明，必须显式使用 `packed` 或 `compat`；`#[ordpack(transparent)]` 是编译错误。
 - 字段重排 / 中间插入 = 破坏性变更；请用 `FINGERPRINT` 或 golden test 守住。
 - `HashMap` / `HashSet` 默认按哈希顺序输出；需要确定性时加 `#[ordpack(sort)]` 或改用 `BTreeMap`。
 - `Path` / `OsStr` 仅支持 UTF-8。
@@ -190,14 +208,12 @@ cargo run --release --example bench -- --save ci/baseline.json   # 更新快照
 
 | 比值 | 实测 | 预算 |
 |---|---|---|
-| `point_enc_vs_hand` | 0.85× | ≤ 1.50 |
-| `point_dec_vs_hand` | 2.5× | ≤ 4.00 |
-| `point_enc_vs_bincode` | 0.92× | ≤ 1.50 |
-| `point_dec_vs_bincode` | 0.72× | ≤ 1.20 |
-| `packed_point_enc_vs_bincode` | 0.81× | ≤ 1.20 |
-| `packed_point_dec_vs_bincode` | 0.84× | ≤ 1.20 |
-| `bytes_1k_dec_speedup` | 16× | ≥ 5.0 |
-| `bytes_64k_dec_speedup` | 7× | ≥ 1.5 |
+| `point_enc_vs_hand` | 0.65× | ≤ 1.50 |
+| `point_dec_vs_hand` | 2.54× | ≤ 4.00 |
+| `point_enc_vs_bincode` | 0.31× | ≤ 1.50 |
+| `point_dec_vs_bincode` | 0.61× | ≤ 1.20 |
+| `bytes_1k_dec_speedup` | 18.36× | ≥ 5.0 |
+| `bytes_64k_dec_speedup` | 7.15× | ≥ 1.5 |
 
 调整预算时改 `ci/budgets.txt`，并在 PR 中说明原因。
 
@@ -215,7 +231,7 @@ cargo run --release --example bench -- --save ci/baseline.json   # 更新快照
 ## 测试
 
 ```bash
-cargo test                                                 # 85 个测试
+cargo test                                                 # 90 个测试
 cargo test --features unchecked                            # +1
 cargo build --no-default-features --features derive        # core-only
 cargo build --no-default-features --features alloc,derive  # no_std + alloc

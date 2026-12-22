@@ -31,6 +31,7 @@ use ew_ordpack::{Decode, Encode};
 
 /// 覆盖多种字段类型的载荷：varint、字符串、字节向量。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct Payload {
     /// 多字节 varint 字段。
     id: u64,

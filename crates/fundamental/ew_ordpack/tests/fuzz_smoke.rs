@@ -36,6 +36,7 @@ use ew_ordpack::{Decode, Encode};
 
 /// 结构复杂的载荷：覆盖标量、字符串、布尔、序列、元组与映射。
 #[derive(Encode, Decode, Clone, PartialEq, Debug)]
+#[ordpack(packed)]
 struct Payload {
     /// 多字节 varint。
     id: u64,
@@ -68,6 +69,7 @@ struct CompatPayload {
 
 /// 递归枚举：让随机输入能构造出较深的嵌套。
 #[derive(Encode, Decode, Clone, PartialEq, Debug)]
+#[ordpack(packed)]
 enum Message {
     /// 无载荷。
     Quit,

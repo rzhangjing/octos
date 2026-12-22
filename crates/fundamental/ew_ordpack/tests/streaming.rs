@@ -42,6 +42,7 @@ use ew_ordpack::{Decode, DecodeOwned, Encode, ErrorKind, StreamDecoder};
 
 /// 流式测试用的记录类型。
 #[derive(Encode, Decode, Clone, PartialEq, Debug)]
+#[ordpack(packed)]
 struct User {
     /// 记录 ID。
     id: u64,
@@ -53,6 +54,7 @@ struct User {
 
 /// 递归枚举，用于验证流式解码同样支持嵌套结构。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 enum Message {
     /// 无载荷变体。
     Quit,

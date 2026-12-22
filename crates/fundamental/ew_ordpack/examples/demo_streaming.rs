@@ -38,6 +38,7 @@ use ew_ordpack::{Decode, Encode, ErrorKind, StreamDecoder};
 
 /// 被流式写入的记录类型。
 #[derive(Encode, Decode, PartialEq, Debug)]
+#[ordpack(packed)]
 struct Row {
     /// 行号。
     id: u32,

@@ -2,14 +2,16 @@
 //!
 //! 由 schema 驱动的二进制序列化框架，**在线格式中不携带任何字段元数据**。
 //!
-//! 结构体的线格式为 `u16le(字段数)`，随后按声明顺序依次写入各字段。字段名与字段编号
-//! 永远不会写入字节流；解码器完全依据类型定义还原布局。因此类型自身就是 schema，
-//! 字节流只保存值本身。
+//! 每个派生类型必须显式选择 `#[ordpack(packed)]` 或 `#[ordpack(compat)]`。
+//! `packed` 按声明顺序直接写字段，`compat` 额外写字段数与 8 字节负载长度；
+//! 枚举只能使用 `packed`。字段名与字段编号永远不会写入字节流；解码器完全依据
+//! 类型定义还原布局。
 //!
 //! ```no_run
 //! use ew_ordpack::{Decode, Encode};
 //!
 //! #[derive(Encode, Decode)]
+//! #[ordpack(packed)]
 //! struct User {
 //!     id: u64,
 //!     name: String,
@@ -18,11 +20,11 @@
 //!
 //! let user = User { id: 1, name: "ab".into(), active: true };
 //! let bytes = ew_ordpack::to_vec(&user).unwrap();
-//! // 03 00 | 01 | 02 61 62 | 01
+//! // 01 | 02 61 62 | 01
 //! let decoded: User = ew_ordpack::from_slice(&bytes).unwrap();
 //! ```
 //!
-//! ## 线格式（v1）
+//! ## 线格式（v3）
 //!
 //! | Rust 类型 | 编码方式 |
 //! |---|---|
@@ -36,8 +38,9 @@
 //! | `Vec<T>` / `&[T]` | `varint(len)` + 各元素 |
 //! | `[T; N]` | 仅元素，不写长度 |
 //! | `Option<T>` | `0x00` / `0x01` + `T` |
-//! | 结构体 | `u16le(字段数)` + 各字段 |
-//! | 枚举 | `varint(变体 tag)` + `[u16le(字段数) + 各字段]` |
+//! | 结构体（`packed`） | 各字段顺序拼接，无头部 |
+//! | 结构体（`compat`） | `u16le(字段数)` + `u64le(负载长度)` + 各字段 |
+//! | 枚举（`packed`） | `varint(变体 tag)` + 该变体各字段 |
 //!
 //! 哈希表 / 哈希集合的迭代顺序不稳定，因此逐字节可复现的输出仅对确定性容器
 //! （`BTreeMap`、`BTreeSet`）成立；`HashMap` / `HashSet` 需要确定性字节时
@@ -46,8 +49,8 @@
 //! ## 设计要点
 //!
 //! * **零字段元数据**：不写字段名、不写字段 id，节省空间但要求收发双方 schema 一致；
-//!   版本兼容依赖 [`Encode::FINGERPRINT`] 校验、尾字段 `#[ordpack(default)]` 补齐，
-//!   或 `#[ordpack(compat)]` 的长度前缀模式。
+//!   版本兼容由 `#[ordpack(compat)]` 提供的字段数与长度头支持；`packed` 的布局
+//!   是固定的，不能演进。两种模式都提供 [`Encode::FINGERPRINT`] 用于加载期校验。
 //! * **两级防护**：解码器对长度前缀做「与剩余字节数比较」的校验、对嵌套深度做
 //!   [`MAX_DEPTH`] 限制，避免恶意输入触发巨额预分配或栈溢出。
 //! * **零拷贝**：借用型目标（`&'de str`、`&'de [u8]`）直接指向输入缓冲区，
@@ -77,7 +80,11 @@ mod impls;
 ///
 /// 该常量会参与 [`fingerprint`] 的计算，因此任何线格式变更都会让已存储的
 /// 指纹全部失效，从而在加载阶段就能发现「旧数据 + 新编码器」这种不匹配。
-pub const FORMAT_VERSION: u8 = 1;
+///
+/// v2：`compat` 的负载长度由 varint 改为固定 8 字节小端 `u64`。
+/// v3：删除默认字段数模式和 transparent，只保留 `packed` / `compat`；
+/// 枚举只能使用 `packed`。
+pub const FORMAT_VERSION: u8 = 3;
 
 /// 解码器允许的最大嵌套深度。
 ///
@@ -137,7 +144,7 @@ pub enum ErrorKind {
         /// 允许的最大 tag。
         max: u8,
     },
-    /// 结构体或变体的字段数与预期不符。
+    /// 字段数与预期不符（保留用于兼容性错误诊断）。
     FieldCount {
         /// 实际读到的字段数。
         got: u16,
@@ -611,12 +618,20 @@ impl<W: Writer> Encoder<W> {
         Ok(())
     }
 
-    /// 写入定长小端 `u16`（用于结构体 / 变体的字段数）。
+    /// 写入定长小端 `u16`（用于 `compat` 结构体的字段数）。
     ///
     /// 字段数固定用 2 字节而非 varint：结构体头部长度因此恒定，解码时可以
     /// 无条件读 2 字节，派生代码更简单也更快。
     #[inline]
     pub fn write_u16(&mut self, value: u16) -> Result<(), Error> {
+        self.put(&value.to_le_bytes())
+    }
+
+    /// 写入定长小端 `u64`（用于 `compat` 的负载长度）。
+    ///
+    /// 普通 `u64` 字段仍使用 varint 编码；本方法只提供固定宽度写入。
+    #[inline]
+    pub fn write_u64_le(&mut self, value: u64) -> Result<(), Error> {
         self.put(&value.to_le_bytes())
     }
 
@@ -710,7 +725,7 @@ impl<W: Writer> Encoder<W> {
         self.write_varint(len as u64)
     }
 
-    /// 写入结构体 / 变体的字段数。
+    /// 写入 `compat` 结构体的字段数。
     #[inline]
     pub fn write_field_count(&mut self, count: u16) -> Result<(), Error> {
         self.write_u16(count)
@@ -805,11 +820,22 @@ impl<'de, R: Reader<'de>> Decoder<'de, R> {
             .map_err(|err| err.with_offset(self.reader.position() as u32))
     }
 
-    /// 读取定长小端 `u16`（字段数）。
+    /// 读取定长小端 `u16`（`compat` 结构体的字段数）。
     #[inline]
     pub fn read_u16(&mut self) -> Result<u16, Error> {
         let bytes = self.read_exact(2)?;
         Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
+    /// 读取定长小端 `u64`（用于 `compat` 的负载长度）。
+    ///
+    /// 普通 `u64` 字段仍使用 varint 解码；本方法只读取固定宽度头部。
+    #[inline]
+    pub fn read_u64_le(&mut self) -> Result<u64, Error> {
+        let bytes = self.read_exact(8)?;
+        Ok(u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]))
     }
 
     /// 读取无符号 LEB128 变长整数。
@@ -965,7 +991,7 @@ impl<'de, R: Reader<'de>> Decoder<'de, R> {
         core::str::from_utf8(bytes).map_err(|_| self.err(ErrorKind::InvalidUtf8))
     }
 
-    /// 读取结构体 / 变体的字段数。
+    /// 读取 `compat` 结构体的字段数。
     #[inline]
     pub fn read_field_count(&mut self) -> Result<u16, Error> {
         self.read_u16()
@@ -1267,6 +1293,7 @@ where
 /// use ew_ordpack::{Decode, Encode, StreamDecoder};
 ///
 /// #[derive(Encode, Decode)]
+/// #[ordpack(packed)]
 /// struct Row { id: u32, name: String }
 ///
 /// let mut bytes = ew_ordpack::to_vec(&Row { id: 1, name: "a".into() }).unwrap();
