@@ -227,7 +227,7 @@ chart_core = { path = "../chart/chart_core" }
 chart_host = { path = "../chart/chart_host" }
 chart_protocol = { path = "../chart/chart_protocol" }
 chart_spec = { path = "../chart/chart_spec" }
-visual_assets = { path = "../fundamental/visual_assets" }
+visual_assets_gpui = { path = "../fundamental/visual_assets_gpui" }
 ew_gis_control = { path = "../fundamental/ew_gis_control" }
 ui_prompt = { path = "../desktop/crates/ui_prompt" }
 url = { version = "2.2" }

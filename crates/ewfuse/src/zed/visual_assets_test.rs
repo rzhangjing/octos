@@ -1,88 +1,25 @@
-//! `Help > Visual Assets Test`: preview the Rust visual-assets component
-//! library in a WebView window.
+//! `Help > Visual Assets Test`: open the native GPUI visual-assets gallery.
 //!
-//! The component library renders self-contained HTML/SVG, so this window only
-//! has to write `index.html` to a cache directory and hand that directory to
-//! `chart_host`'s local static server. The window has no project dependency and
-//! can be opened before any workspace exists.
+//! The gallery is the client-side adapter of the `visual_assets` Rust library.
+//! It renders the generated SVG assets with GPUI's SVG renderer, so this window
+//! does not use a WebView, a browser, or Node.js.
 //!
-//! WebView2 must not be created directly inside the menu action callback; the
-//! action uses [`open_later`], matching the ECharts test window.
+//! Set `ZED_VISUAL_ASSETS_TEST_OPEN=1` to open on startup and optionally
+//! `ZED_VISUAL_ASSETS_TEST_TAB=scene` to choose the initial gallery tab.
 
-use std::path::Path;
 use std::time::Duration;
 
-use anyhow::Result;
-use chart_host::ChartHost;
 use gpui::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, div, px, size,
+    App, AppContext as _, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, px, size,
 };
-
-/// Cache subdirectory that holds the generated page.
-const DEMO_DIR: &str = "visual-assets-demo";
+use visual_assets_gpui::{GallerySection, VisualAssetsGallery};
 
 /// `ZED_VISUAL_ASSETS_TEST_OPEN` — open the window at startup for verification.
 pub const ENV_OPEN: &str = "ZED_VISUAL_ASSETS_TEST_OPEN";
+/// `ZED_VISUAL_ASSETS_TEST_TAB` — start on a specific gallery tab, e.g. `scene`.
+pub const ENV_TAB: &str = "ZED_VISUAL_ASSETS_TEST_TAB";
 
-struct VisualAssetsTestView {
-    host: Option<Entity<ChartHost>>,
-    error: Option<String>,
-}
-
-impl VisualAssetsTestView {
-    fn new(window: &mut Window, cx: &mut App) -> Self {
-        match Self::build(window, cx) {
-            Ok(host) => Self {
-                host: Some(host),
-                error: None,
-            },
-            Err(error) => {
-                log::error!("[visual-assets-test] failed to create view: {error:#}");
-                Self {
-                    host: None,
-                    error: Some(format!("{error:#}")),
-                }
-            }
-        }
-    }
-
-    fn build(window: &mut Window, cx: &mut App) -> Result<Entity<ChartHost>> {
-        let directory = paths::temp_dir().join(DEMO_DIR);
-        write_demo_page(&directory)?;
-        let host = ChartHost::new_local(window, cx, &directory, &[])?;
-        Ok(cx.new(|_| host))
-    }
-}
-
-impl Render for VisualAssetsTestView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let content = if let Some(host) = &self.host {
-            div().size_full().child(host.clone())
-        } else {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_6()
-                .text_color(gpui::rgb(0xff6b7d))
-                .child(
-                    self.error
-                        .clone()
-                        .unwrap_or_else(|| "Visual assets test unavailable".into()),
-                )
-        };
-        div().size_full().bg(gpui::rgb(0x04172d)).child(content)
-    }
-}
-
-fn write_demo_page(directory: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(directory)?;
-    std::fs::write(directory.join("index.html"), visual_assets::demo_page())
-}
-
-/// Delay WebView creation until the menu event handler has returned.
+/// Delay creation until the menu event handler has returned.
 pub fn open_later(cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor()
@@ -93,7 +30,7 @@ pub fn open_later(cx: &mut App) {
     .detach();
 }
 
-/// Open or focus the visual-assets test window.
+/// Open or focus the visual-assets gallery window.
 pub fn open(cx: &mut App) {
     if cx.try_global::<theme::GlobalTheme>().is_none() {
         log::info!("[visual-assets-test] waiting for the theme before opening the window");
@@ -115,7 +52,7 @@ pub fn open(cx: &mut App) {
     if let Some(existing) = cx
         .windows()
         .into_iter()
-        .find_map(|window| window.downcast::<VisualAssetsTestView>())
+        .find_map(|window| window.downcast::<VisualAssetsGallery>())
     {
         if let Err(error) = existing.update(cx, |_, window, _| window.activate_window()) {
             log::warn!("[visual-assets-test] could not focus the window: {error}");
@@ -134,9 +71,17 @@ pub fn open(cx: &mut App) {
         focus: true,
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| {
-        let view = VisualAssetsTestView::new(window, cx);
-        cx.new(|_| view)
+    let initial_section = std::env::var(ENV_TAB)
+        .ok()
+        .and_then(|key| GallerySection::from_key(&key));
+    match cx.open_window(options, move |_window, cx| {
+        cx.new(move |_| {
+            let mut gallery = VisualAssetsGallery::new();
+            if let Some(section) = initial_section {
+                gallery.select_section(section);
+            }
+            gallery
+        })
     }) {
         Ok(_) => log::info!("[visual-assets-test] window opened"),
         Err(error) => log::error!("[visual-assets-test] could not open the window: {error}"),

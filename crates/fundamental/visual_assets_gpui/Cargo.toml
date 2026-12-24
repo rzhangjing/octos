@@ -1,0 +1,16 @@
+[package]
+name = "visual_assets_gpui"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+description = "GPUI native client adapter for the visual_assets component library"
+
+[dependencies]
+gpui = { package = "gpui-pre", path = "../../gpui-pre", default-features = false, features = ["profiler", "stacker"] }
+visual_assets = { path = "../visual_assets" }
+visual_assets_gpu = { path = "../visual_assets_gpu" }
+
+[lints]
+workspace = true
