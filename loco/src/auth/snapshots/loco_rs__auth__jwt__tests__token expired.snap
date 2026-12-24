@@ -1,0 +1,7 @@
+---
+source: src/auth/jwt.rs
+expression: jwt.validate(&token)
+---
+Err(
+    ExpiredSignature,
+)
