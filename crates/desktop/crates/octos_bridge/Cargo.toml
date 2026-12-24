@@ -20,6 +20,7 @@ anyhow = { version = "1.0.86" }
 eyre = "0.6"
 async-trait = { version = "0.1" }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+tempfile = { workspace = true }
 octos-core = { path = "../../../octos-core" }
 octos-agent = { path = "../../../octos-agent", default-features = false }
 octos-llm = { path = "../../../octos-llm", default-features = false }

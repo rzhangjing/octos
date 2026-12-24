@@ -6,7 +6,8 @@
 //!
 //! 说明：
 //! * provider 由 `provider::build_provider`（K2）注入；
-//! * 记忆库用 `EpisodeStore::in_memory()`，不落盘（后续按设置决定是否持久化）；
+//! * 记忆库用临时目录打开 `EpisodeStore`，会话结束后随目录清理，
+//!   不影响已有的持久化历史。
 //! * 工具注册表当前为空（工具启用属于 P3/P4 的权限设计）。
 
 use std::path::PathBuf;
@@ -55,8 +56,12 @@ pub fn spawn_run_with_tools(
 ) -> AgentRun {
     let (sender, events) = mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
-        let memory =
-            Arc::new(EpisodeStore::in_memory().map_err(|error| format!("episode store: {error}"))?);
+        let memory_dir = tempfile::tempdir().map_err(|error| format!("episode store: {error}"))?;
+        let memory = Arc::new(
+            EpisodeStore::open(memory_dir.path())
+                .await
+                .map_err(|error| format!("episode store: {error}"))?,
+        );
         let agent = Agent::new(AgentId("ewfuse".to_string()), provider, tools, memory)
             .with_reporter(Arc::new(ChannelReporter { sender }));
 

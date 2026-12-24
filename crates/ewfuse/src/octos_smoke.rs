@@ -6,8 +6,6 @@
 //!
 //! 两者都由环境变量触发，默认不影响正常启动。
 
-use std::sync::Arc;
-
 pub fn run() -> anyhow::Result<()> {
     let runtime = runtime()?;
 
@@ -20,16 +18,21 @@ pub fn run() -> anyhow::Result<()> {
             octos_core::TaskContext::default(),
         );
         let tools = octos_agent::tools::ToolRegistry::new();
-        let store = octos_memory::EpisodeStore::in_memory().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let store_dir =
+            std::env::temp_dir().join(format!("ewfuse-octos-smoke-{}", std::process::id()));
+        let store = octos_memory::EpisodeStore::open(&store_dir)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         let summary = format!(
-            "octos smoke ok: task_id={:?} kind=custom tools={} store=in_memory",
+            "octos smoke ok: task_id={:?} kind=custom tools={} store=tempdir",
             task.id,
             tools.len()
         );
         log::info!("{summary}");
         eprintln!("{summary}");
-        let _ = Arc::new(store);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&store_dir);
         Ok::<_, anyhow::Error>(())
     })
 }
