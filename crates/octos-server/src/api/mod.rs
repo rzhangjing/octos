@@ -79,7 +79,6 @@ pub mod usage;
 pub mod user_admin;
 pub(crate) use octos_ext_voice::voice_turn;
 pub use octos_ext_voice::voices;
-pub(crate) use octos_ext_voice::volcano_ws;
 pub mod webhook_proxy;
 pub mod ws_slash;
 

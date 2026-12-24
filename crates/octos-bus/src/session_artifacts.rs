@@ -707,6 +707,7 @@ pub fn store_delivered_copies_for_message(
 /// Copy each file into `artifact_dir` unless it is already inside it, reusing
 /// a byte-identical earlier copy of the same name. Returns the path to use for
 /// each input (the input itself when it cannot be copied).
+#[allow(dead_code)]
 pub(crate) fn copy_into_artifact_dir(artifact_dir: &Path, media: &[String]) -> Vec<String> {
     if let Err(error) = std::fs::create_dir_all(artifact_dir) {
         warn!(
@@ -777,6 +778,7 @@ fn sanitize_artifact_name(path: &Path) -> String {
     name.replace(['/', '\\', '\0'], "_")
 }
 
+#[allow(dead_code)]
 fn find_matching_artifact_copy(
     artifact_dir: &Path,
     source: &Path,

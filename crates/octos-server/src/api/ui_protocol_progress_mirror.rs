@@ -4,12 +4,6 @@
 //! (SLIM R9, T-1184); kept as its own small module so the 1500-line
 //! ledger file does not grow past the CI file-size budget.
 
-use std::sync::Arc;
-
-use octos_agent::ProgressReporter;
-use octos_core::SessionKey;
-use octos_ui_protocol::ui_protocol::{ToolProgressEvent, TurnId, UiNotification};
-
 use super::ui_protocol_ledger::UiProtocolLedger;
 
 /// Turn reporter decorator that mirrors `ProgressEvent::ToolProgress` onto

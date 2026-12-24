@@ -72,8 +72,11 @@ pub enum GoalSubcommand {
 // ([`GoalStatusView`]) so the two modes can never diverge.
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use serde::Deserialize;
+use serde::Serialize;
 
+#[cfg(unix)]
 #[derive(Debug, Serialize, Deserialize)]
 struct GoalOperatorControlRequest {
     method: String,
@@ -84,6 +87,7 @@ struct GoalOperatorControlRequest {
     reason: String,
 }
 
+#[cfg(unix)]
 impl GoalOperatorControlRequest {
     #[cfg(feature = "api")]
     fn action_target_status(&self) -> &str {
@@ -95,6 +99,7 @@ impl GoalOperatorControlRequest {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Serialize, Deserialize)]
 struct GoalOperatorControlResponse {
     ok: bool,
@@ -130,7 +135,9 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
     }
 }
 
+#[cfg(unix)]
 const GOAL_OPERATOR_CONTROL_SOCKET: &str = ".octos-goal-control.sock";
+#[cfg(unix)]
 const GOAL_OPERATOR_TRANSITION_METHOD: &str = "session/goal/operator_transition";
 
 /// `sun_path` capacity for a bound unix socket. The terminating NUL is not

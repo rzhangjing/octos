@@ -111,6 +111,7 @@ impl SessionManager {
     /// Enumerate a destructive scope without the tolerant sidebar loader.
     /// A base key includes idle topics in both layouts. Enumeration/read errors
     /// propagate before deleting any of the discovered transcripts.
+    #[allow(dead_code)]
     pub(crate) async fn mutation_scope_keys(
         &self,
         requested: &[SessionKey],

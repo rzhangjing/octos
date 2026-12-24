@@ -6,6 +6,7 @@
 /// auto-detection panic when both `ring` and `aws-lc-rs` are present.
 /// `label` names the channel in the error message.
 #[cfg(any(feature = "feishu", feature = "wecom-bot"))]
+#[allow(deprecated)] // The ring provider is pinned for standalone channel builds.
 pub(crate) fn make_tls_connector(label: &str) -> eyre::Result<tokio_tungstenite::Connector> {
     use eyre::WrapErr;
     use std::sync::Arc;

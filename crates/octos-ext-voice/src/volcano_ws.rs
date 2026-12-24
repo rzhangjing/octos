@@ -31,6 +31,7 @@ const WS_ENDPOINT: &str = "wss://openspeech.bytedance.com/api/v1/tts/ws_binary";
 /// Build an explicit rustls TLS connector (ring provider + native roots).
 /// Mirrors the octos-bus WS channels: the process installs no global default
 /// `CryptoProvider`, so an explicit config avoids rustls' auto-detection panic.
+#[allow(deprecated)] // The ring provider is pinned for standalone voice builds.
 fn make_tls_connector() -> Option<tokio_tungstenite::Connector> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore::empty();

@@ -873,6 +873,7 @@ fn create_seeded(
     let name = folder_name(data_dir, session_id);
     let folder = root.join(&name);
     if files.is_some() {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

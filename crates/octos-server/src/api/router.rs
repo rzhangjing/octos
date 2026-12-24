@@ -1204,6 +1204,7 @@ pub(crate) fn query_token_allowed(state: &AppState) -> bool {
         .map_or(true, |hm| !hm.query_token_disabled())
 }
 
+#[allow(dead_code)]
 fn extract_token(req: &axum::http::Request<axum::body::Body>) -> String {
     extract_token_with_query(req, true)
 }

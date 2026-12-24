@@ -283,6 +283,7 @@ impl<I: PlatformId> crate::api::notification_events::PrivateRecipient for BoundR
 
 /// What the bridge did with one message.
 #[derive(Debug)]
+#[allow(dead_code)]
 pub(crate) enum Handled {
     /// Answered in the chat; nothing ran.
     Refused(Refusal),

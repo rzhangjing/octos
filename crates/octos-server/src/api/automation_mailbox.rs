@@ -38,6 +38,7 @@ pub(super) fn valid_folder(folder: &str) -> bool {
         && !folder.bytes().any(|byte| byte.is_ascii_control())
 }
 
+#[allow(deprecated)] // The ring provider is pinned for standalone IMAP builds.
 async fn poll(profile: &str, mailbox: &Mailbox) -> eyre::Result<Poll> {
     let namespace = profile.to_ascii_uppercase().replace('-', "_");
     let account: Account = serde_json::from_str(&std::env::var(format!(

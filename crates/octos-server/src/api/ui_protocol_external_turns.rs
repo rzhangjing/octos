@@ -349,6 +349,7 @@ impl ExternalTurns {
     /// cannot be told now. Nothing is forgotten here: the caller
     /// [acknowledges](Self::acknowledge) each ended turn once it has
     /// delivered the result, so a failed read or delivery loses none.
+    #[allow(dead_code)]
     pub(crate) async fn reconcile(
         &self,
         profile: &BoundProfile,
@@ -1057,6 +1058,7 @@ fn dispatch_path(data_dir: &Path, session_id: &SessionKey, turn_id: &TurnId) -> 
 
 /// Every turn recorded under `data_dir`. A record that cannot be read is
 /// skipped.
+#[allow(dead_code)]
 fn recorded_dispatches(data_dir: &Path) -> Vec<(SessionKey, TurnId)> {
     #[derive(Deserialize)]
     struct Dispatch {

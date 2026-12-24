@@ -57,11 +57,11 @@ fn binding_key(b: &BrowserBinding) -> String {
     )
 }
 
-fn set_private_dir_mode(path: &Path) -> std::io::Result<()> {
+fn set_private_dir_mode(_path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(_path, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
