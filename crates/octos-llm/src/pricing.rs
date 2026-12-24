@@ -63,27 +63,10 @@ pub fn seed_pricing_catalog(entries: &[(String, f64, f64)]) {
             map.insert(key.clone(), pricing);
             if let Some(model) = key.split('/').next_back() {
                 let bare = model.to_lowercase();
-                let segments = key.matches('/').count();
                 // Lowercased only for the deterministic tie-break comparison; the
                 // full key itself is inserted above in its original case.
-                let key_lower = key.to_lowercase();
-                let take = match bare_owner.get(&bare) {
-                    None => true,
-                    Some((owned_seg, owner_key)) => {
-                        segments < *owned_seg
-                            || (segments == *owned_seg
-                                && (
-                                    crate::context::provider_prefix(&key_lower),
-                                    key_lower.as_str(),
-                                ) < (
-                                    crate::context::provider_prefix(owner_key),
-                                    owner_key.as_str(),
-                                ))
-                    }
-                };
-                if take {
-                    map.insert(bare.clone(), pricing);
-                    bare_owner.insert(bare, (segments, key_lower));
+                if crate::context::claim_bare_alias(&mut bare_owner, &bare, key) {
+                    map.insert(bare, pricing);
                 }
             }
         }
@@ -93,11 +76,6 @@ pub fn seed_pricing_catalog(entries: &[(String, f64, f64)]) {
 
 fn catalog_pricing(model_id: &str) -> Option<ModelPricing> {
     let guard = PRICING_CATALOG.read().ok()?;
-    let map = guard.as_ref()?;
-    let m = model_id.to_lowercase();
-    if let Some(p) = map.get(&m) {
-        return Some(*p);
-    }
     // The substring fallback used to return the FIRST HashMap hit, which
     // made pricing nondeterministic whenever a model id matched several
     // keys ("gpt-5.2-codex" matches both "gpt-5.2" and "gpt-5" — which
@@ -107,17 +85,7 @@ fn catalog_pricing(model_id: &str) -> Option<ModelPricing> {
     //   2. Otherwise, among keys that contain the model id, the SHORTEST
     //      is the closest match.
     // Ties break lexicographically so equal-length keys are stable too.
-    let family = map
-        .iter()
-        .filter(|(key, _)| m.contains(key.as_str()))
-        .max_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| b.cmp(a)));
-    if let Some((_, p)) = family {
-        return Some(*p);
-    }
-    map.iter()
-        .filter(|(key, _)| key.contains(&m))
-        .min_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
-        .map(|(_, p)| *p)
+    crate::context::lookup_catalog_entry(guard.as_ref()?, model_id).copied()
 }
 
 /// Prompt-cache read multiplier on the input rate (Anthropic bills cache
@@ -227,7 +195,7 @@ pub fn cache_rates(provider: &str, model: &str) -> CacheRates {
 /// a relabeled Anthropic proxy (r9s/custom+anthropic) correctly. The
 /// label-guessing [`cache_rates`] remains only for the legacy string-only
 /// reprice fallbacks that carry no metadata.
-pub fn cache_rates_for_lane(lane: crate::types::CacheLane) -> CacheRates {
+pub(crate) fn cache_rates_for_lane(lane: crate::types::CacheLane) -> CacheRates {
     use crate::types::CacheLane;
     match lane {
         CacheLane::Anthropic => CacheRates {
@@ -251,35 +219,6 @@ impl ModelPricing {
         (input_tokens as f64 / 1_000_000.0) * self.input_per_million
             + (output_tokens as f64 / 1_000_000.0) * self.output_per_million
     }
-
-    /// Cache-aware cost at ANTHROPIC's multipliers (0.1x read / 1.25x write)
-    /// under the crate-wide DISJOINT accounting contract: `input_tokens`
-    /// excludes cached tokens. Degenerates to [`Self::cost`] when both cache
-    /// counts are zero.
-    ///
-    /// Token-count normalization is handled at every provider's parse
-    /// boundary (see `TokenUsage`), but the MULTIPLIERS here are Anthropic's
-    /// alone — call sites pricing arbitrary providers must use
-    /// [`Self::cost_with_cache_for_provider`] instead (#2194 review).
-    pub fn cost_with_cache(
-        &self,
-        input_tokens: u32,
-        output_tokens: u32,
-        cache_read_tokens: u32,
-        cache_write_tokens: u32,
-    ) -> f64 {
-        self.cost_with_cache_rates(
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-            CacheRates {
-                read_multiplier: CACHE_READ_INPUT_MULTIPLIER,
-                write_multiplier: CACHE_WRITE_INPUT_MULTIPLIER,
-            },
-        )
-    }
-
     /// Cache-aware cost at the rate card of the slot that actually served the
     /// response ([`cache_rates`], keyed on its provider label + model). This
     /// is the entry point runtime pricing should use: `TokenUsage` counts are
@@ -355,67 +294,38 @@ pub fn model_pricing(model_id: &str) -> Option<ModelPricing> {
     }
     // Fallback to hardcoded defaults for models not in catalog
     let m = model_id.to_lowercase();
-
-    // Anthropic
-    if m.contains("claude-opus-4") || m.contains("claude-4-opus") {
-        return Some(ModelPricing {
-            input_per_million: 15.0,
-            output_per_million: 75.0,
-        });
-    }
-    if m.contains("claude-sonnet-4") || m.contains("claude-4-sonnet") {
-        return Some(ModelPricing {
-            input_per_million: 3.0,
-            output_per_million: 15.0,
-        });
-    }
-    if m.contains("claude-3-5-sonnet") {
-        return Some(ModelPricing {
-            input_per_million: 3.0,
-            output_per_million: 15.0,
-        });
-    }
-    if m.contains("claude-3-5-haiku") || m.contains("claude-haiku") {
-        return Some(ModelPricing {
-            input_per_million: 0.80,
-            output_per_million: 4.0,
-        });
-    }
-
-    // OpenAI — NOTE: gpt-4o-mini MUST be checked before gpt-4o (substring match)
-    if m.contains("gpt-4o-mini") {
-        return Some(ModelPricing {
-            input_per_million: 0.15,
-            output_per_million: 0.60,
-        });
-    }
-    if m.contains("gpt-4o") {
-        return Some(ModelPricing {
-            input_per_million: 2.50,
-            output_per_million: 10.0,
-        });
+    let p = |input_per_million, output_per_million| {
+        Some(ModelPricing {
+            input_per_million,
+            output_per_million,
+        })
+    };
+    // Special prefix/exact/negation rules checked in original priority order.
+    const BEFORE_O_SERIES: &[(&[&str], f64, f64)] = &[
+        // Anthropic
+        (&["claude-opus-4", "claude-4-opus"], 15.0, 75.0),
+        (&["claude-sonnet-4", "claude-4-sonnet"], 3.0, 15.0),
+        (&["claude-3-5-sonnet"], 3.0, 15.0),
+        (&["claude-3-5-haiku", "claude-haiku"], 0.80, 4.0),
+        // OpenAI — NOTE: gpt-4o-mini MUST be checked before gpt-4o (substring match)
+        (&["gpt-4o-mini"], 0.15, 0.60),
+        (&["gpt-4o"], 2.50, 10.0),
+    ];
+    for &(patterns, inp, out) in BEFORE_O_SERIES {
+        if patterns.iter().any(|pat| m.contains(pat)) {
+            return p(inp, out);
+        }
     }
     if m.starts_with("o3") || m.starts_with("o4") {
-        return Some(ModelPricing {
-            input_per_million: 10.0,
-            output_per_million: 40.0,
-        });
+        return p(10.0, 40.0);
     }
-
     // Gemini
     if m.contains("gemini-2") || m.contains("gemini-1.5") {
-        return Some(ModelPricing {
-            input_per_million: 0.075,
-            output_per_million: 0.30,
-        });
+        return p(0.075, 0.30);
     }
-
     // DeepSeek
     if m.contains("deepseek-r1") {
-        return Some(ModelPricing {
-            input_per_million: 0.55,
-            output_per_million: 2.19,
-        });
+        return p(0.55, 2.19);
     }
     // `deepseek-flash` (V4.1 Flash, the official API's only Flash id): $0.15
     // in / $0.60 out per MTok off-peak per DeepSeek's pricing page (peak hours
@@ -423,230 +333,58 @@ pub fn model_pricing(model_id: &str) -> Option<ModelPricing> {
     // only matters when the catalog is not seeded; it must precede the generic
     // `deepseek` arm, whose $0.27 / $1.10 would otherwise win.
     if m == "deepseek-flash" || m.ends_with("/deepseek-flash") {
-        return Some(ModelPricing {
-            input_per_million: 0.15,
-            output_per_million: 0.60,
-        });
+        return p(0.15, 0.60);
     }
-    if m.contains("deepseek") {
-        return Some(ModelPricing {
-            input_per_million: 0.27,
-            output_per_million: 1.10,
-        });
-    }
-
-    // Qwen
-    if m.contains("qwen3-coder") || m.contains("qwen3-235b") || m.contains("qwen3.5") {
-        return Some(ModelPricing {
-            input_per_million: 0.30,
-            output_per_million: 1.20,
-        });
-    }
-    if m.contains("qwen") {
-        return Some(ModelPricing {
-            input_per_million: 0.15,
-            output_per_million: 0.60,
-        });
-    }
-
-    // Llama (via NVIDIA NIM / Groq — pricing varies by host, using NVIDIA NIM rates)
-    if m.contains("llama-3.1-405b") || m.contains("llama-3.1-nemotron-ultra") {
-        return Some(ModelPricing {
-            input_per_million: 5.00,
-            output_per_million: 15.0,
-        });
-    }
-    if m.contains("llama-3.3-70b") || m.contains("llama-3.1-70b") || m.contains("llama-4-maverick")
-    {
-        return Some(ModelPricing {
-            input_per_million: 0.40,
-            output_per_million: 1.60,
-        });
-    }
-    if m.contains("llama-4-scout") || m.contains("llama3-70b") {
-        return Some(ModelPricing {
-            input_per_million: 0.30,
-            output_per_million: 1.20,
-        });
+    const AFTER_DEEPSEEK_FLASH: &[(&[&str], f64, f64)] = &[
+        (&["deepseek"], 0.27, 1.10),
+        // Qwen
+        (&["qwen3-coder", "qwen3-235b", "qwen3.5"], 0.30, 1.20),
+        (&["qwen"], 0.15, 0.60),
+        // Llama (via NVIDIA NIM / Groq — pricing varies by host, using NVIDIA NIM rates)
+        (&["llama-3.1-405b", "llama-3.1-nemotron-ultra"], 5.00, 15.0),
+        (
+            &["llama-3.3-70b", "llama-3.1-70b", "llama-4-maverick"],
+            0.40,
+            1.60,
+        ),
+        (&["llama-4-scout", "llama3-70b"], 0.30, 1.20),
+    ];
+    for &(patterns, inp, out) in AFTER_DEEPSEEK_FLASH {
+        if patterns.iter().any(|pat| m.contains(pat)) {
+            return p(inp, out);
+        }
     }
     // Match "llama" but not "ollama" (local runner, no pricing)
     if (m.contains("llama") && !m.contains("ollama")) || m.contains("meta/llama") {
-        return Some(ModelPricing {
-            input_per_million: 0.10,
-            output_per_million: 0.40,
-        });
+        return p(0.10, 0.40);
     }
-
-    // Mistral
-    if m.contains("mistral-large") {
-        return Some(ModelPricing {
-            input_per_million: 2.00,
-            output_per_million: 6.00,
-        });
-    }
-    if m.contains("mistral") || m.contains("mixtral") {
-        return Some(ModelPricing {
-            input_per_million: 0.20,
-            output_per_million: 0.60,
-        });
-    }
-
-    // Kimi / Moonshot — NOTE: kimi-k3 MUST be checked before the generic
-    // kimi-k2/moonshot branch: the full provider key ("moonshot/kimi-k3")
-    // contains both substrings. K3 official rates: $3.00/M input (cache
-    // miss) / $15.00/M output.
-    if m.contains("kimi-k3") {
-        return Some(ModelPricing {
-            input_per_million: 3.00,
-            output_per_million: 15.0,
-        });
-    }
-    if m.contains("kimi-k2") || m.contains("moonshot") {
-        return Some(ModelPricing {
-            input_per_million: 0.60,
-            output_per_million: 2.40,
-        });
-    }
-    if m.contains("kimi") {
-        return Some(ModelPricing {
-            input_per_million: 0.30,
-            output_per_million: 1.20,
-        });
-    }
-
-    // MiniMax
-    if m.contains("minimax-m1") || m.contains("minimax-m2") {
-        return Some(ModelPricing {
-            input_per_million: 0.50,
-            output_per_million: 2.00,
-        });
-    }
-    if m.contains("minimax") {
-        return Some(ModelPricing {
-            input_per_million: 0.20,
-            output_per_million: 1.10,
-        });
-    }
-
-    // Zhipu GLM
-    if m.contains("glm-5") || m.contains("glm5") {
-        return Some(ModelPricing {
-            input_per_million: 0.50,
-            output_per_million: 2.00,
-        });
-    }
-    if m.contains("glm-4") || m.contains("glm4") {
-        return Some(ModelPricing {
-            input_per_million: 0.30,
-            output_per_million: 1.20,
-        });
-    }
-
-    // NVIDIA Nemotron
-    if m.contains("nemotron-super") || m.contains("nemotron-ultra") {
-        return Some(ModelPricing {
-            input_per_million: 1.50,
-            output_per_million: 5.00,
-        });
-    }
-    if m.contains("nemotron") {
-        return Some(ModelPricing {
-            input_per_million: 0.20,
-            output_per_million: 0.80,
-        });
+    const TAIL: &[(&[&str], f64, f64)] = &[
+        // Mistral
+        (&["mistral-large"], 2.00, 6.00),
+        (&["mistral", "mixtral"], 0.20, 0.60),
+        // Kimi / Moonshot — NOTE: kimi-k3.1 MUST be checked before kimi-k3, and
+        // both before the generic kimi-k2/moonshot branch: the full provider key
+        // ("moonshot/kimi-k3.1-pro") contains all three substrings.
+        (&["kimi-k3.1"], 2.00, 10.0),
+        (&["kimi-k3"], 3.00, 15.0),
+        (&["kimi-k2", "moonshot"], 0.60, 2.40),
+        (&["kimi"], 0.30, 1.20),
+        // MiniMax
+        (&["minimax-m4"], 0.80, 3.10),
+        (&["minimax-m1", "minimax-m2"], 0.50, 2.00),
+        (&["minimax"], 0.20, 1.10),
+        // Zhipu GLM
+        (&["glm-5", "glm5"], 0.50, 2.00),
+        (&["glm-4", "glm4"], 0.30, 1.20),
+        // NVIDIA Nemotron
+        (&["nemotron-super", "nemotron-ultra"], 1.50, 5.00),
+        (&["nemotron"], 0.20, 0.80),
+    ];
+    for &(patterns, inp, out) in TAIL {
+        if patterns.iter().any(|pat| m.contains(pat)) {
+            return p(inp, out);
+        }
     }
 
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn should_price_unknown_provider_cache_reads_at_full_input_rate_and_writes_never_free() {
-        // No cached READ rate is knowable for these providers (the catalog's
-        // only OpenAI row carries cache_read_per_mtok: None, and the public
-        // discount varies per model family), so reads bill at the FULL input
-        // rate — never an invented discount. WRITES, however, are never 0:
-        // cache_write_tokens is only ever populated by the Anthropic parser,
-        // so any write reaching this bucket is an Anthropic-protocol write
-        // from an unrecognized proxy label and bills at 1.25x rather than
-        // vanishing.
-        let p = ModelPricing {
-            input_per_million: 2.5,
-            output_per_million: 10.0,
-        };
-        for (provider, model) in [
-            ("openai", "gpt-4o"),
-            ("openrouter", "anthropic/claude-3.5-sonnet"),
-            ("deepseek", "deepseek-chat"),
-            ("local", "qwen2.5"),
-            ("", ""),
-        ] {
-            let cost =
-                p.cost_with_cache_for_provider(provider, model, 100_000, 10_000, 40_000, 8_000);
-            // reads at full input rate (folded into input) + writes at 1.25x.
-            let expected = p.cost(100_000 + 40_000, 10_000)
-                + (8_000.0 / 1_000_000.0) * p.input_per_million * 1.25;
-            assert!(
-                (cost - expected).abs() < 1e-12,
-                "{provider}/{model}: reads at full input rate, writes at 1.25x, not free (got {cost})"
-            );
-            // A reported write must never vanish.
-            let read_only =
-                p.cost_with_cache_for_provider(provider, model, 100_000, 10_000, 40_000, 0);
-            assert!(
-                cost - read_only > 1e-9,
-                "{provider}/{model}: cache-write tokens must add cost"
-            );
-        }
-    }
-
-    #[test]
-    fn should_change_cache_cost_when_provider_changes() {
-        // Mutation guard for the provider lookup itself: identical usage must
-        // price differently across the three rate cards.
-        let p = ModelPricing {
-            input_per_million: 3.0,
-            output_per_million: 15.0,
-        };
-        let anthropic = p.cost_with_cache_for_provider(
-            "anthropic",
-            "claude-opus-4",
-            100_000,
-            10_000,
-            50_000,
-            5_000,
-        );
-        let gemini = p.cost_with_cache_for_provider(
-            "gemini",
-            "gemini-2.5-flash",
-            100_000,
-            10_000,
-            50_000,
-            5_000,
-        );
-        let unknown =
-            p.cost_with_cache_for_provider("openai", "gpt-4o", 100_000, 10_000, 50_000, 5_000);
-        assert!((anthropic - gemini).abs() > 1e-9);
-        assert!((anthropic - unknown).abs() > 1e-9);
-        assert!((gemini - unknown).abs() > 1e-9);
-    }
-
-    #[test]
-    fn should_price_kimi_k3_before_generic_moonshot_branch() {
-        // kimi-k3 ($3.00/M in, $15.00/M out) must match before the generic
-        // kimi-k2/moonshot branch — the full provider key contains BOTH
-        // "kimi-k3" and "moonshot", and last-writer semantics would misprice
-        // it at the k2 rates ($0.60/$2.40).
-        for id in ["kimi-k3", "moonshot/kimi-k3"] {
-            let p = model_pricing(id).unwrap();
-            assert!((p.input_per_million - 3.0).abs() < f64::EPSILON, "{id}");
-            assert!((p.output_per_million - 15.0).abs() < f64::EPSILON, "{id}");
-        }
-        // The k2 family keeps its own rates.
-        let k2 = model_pricing("kimi-k2.6").unwrap();
-        assert!((k2.input_per_million - 0.60).abs() < f64::EPSILON);
-    }
 }

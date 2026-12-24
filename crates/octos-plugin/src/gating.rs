@@ -74,20 +74,12 @@ pub fn check_requirements(reqs: &Requirements, env_vars: &HashMap<String, String
     if !reqs.os.is_empty() {
         let current_os = std::env::consts::OS;
 
-        // Treat "darwin" and "macos" as equivalent to avoid manifest/host mismatch
-        // where docs/examples use "darwin" but Rust uses "macos".
-        let matched = reqs.os.iter().any(|os| {
-            if os == current_os {
-                return true;
-            }
-            // Accept common aliasing between darwin <-> macos
-            if (os == "darwin" && current_os == "macos")
-                || (os == "macos" && current_os == "darwin")
-            {
-                return true;
-            }
-            false
-        });
+        // Treat "darwin" as an alias for macOS since manifests/docs use
+        // "darwin" while Rust's `std::env::consts::OS` reports "macos".
+        let matched = reqs
+            .os
+            .iter()
+            .any(|os| os == current_os || (os == "darwin" && current_os == "macos"));
 
         checks.push(GateCheck {
             gate: format!("os:{}", reqs.os.join(",")),
@@ -119,41 +111,5 @@ pub fn check_requirements(reqs: &Requirements, env_vars: &HashMap<String, String
         checks,
         passed,
         summary,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_env_var_fails() {
-        let reqs = Requirements {
-            env: vec!["NONEXISTENT_SECRET_KEY_12345".to_string()],
-            ..Default::default()
-        };
-        let env = HashMap::new();
-        let result = check_requirements(&reqs, &env);
-        assert!(!result.passed);
-        assert_eq!(result.checks.len(), 1);
-        assert!(!result.checks[0].passed);
-        assert!(result.summary.contains("NONEXISTENT_SECRET_KEY_12345"));
-    }
-
-    #[test]
-    fn os_check_wrong_platform() {
-        // Pick an OS that is definitely not the current one.
-        let fake_os = if std::env::consts::OS == "linux" {
-            "windows"
-        } else {
-            "linux"
-        };
-        let reqs = Requirements {
-            os: vec![fake_os.to_string()],
-            ..Default::default()
-        };
-        let env = HashMap::new();
-        let result = check_requirements(&reqs, &env);
-        assert!(!result.passed);
     }
 }

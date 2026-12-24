@@ -29,7 +29,7 @@ use octos_llm::{ChatConfig, LlmProvider, ReasoningEffort, ToolChoice};
 /// The backend swaps it for an inlined `data:` URI before delivery, so the
 /// produced HTML stays a single self-contained file (no external asset).
 /// A sentinel is more reliable than hoping the model echoes a real filename.
-pub const ILLUSTRATION_PLACEHOLDER: &str = "__ILLUSTRATION__";
+pub(crate) const ILLUSTRATION_PLACEHOLDER: &str = "__ILLUSTRATION__";
 
 /// Input context for the rich HTML authoring call.
 pub struct RichHtmlContext {
@@ -63,7 +63,7 @@ const RICH_HTML_SYSTEM: &str = "你是可视化生成器。根据用户请求与
 /// Extract HTML from the model reply. Prefers a fenced `html` code block;
 /// otherwise, if the whole reply looks like an HTML document (contains `<html`
 /// or `<!doctype`), returns it as-is. Returns `None` if neither matches.
-pub fn extract_html(raw: &str) -> Option<String> {
+pub(crate) fn extract_html(raw: &str) -> Option<String> {
     if let Some(after) = raw.split("```html").nth(1) {
         if let Some(end) = after.find("```") {
             let body = after[..end].trim();
@@ -109,6 +109,7 @@ pub async fn author_html(llm: &dyn LlmProvider, ctx: &RichHtmlContext) -> eyre::
         // + spoken reply + brief), and the breakpoint lands on that block, so
         // a cache write is never read back.
         cache_retention: octos_llm::CacheRetention::None,
+        schedule: Some(octos_llm::CallSchedule::control()),
         ..Default::default()
     };
     let resp = llm.chat(&messages, &[], &config).await?;

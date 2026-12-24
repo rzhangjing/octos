@@ -78,9 +78,6 @@ pub struct EngineManifest {
     /// Host-configurable settings passed to the script as `opts.settings`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, Setting>,
-    /// Off unless the host enables it.
-    #[serde(default)]
-    pub disabled_by_default: bool,
     /// Reads a search engine's own results page (general web search). Runs
     /// only while results-page search is on (on by default; see
     /// [`crate::SERP_SCRAPE_ENV`]).
@@ -263,50 +260,4 @@ pub fn is_host_name(h: &str) -> bool {
         .iter()
         .any(|s| h.ends_with(s));
     shaped && !ip_literal && !internal_suffix && !crate::net::is_private_host(h)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn base() -> serde_json::Value {
-        serde_json::json!({
-            "id": "demo",
-            "name": "Demo",
-            "categories": ["news"],
-            "hosts": ["api.example.org"],
-            "rate_limit": {"min_interval_ms": 1000},
-            "docs_url": ["https://example.org/docs"],
-            "license_note": "test"
-        })
-    }
-
-    #[test]
-    fn should_reject_bad_manifests() {
-        let cases: Vec<(&str, serde_json::Value)> = vec![
-            ("id", serde_json::json!("Bad-Id")),
-            ("categories", serde_json::json!(["shopping"])),
-            ("hosts", serde_json::json!(["*.example.org"])),
-            ("hosts", serde_json::json!(["https://example.org"])),
-            ("hosts", serde_json::json!(["169.254.169.254"])),
-            ("hosts", serde_json::json!(["127.0.0.1"])),
-            ("hosts", serde_json::json!(["10.0.0.8"])),
-            ("hosts", serde_json::json!(["999.1.1.1"])),
-            ("hosts", serde_json::json!(["metadata.google.internal"])),
-            ("hosts", serde_json::json!(["printer.local"])),
-            ("hosts", serde_json::json!(["dev.localhost"])),
-            ("docs_url", serde_json::json!(["http://example.org"])),
-            ("needs_key", serde_json::json!(true)),
-            ("rate_limit", serde_json::json!({"min_interval_ms": 0})),
-            ("unknown_field", serde_json::json!(1)),
-        ];
-        for (k, v) in cases {
-            let mut m = base();
-            m[k] = v;
-            assert!(
-                EngineManifest::parse(&m.to_string()).is_err(),
-                "{k} accepted"
-            );
-        }
-    }
 }

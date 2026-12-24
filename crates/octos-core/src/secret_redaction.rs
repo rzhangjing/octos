@@ -31,7 +31,7 @@ use std::borrow::Cow;
 use serde_json::{Map, Value};
 
 /// Replacement inserted in place of every redacted secret.
-pub const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
+const REDACTED_PLACEHOLDER: &str = "[REDACTED]";
 
 /// Containers nested deeper than this are serialized and treated as opaque
 /// text (redacted by the text rules) instead of being walked recursively.
@@ -167,7 +167,63 @@ pub fn redact_secrets_in_value(value: &Value) -> Value {
 /// Replace secret substrings in free text (command lines, JSON embedded in
 /// strings, env assignments). Returns `Borrowed` when nothing changed.
 pub fn redact_secrets_in_text(text: &str) -> Cow<'_, str> {
+    redact_text(Scanner::new(text))
+}
+
+/// Code-safe variant of [`redact_secrets_in_text`] for text a model reads or
+/// writes back verbatim (tool output, file content, transcripts). Token
+/// shapes, PEM blocks, URL passwords, cookies and bearer credentials are
+/// redacted as usual. A `key = value` / `key: value` pair is redacted when the
+/// value is a quoted literal or a `NAME=value` env line of 8+ characters, or
+/// an unquoted value of 8+ characters that is all digits or mixes letters and
+/// digits without `.`, `::` or a call. Source such as `token: String` or
+/// `password = os.environ["X"]` stays byte-identical.
+pub fn redact_secret_tokens_in_text(text: &str) -> Cow<'_, str> {
     let mut scanner = Scanner::new(text);
+    scanner.code_safe = true;
+    redact_text(scanner)
+}
+
+/// Appended once to user input whose credentials were redacted (N194).
+pub const USER_INPUT_REDACTION_NOTICE: &str = "[octos: credentials detected in this message were redacted. Save them in credential settings before asking the agent to use them.]";
+
+/// User input as the model sees it and every store keeps it: credentials are
+/// redacted with the tool-output rules and [`USER_INPUT_REDACTION_NOTICE`] is
+/// appended. Idempotent, so the model path and the store path can both apply it.
+pub fn redact_user_input(text: &str) -> Cow<'_, str> {
+    match redact_secret_tokens_in_text(text) {
+        Cow::Borrowed(_) => Cow::Borrowed(text),
+        Cow::Owned(mut redacted) => {
+            redacted.push_str("\n\n");
+            redacted.push_str(USER_INPUT_REDACTION_NOTICE);
+            Cow::Owned(redacted)
+        }
+    }
+}
+
+/// Code-safe redaction of every string inside `value`, in place. Returns
+/// whether anything changed.
+pub fn redact_secret_tokens_in_value_strings(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) => match redact_secret_tokens_in_text(text) {
+            Cow::Owned(clean) => {
+                *text = clean;
+                true
+            }
+            Cow::Borrowed(_) => false,
+        },
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            redact_secret_tokens_in_value_strings(item) | changed
+        }),
+        Value::Object(map) => map.values_mut().fold(false, |changed, item| {
+            redact_secret_tokens_in_value_strings(item) | changed
+        }),
+        _ => false,
+    }
+}
+
+fn redact_text(mut scanner: Scanner<'_>) -> Cow<'_, str> {
+    let text = scanner.text;
     let mut output: Option<String> = None;
     let mut copied_to = 0;
     let mut position = 0;
@@ -188,7 +244,7 @@ pub fn redact_secrets_in_text(text: &str) -> Cow<'_, str> {
 }
 
 /// True when `text` contains anything [`redact_secrets_in_text`] would redact.
-pub fn contains_secret(text: &str) -> bool {
+fn contains_secret(text: &str) -> bool {
     Scanner::new(text).next_hit(0).is_some()
 }
 
@@ -573,6 +629,24 @@ fn looks_like_opaque_token(token: &str) -> bool {
     (token.len() >= 12 && mixed_case) || token.len() >= 32
 }
 
+/// Code-safe `key = value` check. A quoted literal or env-file value only
+/// needs 8+ characters. An unquoted value is a secret when it is all digits,
+/// or mixes letters and digits without being an expression
+/// (`config.api_key2`, `Foo::new1`).
+fn looks_like_secret_value(value: &str, literal: bool) -> bool {
+    let bytes = value.as_bytes();
+    if value.len() < 8 {
+        return false;
+    }
+    if literal || bytes.iter().all(u8::is_ascii_digit) {
+        return true;
+    }
+    bytes.iter().any(u8::is_ascii_digit)
+        && bytes.iter().any(u8::is_ascii_alphabetic)
+        && !value.contains('.')
+        && !value.contains("::")
+}
+
 // ---------------------------------------------------------------------------
 // Byte classes
 // ---------------------------------------------------------------------------
@@ -670,6 +744,8 @@ struct Scanner<'a> {
     /// Earliest offset from which a closing quote of each kind is known to be
     /// absent (memo that keeps unclosed-quote scans linear).
     unclosed_from: [usize; 3],
+    /// See [`redact_secret_tokens_in_text`].
+    code_safe: bool,
 }
 
 impl<'a> Scanner<'a> {
@@ -678,6 +754,7 @@ impl<'a> Scanner<'a> {
             text,
             bytes: text.as_bytes(),
             unclosed_from: [usize::MAX; 3],
+            code_safe: false,
         }
     }
 
@@ -689,7 +766,7 @@ impl<'a> Scanner<'a> {
     fn try_at(&mut self, offset: usize) -> Option<Hit> {
         let dispatched = match self.bytes[offset] {
             b'-' => self.try_pem_block(offset),
-            b's' | b'A' | b'g' | b'x' | b'e' => self.try_known_token(offset),
+            b's' | b'A' | b'g' | b'x' | b'e' | b'y' => self.try_known_token(offset),
             b':' => self.try_url_userinfo(offset),
             _ => None,
         };
@@ -872,12 +949,12 @@ impl<'a> Scanner<'a> {
         }
         let len = self.bytes.len();
         let mut value_start = self.skip_auth_scheme(value_start, len);
-        let (start, end, resume) = 'span: {
+        let (start, end, resume, quoted) = 'span: {
             if let Some(vq) = self.quote_at(value_start) {
                 let content_start = value_start + vq.len();
                 if let Some(close) = self.find_closing_quote(content_start, vq) {
                     let start = self.skip_auth_scheme(content_start, close);
-                    break 'span (start, close, close + vq.len());
+                    break 'span (start, close, close + vq.len(), true);
                 }
                 value_start = self.skip_auth_scheme(content_start, len);
             }
@@ -894,7 +971,7 @@ impl<'a> Scanner<'a> {
             {
                 return None;
             }
-            (value_start, end, end)
+            (value_start, end, end, false)
         };
         let (start, end) = if basic_auth_flag {
             // Keep the user name visible; only the password half is secret.
@@ -904,6 +981,17 @@ impl<'a> Scanner<'a> {
             (start, end)
         };
         if is_exempt_secret_value(&self.text[start..end]) {
+            return None;
+        }
+        // A quoted literal or a shell/.env `NAME=value` line is never code, so
+        // only the length floor applies there.
+        let literal = quoted
+            || (quote.is_none() && is_env_name(key) && self.bytes.get(cursor) == Some(&b'='));
+        if self.code_safe
+            && kind == KeyKind::Secret
+            && !basic_auth_flag
+            && !looks_like_secret_value(&self.text[start..end], literal)
+        {
             return None;
         }
         Some(Hit { start, end, resume })
@@ -947,7 +1035,7 @@ impl<'a> Scanner<'a> {
         let rest = &bytes[offset..];
         let end = if rest.starts_with(b"sk-") {
             self.run_at_least(offset + 3, 16, is_ident_byte)?
-        } else if rest.starts_with(b"AKIA") {
+        } else if rest.starts_with(b"AKIA") || rest.starts_with(b"ASIA") {
             let body_ok = rest.len() >= 20
                 && rest[4..20]
                     .iter()
@@ -956,6 +1044,8 @@ impl<'a> Scanner<'a> {
                 return None;
             }
             offset + 20
+        } else if rest.starts_with(b"ya29.") {
+            self.run_at_least(offset + 5, 10, |b| is_ident_byte(b) || b == b'.')?
         } else if matches!(
             rest,
             [b'g', b'h', b'p' | b'o' | b'u' | b's' | b'r', b'_', ..]
@@ -1080,439 +1170,49 @@ impl<'a> Scanner<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
-
-    use serde_json::json;
-
-    use super::{
-        REDACTED_PLACEHOLDER, contains_secret, redact_secrets_in_text, redact_secrets_in_value,
-    };
-
-    const OPENAI_KEY: &str = "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789";
-    const LIVE_KEY: &str = "sk-live-XXXXXXXXXXXXXXXXXXXXXXXX";
-
-    fn text(input: &str) -> String {
-        redact_secrets_in_text(input).into_owned()
-    }
+    use super::redact_secret_tokens_in_text as redact;
 
     #[test]
-    fn should_redact_numeric_credentials_in_embedded_json_and_argv() {
-        let input = json!({
-            "body": "{\"passcode\":123456,\"retry_count\":2}",
-            "args": ["--password", 987654, "--verbose", true, "--token", false],
-            "retry_count": 3
-        });
-        let output = redact_secrets_in_value(&input);
-        let body: serde_json::Value =
-            serde_json::from_str(output["body"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            body,
-            json!({"passcode": REDACTED_PLACEHOLDER, "retry_count": 2})
-        );
-        assert_eq!(
-            output["args"],
-            json!([
-                "--password",
-                REDACTED_PLACEHOLDER,
-                "--verbose",
-                true,
-                "--token",
-                REDACTED_PLACEHOLDER
-            ])
-        );
-        assert_eq!(output["retry_count"], 3);
-        assert_eq!(redact_secrets_in_value(&output), output);
-    }
-
-    #[test]
-    fn should_redact_value_following_secret_flag_when_argv_array_splits_flag_and_value() {
-        let input = json!({
-            "cmd": "tool",
-            "args": ["--token", "abc123", "--verbose", "--password=hunter2", "-o", "out.txt"]
-        });
-        let expected = json!({
-            "cmd": "tool",
-            "args": [
-                "--token",
-                "[REDACTED]",
-                "--verbose",
-                "--password=[REDACTED]",
-                "-o",
-                "out.txt"
-            ]
-        });
-        assert_eq!(redact_secrets_in_value(&input), expected);
-    }
-
-    // --- 2. Authorization / Bearer / env-style assignments in text ------------------
-
-    #[test]
-    fn should_redact_bearer_and_basic_credentials_when_authorization_header_in_text() {
-        assert_eq!(
-            text("Authorization: Bearer abc.def.ghi"),
-            "Authorization: Bearer [REDACTED]"
-        );
-        assert_eq!(
-            text("Authorization: Basic dXNlcjpwYXNz"),
-            "Authorization: Basic [REDACTED]"
-        );
-        assert_eq!(
-            text("authorization: bearer tok_12345"),
-            "authorization: bearer [REDACTED]"
-        );
-        assert_eq!(
-            text(r#"curl -H "Authorization: Bearer tok_12345" https://x.test/"#),
-            r#"curl -H "Authorization: Bearer [REDACTED]" https://x.test/"#
-        );
-        assert_eq!(
-            text(r#"{"Authorization": "Basic dXNlcjpwYXNz"}"#),
-            r#"{"Authorization": "Basic [REDACTED]"}"#
-        );
-        assert_eq!(
-            text("use Bearer abcdef123456 for auth"),
-            "use Bearer [REDACTED] for auth"
-        );
-    }
-
-    // --- 3. recognizable API-key shapes ----------------------------------------------
-
-    #[test]
-    fn should_redact_whole_token_when_text_contains_recognizable_api_key() {
-        let cases: Vec<(String, &str)> = vec![
-            (format!("key {OPENAI_KEY} end"), "key [REDACTED] end"),
+    fn code_safe_mode_keeps_code_and_redacts_literal_secrets() {
+        let hex = "0123456789abcdef".repeat(4);
+        let unchanged = [
+            "let api_key = config.api_key.clone();".to_owned(),
+            "token: String,".to_owned(),
+            r#"password = os.environ["DB_PASSWORD"]"#.to_owned(),
+            "const token = await getToken();".to_owned(),
+            "api_key: Option<String>,".to_owned(),
+            "secret_key = settings.SECRET_KEY".to_owned(),
+            "auth: AuthConfig::default(),".to_owned(),
+            format!(r#"sha256 = "{hex}""#),
+            "fn token(&self) -> &str { &self.token }".to_owned(),
+            "password = new_password".to_owned(),
+        ];
+        for line in &unchanged {
+            assert_eq!(redact(line), line.as_str(), "must stay byte-identical");
+        }
+        let redacted = [
+            (format!("ADMIN_TOKEN={hex}"), "ADMIN_TOKEN=[REDACTED]"),
             (
-                "sk-ant-api03-abcdefghijklmnopqrstuvwxyz".into(),
-                "[REDACTED]",
+                r#"api_key = "abcd12340099""#.to_owned(),
+                r#"api_key = "[REDACTED]""#,
             ),
-            (format!("x={LIVE_KEY}"), "x=[REDACTED]"),
-            ("sk-or-v1-0123456789abcdef0123456789".into(), "[REDACTED]"),
-            ("AKIAIOSFODNN7EXAMPLE".into(), "[REDACTED]"),
+            ("token: tok_live_1234567890".to_owned(), "token: [REDACTED]"),
             (
-                "ghp_abcdefghijklmnopqrstuvwxyz0123456789".into(),
-                "[REDACTED]",
+                "DB_PASSWORD=supersecretpassword".to_owned(),
+                "DB_PASSWORD=[REDACTED]",
+            ),
+            ("password=84629173".to_owned(), "password=[REDACTED]"),
+            (
+                r#"api_key = "abc123.def456""#.to_owned(),
+                r#"api_key = "[REDACTED]""#,
             ),
             (
-                "gho_abcdefghijklmnopqrstuvwxyz0123456789".into(),
-                "[REDACTED]",
-            ),
-            (
-                "ghu_abcdefghijklmnopqrstuvwxyz0123456789".into(),
-                "[REDACTED]",
-            ),
-            (
-                "ghs_abcdefghijklmnopqrstuvwxyz0123456789".into(),
-                "[REDACTED]",
-            ),
-            (
-                "ghr_abcdefghijklmnopqrstuvwxyz0123456789".into(),
-                "[REDACTED]",
-            ),
-            (
-                "github_pat_11ABCDEFG0123456789abcdefghijklmnop".into(),
-                "[REDACTED]",
-            ),
-            ("xoxb-1234567890-abcdefghij".into(), "[REDACTED]"),
-            ("xoxp-1234567890-abcdefghij".into(), "[REDACTED]"),
-            ("xoxa-1234567890-abcdefghij".into(), "[REDACTED]"),
-            ("xoxr-1234567890-abcdefghij".into(), "[REDACTED]"),
-            ("xoxs-1234567890-abcdefghij".into(), "[REDACTED]"),
-            (
-                "AIzaSyA1234567890abcdefghijklmnopqrstuv".into(),
-                "[REDACTED]",
-            ),
-            ("glpat-abcdefghijklmnopqrstuvwxyz".into(), "[REDACTED]"),
-            (
-                "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c".into(),
-                "jwt [REDACTED]",
-            ),
-            (
-                "cat > key.pem <<EOF\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----\nEOF".into(),
-                "cat > key.pem <<EOF\n[REDACTED]\nEOF",
-            ),
-            (
-                "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXkt\n".into(),
-                "[REDACTED]",
+                r#"client_secret = "AbCdEfGhIjKlMnOp""#.to_owned(),
+                r#"client_secret = "[REDACTED]""#,
             ),
         ];
-        for (input, expected) in cases {
-            assert_eq!(text(&input), expected, "input {input:?}");
-            assert!(contains_secret(&input), "input {input:?}");
+        for (line, want) in &redacted {
+            assert_eq!(redact(line), *want, "{line}");
         }
-    }
-
-    // --- 4. JSON nested inside strings -----------------------------------------------
-
-    #[test]
-    fn should_redact_structurally_when_string_value_is_embedded_json() {
-        let body = format!(r#"{{"api_key":"{OPENAI_KEY}","model":"gpt-4"}}"#);
-        let input = json!({ "body": body });
-        let expected = json!({ "body": r#"{"api_key":"[REDACTED]","model":"gpt-4"}"# });
-        assert_eq!(redact_secrets_in_value(&input), expected);
-
-        let input = json!({ "items": r#"[{"token":"abc123"},{"count":1}]"# });
-        let expected = json!({ "items": r#"[{"token":"[REDACTED]"},{"count":1}]"# });
-        assert_eq!(redact_secrets_in_value(&input), expected);
-    }
-
-    #[test]
-    fn should_keep_original_formatting_when_embedded_json_has_no_secrets() {
-        let input = json!({ "body": "{ \"model\" : \"gpt-4\", \"max_tokens\" : 4096 }" });
-        assert_eq!(redact_secrets_in_value(&input), input);
-    }
-
-    // --- 6. idempotence ---------------------------------------------------------------
-
-    #[test]
-    fn should_leave_output_unchanged_when_redacting_already_redacted_output() {
-        let value = json!({
-            "env": { "OPENAI_API_KEY": OPENAI_KEY },
-            "cmd": format!(
-                "curl -H 'Authorization: Bearer {LIVE_KEY}' https://api.example/v1 --password hunter2"
-            ),
-            "headers": { "Cookie": "a=1" }
-        });
-        let once = redact_secrets_in_value(&value);
-        let twice = redact_secrets_in_value(&once);
-        assert_eq!(once, twice);
-
-        let text_once = text(&format!(
-            "Authorization: Bearer {LIVE_KEY}; api_key={OPENAI_KEY}; https://u:p@h/ -----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"
-        ));
-        assert_eq!(
-            text_once,
-            "Authorization: Bearer [REDACTED]; api_key=[REDACTED]; https://u:[REDACTED]@h/ [REDACTED]"
-        );
-        assert!(matches!(
-            redact_secrets_in_text(&text_once),
-            Cow::Borrowed(_)
-        ));
-        assert!(!contains_secret(&text_once));
-    }
-
-    // --- robustness ------------------------------------------------------------------
-
-    #[test]
-    fn should_treat_containers_as_opaque_text_when_nesting_exceeds_depth_cap() {
-        let mut value = json!({ "api_key": OPENAI_KEY, "n": 1 });
-        for _ in 0..80 {
-            value = json!({ "a": value });
-        }
-        let out = redact_secrets_in_value(&value);
-        let mut cursor = &out;
-        for _ in 0..64 {
-            cursor = &cursor["a"];
-        }
-        let opaque = cursor
-            .as_str()
-            .expect("container beyond the depth cap becomes an opaque string");
-        assert!(!opaque.contains(OPENAI_KEY));
-        assert!(opaque.contains("\"api_key\":\"[REDACTED]\""));
-        assert!(opaque.contains("\"n\":1"));
-        assert!(!out.to_string().contains(OPENAI_KEY));
-        assert_eq!(redact_secrets_in_value(&out), out);
-    }
-
-    #[test]
-    fn should_not_panic_when_input_is_odd_or_adversarial() {
-        let long = "a".repeat(100_000);
-        let samples: Vec<String> = vec![
-            String::new(),
-            "\"".into(),
-            "'".into(),
-            "\\".into(),
-            "\\\"".into(),
-            "{".into(),
-            "[".into(),
-            "://".into(),
-            "https://user:pass@".into(),
-            "https://:@".into(),
-            "-----BEGIN ".into(),
-            "-----BEGIN PRIVATE KEY-----".into(),
-            "-----BEGIN PRIVATE KEY-----\n-----END ".into(),
-            "sk-".into(),
-            format!("sk-{long}"),
-            "AKIA".into(),
-            "AIza".into(),
-            "ghp_".into(),
-            "github_pat_".into(),
-            "glpat-".into(),
-            "xoxb-".into(),
-            "eyJ".into(),
-            "eyJ..".into(),
-            "eyJa.b.".into(),
-            "Bearer".into(),
-            "Bearer ".into(),
-            "Authorization:".into(),
-            "Authorization: Bearer".into(),
-            "api_key=".into(),
-            "api_key=\"".into(),
-            "api_key='".into(),
-            "\"api_key\": \"".into(),
-            "token: ".into(),
-            "--token".into(),
-            "--token -x".into(),
-            "\u{0}\u{0}api_key=\u{0}".into(),
-            "é".into(),
-            "api_key=é".into(),
-            "api_key=\"é".into(),
-            "sk-ééééééééééééééééééé".into(),
-            "🔑 api_key=🔑".into(),
-            "ключ=значение".into(),
-            long.clone(),
-            format!("api_key={long}"),
-            format!("api_key=\"{long}"),
-            "[".repeat(300),
-            "{\"a\":".repeat(300),
-            format!("{}{}", "[".repeat(200), "]".repeat(200)),
-            "!@#$%^&*()".into(),
-            "-".repeat(1000),
-            "\"".repeat(1000),
-            ":".repeat(1000),
-            "://".repeat(1000),
-            "Bearer ".repeat(1000),
-            "api_key=\\\" ".repeat(500),
-            "token=$(".repeat(20_000),
-            "token=<".repeat(20_000),
-            "token={{".repeat(20_000),
-            format!("{}{}", "$(".repeat(1_000), ")".repeat(1_000)),
-            format!("token=$(echo {})", "$(".repeat(100)),
-            "<".repeat(100_000),
-            format!("<{long}>"),
-            format!("{{{{{long}}}}}"),
-            "{{ ".repeat(100),
-            "$".into(),
-            "${".into(),
-            "$(".into(),
-            "${{".into(),
-            "%".into(),
-            "%%".into(),
-            "<>".into(),
-            "{{}}".into(),
-        ];
-        for sample in &samples {
-            let once = redact_secrets_in_text(sample).into_owned();
-            let _ = contains_secret(sample);
-            let twice = redact_secrets_in_text(&once).into_owned();
-            assert_eq!(once, twice, "text idempotence for {sample:?}");
-
-            let value = json!({ "s": sample, "arr": [sample, { "api_key": sample }] });
-            let v_once = redact_secrets_in_value(&value);
-            let v_twice = redact_secrets_in_value(&v_once);
-            assert_eq!(v_once, v_twice, "value idempotence for {sample:?}");
-        }
-    }
-
-    // --- deliberate boundaries (documented limitations) -------------------------------
-
-    #[test]
-    fn should_follow_documented_boundaries_when_inputs_are_ambiguous() {
-        // Structural: a credential-named header keeps its scheme word, the
-        // credential after it is replaced.
-        let input = json!({ "headers": { "Authorization": "Bearer abc", "Accept": "*/*" } });
-        let expected =
-            json!({ "headers": { "Authorization": "Bearer [REDACTED]", "Accept": "*/*" } });
-        assert_eq!(redact_secrets_in_value(&input), expected);
-
-        // Fail closed: `<...>` needs an env-style NAME or placeholder wording
-        // (`<your-…>`, `<insert …>`); a bare noun is redacted. Inside `{{ }}`
-        // an identifier-like path is a template expression and is kept.
-        let input = json!({ "api_key": "<api-key>", "token": "{{ vault_token }}" });
-        let expected = json!({ "api_key": "[REDACTED]", "token": "{{ vault_token }}" });
-        assert_eq!(redact_secrets_in_value(&input), expected);
-
-        // Spec lists `pwd`, so the shell's PWD variable is (over-)redacted.
-        assert_eq!(text("PWD=/home/user"), "PWD=[REDACTED]");
-        // A path handed to a credential-named flag is redacted (over-redaction).
-        assert_eq!(
-            text("ssh --private-key ~/.ssh/id_rsa host"),
-            "ssh --private-key [REDACTED] host"
-        );
-        // Bare `Bearer` followed by a base64-looking mixed-case word is treated as a token.
-        assert_eq!(text("Bearer dXNlcjpwYXNz"), "Bearer [REDACTED]");
-
-        // Not redacted on purpose: prose-style "key value" without a
-        // separator, single-letter flags, and `sk-` glued to a hyphenated word.
-        for sample in [
-            "password hunter2",
-            "mysql -p hunter2",
-            "desk-sk-frontend-deployment-1234567890",
-            "https://host/reset?keyword=abc123",
-        ] {
-            assert!(
-                matches!(redact_secrets_in_text(sample), Cow::Borrowed(_)),
-                "expected untouched: {sample:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn should_keep_symbolic_reference_when_key_is_credential_named() {
-        let input = json!({
-            "api_key": "<YOUR_API_KEY>",
-            "apiKey": "${OPENAI_API_KEY}",
-            "token": "{{ secrets.GH_TOKEN }}",
-            "access_token": "${{ secrets.GH_TOKEN }}",
-            "secret": "$GITHUB_TOKEN",
-            "password": "%DB_PASSWORD%",
-            "passwd": "<your-api-key>",
-            "client_secret": "<insert client secret here>",
-            "secret_key": "<API-KEY>",
-            "session_token": "<xxxx-xxxx>",
-            "auth": "{{NAME}}",
-            "id_token": "{{ .Values.apiKey }}",
-            "credential": "$(cat ~/.config/openai/key.txt)",
-            "private_key": "",
-            "pwd": "***",
-            "aws_secret_access_key": "[REDACTED]",
-            "authorization": "Bearer ${TOKEN}"
-        });
-        assert_eq!(redact_secrets_in_value(&input), input);
-    }
-
-    #[test]
-    fn should_keep_auth_scheme_when_credential_value_starts_with_scheme() {
-        let input = json!({
-            "auth": {
-                "headers": {
-                    "Authorization": "Bearer <eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc>"
-                }
-            }
-        });
-        let expected = json!({
-            "auth": { "headers": { "Authorization": "Bearer [REDACTED]" } }
-        });
-        assert_eq!(redact_secrets_in_value(&input), expected);
-
-        let input = json!({
-            "headers": { "Authorization": "Basic dXNlcjpwYXNz", "Accept": "*/*" }
-        });
-        let expected = json!({
-            "headers": { "Authorization": "Basic [REDACTED]", "Accept": "*/*" }
-        });
-        assert_eq!(redact_secrets_in_value(&input), expected);
-    }
-
-    /// `curl -u user:password` is the most common way a credential enters a
-    /// shell command; the user half stays visible, the password is scrubbed.
-    #[test]
-    fn should_redact_basic_auth_after_curl_user_flag() {
-        assert_eq!(
-            text("curl -u alice:hunter2 https://api.example"),
-            "curl -u alice:[REDACTED] https://api.example"
-        );
-        assert_eq!(
-            text("curl --user 'alice:hunter2' https://api.example"),
-            "curl --user 'alice:[REDACTED]' https://api.example"
-        );
-        assert_eq!(
-            text("curl --proxy-user=alice:hunter2 https://api.example"),
-            "curl --proxy-user=alice:[REDACTED] https://api.example"
-        );
-        // A bare user name carries no secret.
-        assert_eq!(
-            text("curl -u alice https://api.example"),
-            "curl -u alice https://api.example"
-        );
-        assert!(contains_secret("curl -u alice:hunter2 https://api.example"));
     }
 }

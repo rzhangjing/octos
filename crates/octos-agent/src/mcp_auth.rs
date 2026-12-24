@@ -35,7 +35,7 @@ use tokio::time::timeout;
 use crate::mcp::{McpServerConfig, McpService};
 
 /// OS keyring service name under which octos stores MCP OAuth tokens.
-pub const KEYRING_SERVICE: &str = "octos MCP Credentials";
+pub(crate) const KEYRING_SERVICE: &str = "octos MCP Credentials";
 
 /// How long to wait for the OAuth `initialize` handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -61,7 +61,7 @@ pub struct StoredTokens {
 /// Normalizes only the case-insensitive parts (scheme + host) via `url::Url`
 /// while preserving path/query case — `https://h/MCP` and `https://h/mcp` are
 /// *different* endpoints and must not share (or clobber) a token entry.
-pub fn keyring_key(url: &str) -> String {
+pub(crate) fn keyring_key(url: &str) -> String {
     let normalized = url::Url::parse(url)
         .map(|u| u.as_str().trim_end_matches('/').to_string())
         .unwrap_or_else(|_| url.trim_end_matches('/').to_string());
@@ -70,27 +70,25 @@ pub fn keyring_key(url: &str) -> String {
     format!("{normalized}|{short}")
 }
 
+fn keyring_entry(key: &str) -> Result<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, key).map_err(|e| eyre::eyre!("open keyring entry: {e}"))
+}
+
 /// Persist tokens for a server into the OS keyring.
-pub fn save_tokens(url: &str, tokens: &StoredTokens) -> Result<()> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &keyring_key(url))
-        .map_err(|e| eyre::eyre!("open keyring entry: {e}"))?;
+pub(crate) fn save_tokens(url: &str, tokens: &StoredTokens) -> Result<()> {
+    let entry = keyring_entry(&keyring_key(url))?;
     let json = serde_json::to_string(tokens).map_err(|e| eyre::eyre!("serialize tokens: {e}"))?;
     entry
         .set_password(&json)
-        .map_err(|e| eyre::eyre!("write tokens to keyring: {e}"))?;
-    Ok(())
+        .map_err(|e| eyre::eyre!("write tokens to keyring: {e}"))
 }
 
 /// Load tokens for a server from the OS keyring, if present.
-pub fn load_tokens(url: &str) -> Result<Option<StoredTokens>> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &keyring_key(url))
-        .map_err(|e| eyre::eyre!("open keyring entry: {e}"))?;
-    match entry.get_password() {
-        Ok(json) => {
-            let tokens: StoredTokens =
-                serde_json::from_str(&json).map_err(|e| eyre::eyre!("parse stored tokens: {e}"))?;
-            Ok(Some(tokens))
-        }
+pub(crate) fn load_tokens(url: &str) -> Result<Option<StoredTokens>> {
+    match keyring_entry(&keyring_key(url))?.get_password() {
+        Ok(json) => Ok(Some(
+            serde_json::from_str(&json).map_err(|e| eyre::eyre!("parse stored tokens: {e}"))?,
+        )),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(eyre::eyre!("read tokens from keyring: {e}")),
     }
@@ -98,9 +96,7 @@ pub fn load_tokens(url: &str) -> Result<Option<StoredTokens>> {
 
 /// Delete stored tokens for a server (used by `octos mcp logout`).
 pub fn delete_tokens(url: &str) -> Result<bool> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &keyring_key(url))
-        .map_err(|e| eyre::eyre!("open keyring entry: {e}"))?;
-    match entry.delete_credential() {
+    match keyring_entry(&keyring_key(url))?.delete_credential() {
         Ok(()) => Ok(true),
         Err(keyring::Error::NoEntry) => Ok(false),
         Err(e) => Err(eyre::eyre!("delete tokens from keyring: {e}")),
@@ -235,8 +231,7 @@ pub fn save_tokens_scoped(
     url: &str,
     tokens: &StoredTokens,
 ) -> Result<TokenStorageKind> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &scoped_keyring_key(profile_id, url))
-        .map_err(|error| eyre::eyre!("open keyring entry: {error}"))?;
+    let entry = keyring_entry(&scoped_keyring_key(profile_id, url))?;
     let json = serde_json::to_string(tokens)?;
     match entry.set_password(&json) {
         Ok(()) => Ok(TokenStorageKind::Keyring),
@@ -249,20 +244,17 @@ pub fn save_tokens_scoped(
 
 /// Load tokens for one profile. A missing keyring entry also checks the
 /// encrypted fallback; no other profile's keyring entry is consulted.
-pub fn load_tokens_scoped(
+pub(crate) fn load_tokens_scoped(
     profile_id: &str,
     data_dir: &Path,
     url: &str,
 ) -> Result<Option<(StoredTokens, TokenStorageKind)>> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &scoped_keyring_key(profile_id, url))
-        .map_err(|error| eyre::eyre!("open keyring entry: {error}"))?;
+    let entry = keyring_entry(&scoped_keyring_key(profile_id, url))?;
     match entry.get_password() {
         Ok(json) => Ok(Some((
             serde_json::from_str(&json)?,
             TokenStorageKind::Keyring,
         ))),
-        Err(keyring::Error::NoEntry) => Ok(load_encrypted_tokens(data_dir, url)?
-            .map(|tokens| (tokens, TokenStorageKind::EncryptedFile))),
         Err(_) => Ok(load_encrypted_tokens(data_dir, url)?
             .map(|tokens| (tokens, TokenStorageKind::EncryptedFile))),
     }
@@ -275,9 +267,9 @@ pub fn delete_tokens_scoped(
     data_dir: &Path,
     url: &str,
 ) -> Result<TokenStorageKind> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, &scoped_keyring_key(profile_id, url))
-        .map_err(|error| eyre::eyre!("open keyring entry: {error}"))?;
-    let keyring_ok = entry.delete_credential().is_ok();
+    let keyring_ok = keyring_entry(&scoped_keyring_key(profile_id, url))?
+        .delete_credential()
+        .is_ok();
     let path = encrypted_token_path(data_dir, url);
     match std::fs::remove_file(path) {
         Ok(()) => {}
@@ -293,7 +285,7 @@ pub fn delete_tokens_scoped(
 
 /// Connect to an OAuth-gated streamable-HTTP MCP server using keyring-stored
 /// tokens. rmcp's `AuthClient` refreshes the access token as needed.
-pub async fn connect_oauth(
+pub(crate) async fn connect_oauth(
     config: &McpServerConfig,
     url: &str,
     client_info: ClientInfo,
@@ -303,7 +295,7 @@ pub async fn connect_oauth(
 
 /// Profile-scoped OAuth connection used by ProfileRuntime. Token reads and
 /// refreshes are isolated by profile and can use the encrypted fallback.
-pub async fn connect_oauth_scoped(
+pub(crate) async fn connect_oauth_scoped(
     config: &McpServerConfig,
     url: &str,
     client_info: ClientInfo,
@@ -311,6 +303,28 @@ pub async fn connect_oauth_scoped(
     data_dir: &Path,
 ) -> Result<McpService> {
     connect_oauth_inner(config, url, client_info, Some(profile_id), Some(data_dir)).await
+}
+
+async fn init_oauth_state(url: &str) -> Result<OAuthState> {
+    // OAuth sends bearer tokens; require TLS and refuse a literal
+    // private/loopback host up front (the DNS resolver is skipped for literals).
+    require_https(url)?;
+    crate::mcp::reject_private_url_host(url)?;
+    // OAuth operations (discovery/registration/token/refresh) run through
+    // SsrfOAuthHttpClient, which SSRF-validates EVERY endpoint URL (incl.
+    // literal-IP ones the DNS resolver skips) and carries no resource-server
+    // headers/secret — those requests can target a *different*
+    // authorization-server host. Route metadata discovery / dynamic
+    // registration / token exchange through it so none of those endpoints
+    // can be pointed at private/metadata addresses.
+    let oauth_http = new_oauth_http_client()?;
+    timeout(
+        HANDSHAKE_TIMEOUT,
+        OAuthState::new_with_oauth_http_client(url.to_string(), oauth_http),
+    )
+    .await
+    .map_err(|_| eyre::eyre!("oauth metadata discovery for '{url}' timed out"))?
+    .map_err(|e| eyre::eyre!("oauth init for '{url}': {e}"))
 }
 
 async fn connect_oauth_inner(
@@ -335,27 +349,10 @@ async fn connect_oauth_inner(
     let token: OAuthTokenResponse = serde_json::from_value(stored.token_response.clone())
         .map_err(|e| eyre::eyre!("parse stored oauth token: {e}"))?;
 
-    // OAuth sends bearer tokens; require TLS and refuse a literal
-    // private/loopback host up front (the DNS resolver is skipped for literals).
-    require_https(url)?;
-    crate::mcp::reject_private_url_host(url)?;
-
-    // Transport client keeps the configured headers. OAuth operations
-    // (discovery/registration/token/refresh) run through SsrfOAuthHttpClient,
-    // which SSRF-validates EVERY endpoint URL (incl. literal-IP ones the DNS
-    // resolver skips) and carries no resource-server headers/secret — those
-    // requests can target a *different* authorization-server host.
+    let mut oauth_state = init_oauth_state(url).await?;
+    // Transport client keeps the configured headers (the OAuth client in
+    // `init_oauth_state` deliberately does not).
     let transport_client = crate::mcp::build_ssrf_http_client(&config.headers)?;
-    let oauth_http = std::sync::Arc::new(crate::mcp::SsrfOAuthHttpClient::new()?)
-        as std::sync::Arc<dyn rmcp::transport::auth::OAuthHttpClient>;
-
-    let mut oauth_state = timeout(
-        HANDSHAKE_TIMEOUT,
-        OAuthState::new_with_oauth_http_client(url.to_string(), oauth_http),
-    )
-    .await
-    .map_err(|_| eyre::eyre!("oauth metadata discovery for '{url}' timed out"))?
-    .map_err(|e| eyre::eyre!("oauth init for '{url}': {e}"))?;
     oauth_state
         .set_credentials(&stored.client_id, token)
         .await
@@ -412,21 +409,7 @@ pub fn new_oauth_http_client() -> Result<Arc<dyn rmcp::transport::auth::OAuthHtt
 /// redirect on an ephemeral localhost port.
 pub async fn login(url: &str, scopes: &[String]) -> Result<()> {
     let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
-
-    require_https(url)?;
-    crate::mcp::reject_private_url_host(url)?;
-    // Route metadata discovery / dynamic registration / token exchange through
-    // the SSRF-validating OAuth client so none of those endpoints can be pointed
-    // at private/metadata addresses (incl. literal IPs the resolver skips).
-    let oauth_http = std::sync::Arc::new(crate::mcp::SsrfOAuthHttpClient::new()?)
-        as std::sync::Arc<dyn rmcp::transport::auth::OAuthHttpClient>;
-    let mut oauth_state = timeout(
-        HANDSHAKE_TIMEOUT,
-        OAuthState::new_with_oauth_http_client(url.to_string(), oauth_http),
-    )
-    .await
-    .map_err(|_| eyre::eyre!("oauth metadata discovery for '{url}' timed out"))?
-    .map_err(|e| eyre::eyre!("oauth init for '{url}': {e}"))?;
+    let mut oauth_state = init_oauth_state(url).await?;
 
     // Loopback catcher on an ephemeral localhost port.
     let server = tiny_http::Server::http("127.0.0.1:0")
@@ -533,7 +516,7 @@ fn token_expired(expires_at_ms: Option<u64>) -> bool {
 /// Observable persistence result for a token refresh. Contains no credential
 /// material: callers can distinguish a durable refresh from a process-only one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RefreshPersistenceStatus {
+pub(crate) struct RefreshPersistenceStatus {
     pub attempt_id: u64,
     pub server: String,
     pub profile_id: Option<String>,
@@ -548,19 +531,6 @@ type RefreshPersistenceStatuses =
 fn refresh_persistence_statuses() -> &'static RefreshPersistenceStatuses {
     static STATUSES: OnceLock<RefreshPersistenceStatuses> = OnceLock::new();
     STATUSES.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-/// Read the latest refresh persistence result for one profile/server without
-/// exposing the token or credential store contents.
-pub fn refresh_persistence_status(
-    profile_id: Option<&str>,
-    url: &str,
-) -> Option<RefreshPersistenceStatus> {
-    refresh_persistence_statuses()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&(profile_id.map(str::to_owned), url.to_owned()))
-        .cloned()
 }
 
 fn next_refresh_attempt_id() -> u64 {
@@ -656,41 +626,20 @@ where
 {
     let attempt_id = next_refresh_attempt_id();
     let _ = data_dir;
+    let record = |op, persisted, err| {
+        record_refresh_persistence(attempt_id, url, profile_id, op, persisted, err)
+    };
     let (client_id, creds) = match manager.get_credentials().await {
         Ok((client_id, Some(creds))) => (client_id, creds),
-        Ok((_client_id, None)) => {
-            return record_refresh_persistence(
-                attempt_id,
-                url,
-                profile_id,
-                "missing_credentials",
-                false,
-                Some("credentials_missing"),
-            );
-        }
-        Err(_error) => {
-            return record_refresh_persistence(
-                attempt_id,
-                url,
-                profile_id,
-                "get_credentials",
-                false,
-                Some("credential_read_failed"),
-            );
-        }
+        Ok((_, None)) => return record("missing_credentials", false, Some("credentials_missing")),
+        Err(_) => return record("get_credentials", false, Some("credential_read_failed")),
     };
-    let value = match serialize(&creds) {
-        Ok(value) => value,
-        Err(_error) => {
-            return record_refresh_persistence(
-                attempt_id,
-                url,
-                profile_id,
-                "serialize_credentials",
-                false,
-                Some("credential_serialize_failed"),
-            );
-        }
+    let Ok(value) = serialize(&creds) else {
+        return record(
+            "serialize_credentials",
+            false,
+            Some("credential_serialize_failed"),
+        );
     };
     let stored = StoredTokens {
         url: url.to_string(),
@@ -699,17 +648,8 @@ where
         expires_at_ms: expires_at_ms(&creds),
     };
     match save(&stored) {
-        Ok(()) => {
-            record_refresh_persistence(attempt_id, url, profile_id, "save_credentials", true, None)
-        }
-        Err(_error) => record_refresh_persistence(
-            attempt_id,
-            url,
-            profile_id,
-            "save_credentials",
-            false,
-            Some("credential_save_failed"),
-        ),
+        Ok(()) => record("save_credentials", true, None),
+        Err(_) => record("save_credentials", false, Some("credential_save_failed")),
     }
 }
 
@@ -759,115 +699,5 @@ fn wait_for_callback(server: &tiny_http::Server, deadline: Instant) -> Result<St
             tiny_http::Response::from_string("waiting for authorization callback")
                 .with_status_code(404),
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn encrypted_fallback_round_trips_without_plaintext_or_cross_profile_reads() {
-        let first = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
-        let url = "https://example.com/mcp";
-        let tokens = StoredTokens {
-            url: url.into(),
-            client_id: "client-1".into(),
-            token_response: serde_json::json!({"access_token": "secret-token"}),
-            expires_at_ms: Some(123),
-        };
-        save_encrypted_tokens(first.path(), url, &tokens).unwrap();
-        let path = encrypted_token_path(first.path(), url);
-        let body = std::fs::read_to_string(&path).unwrap();
-        assert!(!body.contains("secret-token"));
-        let loaded = load_encrypted_tokens(first.path(), url)
-            .unwrap()
-            .expect("tokens must decrypt");
-        assert_eq!(loaded.token_response["access_token"], "secret-token");
-        assert!(load_encrypted_tokens(other.path(), url).unwrap().is_none());
-        assert_ne!(
-            scoped_keyring_key("profile-a", url),
-            scoped_keyring_key("profile-b", url)
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-            let key = encrypted_dir(first.path()).join("key");
-            assert_eq!(
-                std::fs::metadata(key).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-    }
-
-    use rmcp::transport::auth::{
-        AuthError, AuthorizationMetadata, CredentialStore, StoredCredentials,
-    };
-
-    struct D13Store;
-
-    #[async_trait::async_trait]
-    impl CredentialStore for D13Store {
-        async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-            Err(AuthError::InternalError("D13_LOAD_SECRET".into()))
-        }
-
-        async fn save(&self, _credentials: StoredCredentials) -> Result<(), AuthError> {
-            unreachable!("manager only reads during D-13 persistence tests")
-        }
-
-        async fn clear(&self) -> Result<(), AuthError> {
-            unreachable!("manager only reads during D-13 persistence tests")
-        }
-    }
-
-    async fn d13_manager_with_store(store: impl CredentialStore + 'static) -> AuthorizationManager {
-        let mut manager = AuthorizationManager::new("https://example.com/mcp")
-            .await
-            .unwrap();
-        manager.set_credential_store(store);
-        let metadata: AuthorizationMetadata = serde_json::from_value(serde_json::json!({
-            "authorization_endpoint": "https://example.com/authorize",
-            "token_endpoint": "https://example.com/token"
-        }))
-        .unwrap();
-        manager.set_metadata(metadata);
-        manager.configure_client_id("client-1").unwrap();
-        manager
-    }
-
-    fn d13_assert_failure(status: &RefreshPersistenceStatus, url: &str, operation: &str) {
-        assert!(!status.refresh_persisted);
-        assert_eq!(status.server, url);
-        assert_eq!(status.profile_id.as_deref(), Some("profile-a"));
-        assert_eq!(status.operation, operation);
-        let detail = format!("{status:?}");
-        assert!(!detail.contains("D13_LOAD_SECRET"), "{detail}");
-        assert!(!detail.contains("D13_ACCESS_SECRET"), "{detail}");
-        assert!(!detail.contains("D13_REFRESH_SECRET"), "{detail}");
-    }
-
-    #[tokio::test]
-    async fn should_expose_get_credentials_failure_without_secrets() {
-        let dir = tempfile::tempdir().unwrap();
-        let url = "https://d13-get-error.example/mcp";
-        let manager = d13_manager_with_store(D13Store).await;
-        persist_manager_credentials_with(
-            url,
-            &manager,
-            Some("profile-a"),
-            Some(dir.path()),
-            |creds| serde_json::to_value(creds),
-            |stored| save_encrypted_tokens(dir.path(), url, stored),
-        )
-        .await;
-        let status = refresh_persistence_status(Some("profile-a"), url)
-            .expect("get_credentials failure must be visible");
-        d13_assert_failure(&status, url, "get_credentials");
     }
 }

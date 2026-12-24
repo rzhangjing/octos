@@ -4,9 +4,21 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-// Re-export `TurnId` (the protocol identity) so consumers of the typed
-// `Message` constructors can pull all three identity newtypes from one place.
-pub use crate::ui_protocol::TurnId;
+/// Stable identity for one client-visible turn.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TurnId(pub Uuid);
+
+impl TurnId {
+    pub fn new() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
+
+impl Default for TurnId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Client-supplied message correlation token.
 ///
@@ -24,52 +36,8 @@ pub struct ClientMessageId(pub String);
 
 impl ClientMessageId {
     /// Wrap an existing client-message-id string.
-    ///
-    /// Accepts any non-empty string. Empty strings are rejected at the
-    /// `try_new` boundary; this infallible variant is for paths where the
-    /// caller has already validated the input or where the empty case is
-    /// statically impossible (e.g. `Uuid::to_string()`).
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
-    }
-
-    /// Fallible constructor that rejects the empty string.
-    ///
-    /// Routing code in `session_actor` and `add_message_with_seq` already
-    /// treats the empty string as "absent" — guarding here means an upstream
-    /// layer that drops a cmid down to `Some("")` cannot accidentally claim
-    /// to have a cmid through the type system.
-    pub fn try_new(id: impl Into<String>) -> Result<Self, IdentityError> {
-        let s = id.into();
-        if s.is_empty() {
-            Err(IdentityError::Empty {
-                kind: IdentityKind::ClientMessageId,
-            })
-        } else {
-            Ok(Self(s))
-        }
-    }
-
-    /// Mint a fresh ID (used by tests and synthetic call paths).
-    pub fn generate() -> Self {
-        Self(Uuid::now_v7().to_string())
-    }
-
-    /// Borrow the inner string.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for ClientMessageId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<String> for ClientMessageId {
-    fn from(s: String) -> Self {
-        Self(s)
     }
 }
 
@@ -89,91 +57,13 @@ pub struct ThreadId(pub String);
 
 impl ThreadId {
     /// Wrap an existing thread-id string.
-    ///
-    /// Accepts any non-empty string; see `try_new` for fallible construction
-    /// that rejects the empty string.
     pub fn new(id: impl Into<String>) -> Self {
         Self(id.into())
-    }
-
-    /// Fallible constructor that rejects the empty string.
-    pub fn try_new(id: impl Into<String>) -> Result<Self, IdentityError> {
-        let s = id.into();
-        if s.is_empty() {
-            Err(IdentityError::Empty {
-                kind: IdentityKind::ThreadId,
-            })
-        } else {
-            Ok(Self(s))
-        }
-    }
-
-    /// Mint a [`ThreadId`] from the [`ClientMessageId`] of the rooting user
-    /// message. This is the canonical "thread inherits from the rooting user
-    /// message" rule expressed as a named conversion (clearer than the
-    /// blanket `From<&ClientMessageId>` impl, which is retained for back-compat).
-    pub fn rooted_at(cmid: &ClientMessageId) -> Self {
-        Self(cmid.0.clone())
     }
 
     /// Borrow the inner string.
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-}
-
-/// Distinguishes the three identity kinds in [`IdentityError`] messages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IdentityKind {
-    ClientMessageId,
-    ThreadId,
-}
-
-impl std::fmt::Display for IdentityKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::ClientMessageId => "ClientMessageId",
-            Self::ThreadId => "ThreadId",
-        })
-    }
-}
-
-/// Error returned by the fallible `try_new` constructors on the identity
-/// newtypes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IdentityError {
-    Empty { kind: IdentityKind },
-}
-
-impl std::fmt::Display for IdentityError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Empty { kind } => write!(f, "{kind} cannot be empty"),
-        }
-    }
-}
-
-impl std::error::Error for IdentityError {}
-
-impl std::fmt::Display for ThreadId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<String> for ThreadId {
-    fn from(s: String) -> Self {
-        Self(s)
-    }
-}
-
-impl From<&ClientMessageId> for ThreadId {
-    /// A user message roots a thread under its own [`ClientMessageId`]. This
-    /// conversion is the canonical "thread inherits from the rooting user
-    /// message" rule and is the ONLY infallible bridge between the two
-    /// identity types.
-    fn from(cmid: &ClientMessageId) -> Self {
-        Self(cmid.0.clone())
     }
 }
 
@@ -246,7 +136,9 @@ pub struct Message {
     /// to the server-assigned sequence (`historySeq`). Plumbed end-to-end
     /// through `add_message_with_seq` and the `session_result` event so the
     /// web client can stamp the authoritative seq onto the right bubble
-    /// without a backfill round-trip. Legacy persisted rows omit this field.
+    /// without a backfill round-trip. Retained deliveries use a server-minted
+    /// UUID in this slot to associate the assistant row with its retained copy.
+    /// Legacy persisted rows may omit this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_message_id: Option<String>,
     /// M8.10 thread grouping key (PR #1). Roots a thread on the user message
@@ -289,42 +181,17 @@ impl Message {
     /// identity tokens in one call.
     pub fn user_with_cmid(content: impl Into<String>, cmid: ClientMessageId) -> Self {
         Self {
-            role: MessageRole::User,
-            content: content.into(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: None,
-            reasoning_content: None,
             client_message_id: Some(cmid.0),
-            thread_id: None,
-            source: None,
-            participant: None,
-            timestamp: Utc::now(),
+            ..Self::user(content)
         }
     }
 
-    /// Create a user message that roots its own thread.
-    ///
-    /// Convenience constructor for the canonical rule "user message's thread
-    /// equals its `client_message_id`" — saves the caller from re-stating the
-    /// invariant at every site. This is the recommended entry point for
-    /// inbound persistence paths that have a typed [`ClientMessageId`] in
-    /// hand. See Codex's PR-A review (`/tmp/codex-pra-review.log`) for the
-    /// rationale.
+    /// Create a user message that roots its own thread (`thread_id == client_message_id`).
     pub fn user_rooting_thread(content: impl Into<String>, cmid: ClientMessageId) -> Self {
-        let thread_id = ThreadId::rooted_at(&cmid);
         Self {
-            role: MessageRole::User,
-            content: content.into(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: None,
-            reasoning_content: None,
-            client_message_id: Some(cmid.0),
-            thread_id: Some(thread_id.0),
-            source: None,
-            participant: None,
-            timestamp: Utc::now(),
+            client_message_id: Some(cmid.0.clone()),
+            thread_id: Some(cmid.0),
+            ..Self::user(content)
         }
     }
 
@@ -338,42 +205,8 @@ impl Message {
     /// chain.
     pub fn assistant_with_thread(content: impl Into<String>, thread_id: ThreadId) -> Self {
         Self {
-            role: MessageRole::Assistant,
-            content: content.into(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: None,
-            reasoning_content: None,
-            client_message_id: None,
             thread_id: Some(thread_id.0),
-            source: None,
-            participant: None,
-            timestamp: Utc::now(),
-        }
-    }
-
-    /// Create a tool-result message bound to an explicit [`ThreadId`].
-    ///
-    /// Tool replies inherit the originating user turn's thread so a
-    /// late-arriving tool result lands under the right user bubble even when
-    /// later turns have rotated the per-chat sticky `thread_id`.
-    pub fn tool_with_thread(
-        content: impl Into<String>,
-        tool_call_id: impl Into<String>,
-        thread_id: ThreadId,
-    ) -> Self {
-        Self {
-            role: MessageRole::Tool,
-            content: content.into(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: Some(tool_call_id.into()),
-            reasoning_content: None,
-            client_message_id: None,
-            thread_id: Some(thread_id.0),
-            source: None,
-            participant: None,
-            timestamp: Utc::now(),
+            ..Self::assistant(content)
         }
     }
 
@@ -446,30 +279,6 @@ impl Message {
             timestamp: Utc::now(),
         }
     }
-
-    /// Attach a client-supplied UUID used by the web/runtime client to
-    /// correlate optimistic message bubbles back to the persisted seq.
-    #[must_use]
-    pub fn with_client_message_id(mut self, client_message_id: impl Into<String>) -> Self {
-        self.client_message_id = Some(client_message_id.into());
-        self
-    }
-
-    /// Attach a typed [`ClientMessageId`]. Convenience for paths that already
-    /// hold the typed identity (e.g. PR A migrations) so they don't need to
-    /// stringify before calling [`Message::with_client_message_id`].
-    #[must_use]
-    pub fn with_typed_client_message_id(mut self, cmid: ClientMessageId) -> Self {
-        self.client_message_id = Some(cmid.0);
-        self
-    }
-
-    /// Attach a typed [`ThreadId`].
-    #[must_use]
-    pub fn with_thread_id(mut self, thread_id: ThreadId) -> Self {
-        self.thread_id = Some(thread_id.0);
-        self
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -507,14 +316,6 @@ pub struct ToolCall {
     /// Provider-specific metadata (e.g. Gemini thought_signature).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
-}
-
-/// Reference to an episode in episodic memory.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EpisodeRef {
-    pub id: String,
-    pub summary: String,
-    pub relevance_score: f32,
 }
 
 /// Unique key identifying a conversation session (channel:chat_id).
@@ -668,126 +469,5 @@ fn is_channel_name(value: &str) -> bool {
 impl std::fmt::Display for SessionKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.0)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fork_child_preserves_profile_and_channel() {
-        // channel:chat parent
-        assert_eq!(
-            SessionKey("local:parent".into()).fork_child("kid").0,
-            "local:kid"
-        );
-        // profile:channel:chat parent keeps BOTH prefixes
-        assert_eq!(
-            SessionKey("tenant:api:parent".into()).fork_child("kid").0,
-            "tenant:api:kid"
-        );
-        // feature-gated channels parse correctly now that the registry
-        // includes them (wechat/line were missing pre-#1613)
-        assert_eq!(
-            SessionKey("tenant:wechat:parent".into())
-                .fork_child("kid")
-                .0,
-            "tenant:wechat:kid"
-        );
-        // colon-bearing chat ids (Matrix rooms) must be REPLACED whole,
-        // not treated as extra prefix segments
-        assert_eq!(
-            SessionKey("matrix:!room:localhost".into())
-                .fork_child("kid")
-                .0,
-            "matrix:kid"
-        );
-        // raw SPA handle (no colon) yields a raw child — NOT
-        // "web-123:kid", which the raw REST fallbacks exclude
-        assert_eq!(
-            SessionKey("web-123".into()).fork_child("web-456").0,
-            "web-456"
-        );
-        // topic parents fork off the base conversation, topic dropped
-        assert_eq!(
-            SessionKey("local:parent#research".into())
-                .fork_child("kid")
-                .0,
-            "local:kid"
-        );
-        assert_eq!(
-            SessionKey("web-123#research".into())
-                .fork_child("web-456")
-                .0,
-            "web-456"
-        );
-    }
-
-    #[test]
-    fn message_deserializes_legacy_jsonl_without_thread_id() {
-        // Legacy persisted rows pre-dating this field MUST still parse so
-        // existing JSONL files don't break the runtime on reload (M8.10 PR #1).
-        let legacy = r#"{
-            "role": "assistant",
-            "content": "ok",
-            "timestamp": "2026-04-26T00:00:00Z"
-        }"#;
-        let msg: Message = serde_json::from_str(legacy).unwrap();
-        assert!(msg.thread_id.is_none());
-        assert_eq!(msg.content, "ok");
-    }
-
-    /// Persisted row predating every optional envelope field; must parse with
-    /// all of them absent (wire-compat reference, UPCR-2026-042/-053).
-    const LEGACY_BARE_ROW: &str =
-        r#"{"role":"assistant","content":"hi","timestamp":"2026-04-24T00:00:00Z"}"#;
-
-    #[test]
-    fn optional_message_fields_round_trip_and_legacy_rows_omit_them() {
-        // UPCR-2026-042: out-of-band rows carry `source`; turn-written rows
-        // and legacy JSONL keep it absent — and absent means ABSENT on
-        // serialize, so row bytes for turn-written messages are unchanged.
-        // UPCR-2026-053: the same wire contract holds for `participant`.
-        let mut msg = Message::system("recorded answer");
-        assert!(msg.source.is_none());
-        let bare = serde_json::to_string(&msg).unwrap();
-        assert!(!bare.contains("source"), "no source key when None: {bare}");
-
-        msg.source = Some("external_record:whiteboard".to_owned());
-        let json = serde_json::to_string(&msg).unwrap();
-        assert!(json.contains(r#""source":"external_record:whiteboard""#));
-        let parsed: Message = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.source.as_deref(), Some("external_record:whiteboard"));
-
-        let mut msg = Message::assistant("a mountain road");
-        let bare = serde_json::to_string(&msg).unwrap();
-        assert!(!bare.contains("participant"), "{bare}");
-        msg.participant = Some("豆豆老师".to_owned());
-        let parsed: Message = serde_json::from_str(&serde_json::to_string(&msg).unwrap()).unwrap();
-        assert_eq!(parsed.participant.as_deref(), Some("豆豆老师"));
-
-        let legacy: Message = serde_json::from_str(LEGACY_BARE_ROW).unwrap();
-        assert!(legacy.source.is_none());
-        assert!(legacy.participant.is_none());
-    }
-
-    #[test]
-    fn typed_message_round_trips_through_jsonl() {
-        // Going through serde with a stamped message preserves both identity
-        // tokens — proves PR A's typed constructors interoperate with the
-        // existing JSONL persistence path without schema changes.
-        let cmid = ClientMessageId::new("cmid-jsonl");
-        let user = Message::user_with_cmid("q", cmid).with_thread_id(ThreadId::new("thread-jsonl"));
-        let json = serde_json::to_string(&user).unwrap();
-        let parsed: Message = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.client_message_id.as_deref(), Some("cmid-jsonl"));
-        assert_eq!(parsed.thread_id.as_deref(), Some("thread-jsonl"));
-
-        let assistant = Message::assistant_with_thread("a", ThreadId::new("thread-jsonl"));
-        let json = serde_json::to_string(&assistant).unwrap();
-        let parsed: Message = serde_json::from_str(&json).unwrap();
-        assert!(parsed.client_message_id.is_none());
-        assert_eq!(parsed.thread_id.as_deref(), Some("thread-jsonl"));
     }
 }

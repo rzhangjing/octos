@@ -12,16 +12,10 @@
 //! ```no_run
 //! use std::collections::HashMap;
 //! use std::path::PathBuf;
-//! use octos_plugin::discovery::{PluginSource, discover_plugins};
-//! use octos_plugin::types::PluginOrigin;
+//! use octos_plugin::discovery::discover_plugins_with_errors;
 //!
-//! let sources = vec![
-//!     PluginSource {
-//!         path: PathBuf::from("/home/user/.octos/plugins"),
-//!         origin: PluginOrigin::User,
-//!     },
-//! ];
-//! let plugins = discover_plugins(&sources, &HashMap::new());
+//! let dirs = vec![PathBuf::from("/home/user/.octos/plugins")];
+//! let plugins = discover_plugins_with_errors(&dirs, &HashMap::new()).plugins;
 //! for p in &plugins {
 //!     println!("{}: {:?}", p.manifest.id, p.status);
 //! }
@@ -37,26 +31,24 @@ pub mod protocol_v2;
 pub mod types;
 
 // Re-export primary types for convenience.
-pub use discovery::{
-    PluginDiscoveryError, PluginDiscoveryResult, PluginSource, discover_plugins,
-    discover_plugins_with_errors,
-};
+pub use discovery::{PluginDiscoveryError, PluginDiscoveryResult, discover_plugins_with_errors};
 pub use gating::{GateCheck, GatingResult, check_requirements};
 pub use lifecycle::{
     BLOCKED_ENV_VARS, HardwareLifecycle, LifecycleExecutor, LifecyclePhase, LifecycleStep,
     NoSandbox, PhaseResult, SafePolicyDenial, Sandbox, StepKillReason, StepOutcome, StepResult,
     is_safe_shell_command,
 };
-pub use manifest::{
-    InstallSpec, PluginManifest, PluginType, Requirements, ToolDefinition, ToolDiscovery,
-};
+pub use manifest::{PluginManifest, PluginType, Requirements, ToolDefinition, ToolDiscovery};
 pub use manifest_validator::{
-    ManifestSchemaError, SchemaKind, ValidationProfile, validate_manifest_schemas,
-    validate_manifest_schemas_with, validate_schema,
+    ManifestSchemaError, ValidationProfile, validate_manifest_schemas_with, validate_schema,
 };
 pub use protocol_v2::{
     ArtifactEvent, CostEvent, LineParse, LogEvent, PhaseEvent, ProgressEvent, ProtocolV2Event,
-    ResultCost, ResultSource, ResultSummary, emit_cost, emit_event, emit_progress,
     parse_event_line,
 };
-pub use types::{DiscoveredPlugin, PluginOrigin, PluginStatus};
+pub use types::{DiscoveredPlugin, PluginStatus};
+
+/// Legacy presentation skill replaced by the installable PPTX runtime.
+pub fn is_retired_slides_skill(id: &str) -> bool {
+    matches!(id, "mofa-slides" | "mofa_slides")
+}

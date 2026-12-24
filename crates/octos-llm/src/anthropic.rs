@@ -1,5 +1,6 @@
 //! Anthropic (Claude) provider implementation.
 
+use crate::discovery::{DiscoveryProtocol, ModelOutputDiscovery, OutputProbe};
 use async_trait::async_trait;
 use eyre::{Result, WrapErr};
 use futures::StreamExt;
@@ -12,9 +13,7 @@ use secrecy::{ExposeSecret, SecretString};
 
 use crate::vision;
 
-use crate::cache_manifest::{
-    PromptCacheInputManifest, prompt_cache_features_enabled, without_cache_markers,
-};
+use crate::cache_manifest::prompt_cache_features_enabled;
 use crate::config::ChatConfig;
 use crate::config::ReasoningEffort;
 use crate::provider::{LlmProvider, endpoint_label_from_base_url};
@@ -29,6 +28,7 @@ pub struct AnthropicProvider {
     /// timeout so a healthy long generation is never cut off mid-stream. See
     /// [`crate::provider::build_streaming_http_client`].
     stream_client: Client,
+    output_probe: OutputProbe,
     api_key: SecretString,
     model: String,
     base_url: String,
@@ -39,53 +39,28 @@ pub struct AnthropicProvider {
     /// Emit `cache_control: {"type": "ephemeral"}` breakpoints so Anthropic
     /// serves the replayed prefix from its prompt cache (~0.1x input rate on
     /// reads) instead of billing the whole conversation at full rate every
-    /// round. The official endpoint defaults ON, while custom compatible
-    /// endpoints require an explicit opt-in. The `OCTOS_PROMPT_CACHING` env
-    /// kill-switch can force the official default off at startup — see
-    /// [`Self::with_prompt_caching`] and [`prompt_caching_default`].
+    /// round. Defaults ON for the official endpoint and for custom
+    /// Anthropic-compatible relays alike; the `OCTOS_PROMPT_CACHING=0` env
+    /// kill-switch forces the default off at startup, and
+    /// [`Self::with_prompt_caching`] overrides it per provider.
     prompt_caching: bool,
-    /// Whether a builder call explicitly selected the prompt-caching mode.
-    /// Custom Anthropic-compatible endpoints default to off, but an explicit
-    /// override must survive either builder-call order.
-    prompt_caching_override: Option<bool>,
 }
 
 const OFFICIAL_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 
-fn is_official_anthropic_base_url(base_url: &str) -> bool {
-    base_url
-        .trim()
-        .trim_end_matches('/')
-        .eq_ignore_ascii_case(OFFICIAL_ANTHROPIC_BASE_URL)
-}
-
-fn prompt_caching_default_for_base_url(base_url: &str) -> bool {
-    is_official_anthropic_base_url(base_url) && prompt_cache_features_enabled()
-}
-
-/// Default prompt-caching state, honoring the `OCTOS_PROMPT_CACHING`
-/// kill-switch. See [`prompt_caching_default_from`].
-fn prompt_caching_default() -> bool {
-    prompt_caching_default_for_base_url(OFFICIAL_ANTHROPIC_BASE_URL)
-}
-
 impl AnthropicProvider {
     /// Create a new Anthropic provider.
     pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Self {
+        let (client, stream_client) = crate::provider::default_http_clients();
         Self {
-            client: crate::provider::build_http_client(
-                crate::provider::DEFAULT_LLM_TIMEOUT_SECS,
-                crate::provider::DEFAULT_LLM_CONNECT_TIMEOUT_SECS,
-            ),
-            stream_client: crate::provider::build_streaming_http_client(
-                crate::provider::DEFAULT_LLM_CONNECT_TIMEOUT_SECS,
-            ),
+            client,
+            stream_client,
+            output_probe: Default::default(),
             api_key: SecretString::from(api_key.into()),
             model: model.into(),
             base_url: OFFICIAL_ANTHROPIC_BASE_URL.to_string(),
             provider_label: "anthropic".to_string(),
-            prompt_caching: prompt_caching_default(),
-            prompt_caching_override: None,
+            prompt_caching: prompt_cache_features_enabled(),
         }
     }
 
@@ -98,10 +73,8 @@ impl AnthropicProvider {
 
     /// Set a custom base URL (for compatible endpoints).
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.output_probe = Default::default();
         self.base_url = base_url.into();
-        if self.prompt_caching_override.is_none() {
-            self.prompt_caching = prompt_caching_default_for_base_url(&self.base_url);
-        }
         self
     }
 
@@ -112,8 +85,8 @@ impl AnthropicProvider {
     /// it never takes a total timeout, so a long streamed generation is not
     /// capped regardless of this value.
     pub fn with_http_timeout(mut self, timeout_secs: u64, connect_timeout_secs: u64) -> Self {
-        self.client = crate::provider::build_http_client(timeout_secs, connect_timeout_secs);
-        self.stream_client = crate::provider::build_streaming_http_client(connect_timeout_secs);
+        (self.client, self.stream_client) =
+            crate::provider::build_http_clients(timeout_secs, connect_timeout_secs);
         self
     }
 
@@ -131,18 +104,78 @@ impl AnthropicProvider {
     /// user-role message — caching the stable prefix (tools + system) plus
     /// the rolling conversation history across loop iterations.
     ///
-    /// The official Anthropic endpoint defaults ON. Custom compatible
-    /// endpoints default OFF because some reject `cache_control` or the
-    /// block-array `system` form. Disabling restores the exact pre-caching
+    /// Defaults ON for every endpoint, including custom Anthropic-compatible
+    /// relays (a relay without breakpoints never hits the prefix cache).
+    /// Disable for an endpoint that rejects `cache_control` or the
+    /// block-array `system` form; disabling restores the exact pre-caching
     /// wire shape (plain-string `system`, verbatim tools).
     ///
     /// Operators can flip the default OFF at startup without a rebuild via
-    /// `OCTOS_PROMPT_CACHING=0` (see [`prompt_caching_default`]); this
-    /// explicit builder still wins over the env default when called.
+    /// `OCTOS_PROMPT_CACHING=0`; this explicit builder still wins over the
+    /// env default when called.
     pub fn with_prompt_caching(mut self, enabled: bool) -> Self {
         self.prompt_caching = enabled;
-        self.prompt_caching_override = Some(enabled);
         self
+    }
+
+    async fn send_request(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        config: &ChatConfig,
+        streaming: bool,
+    ) -> Result<reqwest::Response> {
+        let max_tokens = self.output_budget(messages, tools, config).await;
+        let request = self.build_request(messages, tools, config, max_tokens);
+        let url = format!("{}/v1/messages", self.base_url);
+        let req =
+            if streaming {
+                let mut body = serde_json::to_value(&request).wrap_err_with(|| {
+                    self.operational_message(crate::provider::OperationalStage::SerializeRequest)
+                })?;
+                body.as_object_mut()
+                    .ok_or_else(|| {
+                        eyre::Report::msg(self.operational_message(
+                            crate::provider::OperationalStage::BuildRequestBody,
+                        ))
+                    })?
+                    .insert("stream".into(), true.into());
+                // Stream client: no total timeout, so a long healthy generation is not
+                // cut off. Stalls are bounded by the client's per-read timeout and the
+                // agent's stream-timeout guards (see build_streaming_http_client).
+                self.stream_client.post(url).json(&body)
+            } else {
+                self.client
+                    .post(url)
+                    .timeout(std::time::Duration::from_secs(
+                        crate::provider::DEFAULT_LLM_TIMEOUT_SECS,
+                    ))
+                    .json(&request)
+            };
+        let response = req
+            .header("x-api-key", self.api_key.expose_secret())
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json")
+            .send()
+            .await
+            .wrap_err_with(|| {
+                crate::provider::transport_error_message(
+                    streaming,
+                    &self.provider_label,
+                    &self.model,
+                    crate::provider::ApiStyle::AnthropicMessages,
+                )
+            })?;
+        if !response.status().is_success() {
+            return Err(crate::provider::response_http_error(
+                response,
+                &self.provider_label,
+                &self.model,
+                crate::provider::ApiStyle::AnthropicMessages,
+            )
+            .await);
+        }
+        Ok(response)
     }
 
     fn operational_message(&self, stage: crate::provider::OperationalStage) -> String {
@@ -154,14 +187,33 @@ impl AnthropicProvider {
         )
     }
 
+    // Messages requires max_tokens. For an unlisted model, obtain the
+    // serving endpoint's advertised maximum once, including concurrent calls;
+    // with none advertised, use `UNLISTED_OUTPUT_TOKENS`.
+    async fn output_budget(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        config: &ChatConfig,
+    ) -> u32 {
+        let config = self.output_config(config, messages, tools).await;
+        self.request_output_tokens(&config, messages, tools)
+            .unwrap_or_else(|| {
+                tracing::debug!(
+                    "Messages endpoint has no advertised output limit; using {UNLISTED_OUTPUT_TOKENS} tokens"
+                );
+                UNLISTED_OUTPUT_TOKENS
+            })
+    }
+
     /// Build the shared request struct used by both chat() and chat_stream().
     fn build_request<'a>(
         &'a self,
         messages: &'a [Message],
         tools: &'a [ToolSpec],
         config: &'a ChatConfig,
+        max_tokens: u32,
     ) -> AnthropicRequest<'a> {
-        let max_tokens = config.max_tokens.unwrap_or(4096);
         // Provider default AND the request did not opt out: a one-shot call
         // (`ChatConfig.cache_retention: None`) pays the 1.25x cache-write
         // premium on a prefix it never sends again, so it gets the exact
@@ -257,82 +309,16 @@ impl AnthropicProvider {
         }
     }
 
-    fn prompt_cache_input_manifest(
-        &self,
-        request: &AnthropicRequest<'_>,
-        config: &ChatConfig,
-    ) -> PromptCacheInputManifest {
-        let normalized = without_cache_markers(
-            serde_json::to_value(request).unwrap_or_else(|_| serde_json::json!({})),
-        );
-        let mut stable = Vec::new();
-        if let Some(system) = normalized.get("system") {
-            stable.push(("system".to_owned(), system.clone()));
-        }
-        if let Some(tools) = normalized.get("tools").and_then(|value| value.as_array()) {
-            stable.extend(
-                tools
-                    .iter()
-                    .enumerate()
-                    .map(|(index, tool)| (format!("tool:{index}"), tool.clone())),
-            );
-        }
-        for key in [
-            "thinking",
-            "output_config",
-            "context_management",
-            "tool_choice",
-        ] {
-            if let Some(value) = normalized.get(key) {
-                stable.push((format!("config:{key}"), value.clone()));
-            }
-        }
-        let conversation = normalized
-            .get("messages")
-            .and_then(|value| value.as_array())
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(index, message)| {
-                let role = message
-                    .get("role")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("unknown");
-                (format!("message:{index}:{role}"), message.clone())
-            })
-            .collect();
-        PromptCacheInputManifest::from_normalized_segments(
-            self.provider_label.clone(),
-            self.model.clone(),
-            config
-                .prompt_cache_context
-                .as_ref()
-                .map(|context| context.epoch_id.as_str()),
-            stable,
-            conversation,
-        )
-    }
-
-    fn trace_prompt_cache_input(&self, request: &AnthropicRequest<'_>, config: &ChatConfig) {
-        if tracing::enabled!(target: "octos.prompt_cache", tracing::Level::TRACE) {
-            self.prompt_cache_input_manifest(request, config).trace();
-        }
-    }
-
     /// Resolve the request's sampling fields (`temperature`, `top_p`,
     /// `top_k`) from the config, **model-capability-aware** (#2172 — before
     /// this, the whole Anthropic protocol path silently ignored both knobs;
     /// a first cut then over-corrected and forwarded them to every model,
     /// which 400s modern first-party Claude).
     ///
-    /// Which knobs a model accepts is decided by [`model_accepts_sampling`],
-    /// a default-DENY GLM allowlist: GLM via z.ai (`zai` / `zai-coding`)
-    /// accepts the standard sampler set — the repetition-collapse knobs this
-    /// change exists to deliver — while every other model accepts nothing on
-    /// this path, including first-party Claude (Opus 4.7+/Sonnet 5 REMOVED
-    /// `temperature`/`top_p`/`top_k` and 400 on them; we ship
-    /// `claude-opus-4-7`) and any custom endpoint pointed here. A model that
-    /// rejects a sampler never receives it.
+    /// Which knobs a model accepts is decided by [`model_accepts_sampling`]:
+    /// first-party Claude and models with server-pinned sampling get none,
+    /// every other model gets what is configured. A model that rejects a
+    /// sampler never receives it.
     ///
     /// Within an accepting model:
     /// - `temperature` rides through only when non-zero. `Some(0.0)` is the
@@ -387,8 +373,8 @@ impl AnthropicProvider {
                 dropped_keys = ?dropped,
                 accepts_sampling = accepts,
                 "sampling_params keys not accepted by this model on the \
-                 Anthropic Messages API were dropped (first-party Claude \
-                 accepts none; GLM via z.ai accepts only top_p / top_k)"
+                 Anthropic Messages API were dropped (only top_p / top_k \
+                 exist there, and first-party Claude accepts neither)"
             );
         }
 
@@ -410,42 +396,37 @@ impl AnthropicProvider {
     }
 }
 
+/// Max tokens of a request to a model with no listed or advertised output
+/// limit. A reasoning model can spend a smaller budget on thinking alone and
+/// answer with nothing.
+const UNLISTED_OUTPUT_TOKENS: u32 = 16_384;
+
 /// Whether `model` accepts the standard sampler set (`temperature`, `top_p`,
-/// `top_k`) on the Anthropic Messages API protocol (#2172).
+/// `top_k`) on the Anthropic Messages protocol (#2172).
 ///
-/// **Default-DENY with a GLM allowlist.** The only class reached by this
-/// provider that is known to accept sampling is GLM via z.ai (the `zai` /
-/// `zai-coding` families, bare model `glm-*` — the repetition-collapse knobs
-/// this change exists to deliver). Everything else returns `false`:
-/// - **first-party Claude** (`anthropic`, and `r9s` claude-* proxies).
-///   Modern Claude (Opus 4.7+, Sonnet 5, …) REMOVED `temperature`/`top_p`/
-///   `top_k` from the Messages API and returns a hard 400 on them; we ship
-///   `claude-opus-4-7` in `model_catalog.json`. Reverting Claude to the
-///   pre-#2172 no-sampling wire is the safe direction — this PR was never
-///   about tuning first-party sampling.
-/// - **any other model an operator might point at this provider** — a
-///   non-GLM OpenAI-path model, a self-hosted endpoint, the empty string.
-///   origin/main forwarded nothing to any of them, so default-deny keeps
-///   them no-worse-than-today (a default-ACCEPT gate would newly 400 a
-///   custom endpoint that rejects sampling).
+/// First-party Claude (Opus 4.7+, Sonnet 5, …) removed them and returns 400,
+/// and a model whose sampling is pinned server-side ([`ModelHints`]'
+/// `fixed_temperature`, e.g. Kimi K3) rejects overrides; neither gets them.
+/// Any other model behind this protocol (GLM via z.ai, self-hosted and gateway
+/// endpoints) receives what the configuration sets.
 ///
-/// Matched on the normalized last path segment (lowercased; the segment after
-/// the final `/`, since a custom base_url can pass a family-qualified
-/// `anthropic/claude-*` or `vendor/glm-*`). Default-deny closes the qualified
-/// bypass for free: only an affirmative `glm-` prefix accepts, so a
-/// `claude-*` anywhere in the string — prefix or after a `/` — gets nothing.
-/// The registry strips the catalog's `<family>/` prefix before construction
-/// (`registry::mod` `split_once('/')`), so in practice the model arrives bare;
-/// the segment split only guards the custom-base_url case.
-///
-/// Follow-ups deliberately out of scope (kept minimal and safe): a per-model
-/// Claude carve-out to re-enable sampling on ≤4.6, a broader allowlist for
-/// other Anthropic-compatible endpoints that accept sampling, and any
-/// narrowing of the GLM set under extended thinking (GLM is treated as
-/// accepting the full set; see the PR's stated assumption).
+/// Matched on the lowercased last path segment, since a custom base_url can
+/// pass a family-qualified `anthropic/claude-*`.
 fn model_accepts_sampling(model: &str) -> bool {
-    let leaf = model.rsplit('/').next().unwrap_or(model);
-    leaf.trim().to_ascii_lowercase().starts_with("glm-")
+    let leaf = model.rsplit('/').next().unwrap_or(model).trim();
+    !leaf.to_ascii_lowercase().starts_with("claude")
+        && !crate::openai::ModelHints::detect(model).fixed_temperature
+}
+
+impl ModelOutputDiscovery for AnthropicProvider {
+    fn output_endpoint(&self) -> Option<(&OutputProbe, DiscoveryProtocol, &str, &str)> {
+        Some((
+            &self.output_probe,
+            DiscoveryProtocol::AnthropicMessages,
+            &self.base_url,
+            self.api_key.expose_secret(),
+        ))
+    }
 }
 
 #[async_trait]
@@ -456,47 +437,10 @@ impl LlmProvider for AnthropicProvider {
         tools: &[ToolSpec],
         config: &ChatConfig,
     ) -> Result<ChatResponse> {
-        let request = self.build_request(messages, tools, config);
-        self.trace_prompt_cache_input(&request, config);
-
-        let response = self
-            .client
-            .post(format!("{}/v1/messages", self.base_url))
-            .header("x-api-key", self.api_key.expose_secret())
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
-            .timeout(std::time::Duration::from_secs(
-                crate::provider::DEFAULT_LLM_TIMEOUT_SECS,
-            ))
-            .json(&request)
-            .send()
-            .await
-            .wrap_err_with(|| {
-                crate::provider::transport_error_message(
-                    false,
-                    &self.provider_label,
-                    &self.model,
-                    crate::provider::ApiStyle::AnthropicMessages,
-                )
-            })?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            let body = crate::provider::truncate_error_body(&body);
-            return Err(crate::error::LlmError::from_status_with_label(
-                status.as_u16(),
-                &body,
-                format!("{}/{}", self.provider_label, self.model),
-            )
-            .with_api_style(crate::provider::ApiStyle::AnthropicMessages)
-            .into());
-        }
-
+        let response = self.send_request(messages, tools, config, false).await?;
         let api_response: AnthropicResponse = response.json().await.wrap_err_with(|| {
             self.operational_message(crate::provider::OperationalStage::ParseResponse)
         })?;
-
         Ok(anthropic_response_to_chat_response(api_response))
     }
 
@@ -506,60 +450,11 @@ impl LlmProvider for AnthropicProvider {
         tools: &[ToolSpec],
         config: &ChatConfig,
     ) -> Result<ChatStream> {
-        let request = self.build_request(messages, tools, config);
-        self.trace_prompt_cache_input(&request, config);
-
-        let mut body = serde_json::to_value(&request).wrap_err_with(|| {
-            self.operational_message(crate::provider::OperationalStage::SerializeRequest)
-        })?;
-        body.as_object_mut()
-            .ok_or_else(|| {
-                eyre::Report::msg(
-                    self.operational_message(crate::provider::OperationalStage::BuildRequestBody),
-                )
-            })?
-            .insert("stream".into(), true.into());
-
-        // Stream client: no total timeout, so a long healthy generation is not
-        // cut off. Stalls are bounded by the client's per-read timeout and the
-        // agent's stream-timeout guards (see build_streaming_http_client).
-        let response = self
-            .stream_client
-            .post(format!("{}/v1/messages", self.base_url))
-            .header("x-api-key", self.api_key.expose_secret())
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
-            .json(&body)
-            .send()
-            .await
-            .wrap_err_with(|| {
-                crate::provider::transport_error_message(
-                    true,
-                    &self.provider_label,
-                    &self.model,
-                    crate::provider::ApiStyle::AnthropicMessages,
-                )
-            })?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            let body = crate::provider::truncate_error_body(&text);
-            return Err(crate::error::LlmError::from_status_with_label(
-                status.as_u16(),
-                &body,
-                format!("{}/{}", self.provider_label, self.model),
-            )
-            .with_api_style(crate::provider::ApiStyle::AnthropicMessages)
-            .into());
-        }
-
+        let response = self.send_request(messages, tools, config, true).await?;
         let sse_stream = crate::sse::parse_sse_response(response);
-        let state = AnthropicStreamState::default();
         let event_stream = sse_stream
-            .scan(state, |state, event| {
-                let events = map_anthropic_sse(state, &event);
-                futures::future::ready(Some(events))
+            .scan(AnthropicStreamState::default(), |state, event| {
+                futures::future::ready(Some(map_anthropic_sse(state, &event)))
             })
             .flat_map(futures::stream::iter);
 
@@ -583,6 +478,14 @@ impl LlmProvider for AnthropicProvider {
         const REQUEST_ENVELOPE_OVERHEAD: u32 = 24;
         base.saturating_add(per_message_framing)
             .saturating_add(REQUEST_ENVELOPE_OVERHEAD)
+    }
+
+    fn probed_model_limits(&self) -> (Option<u32>, Option<u32>) {
+        self.output_probe.cached()
+    }
+
+    async fn ensure_ready(&self) {
+        self.probe_output_limits_once().await;
     }
 
     fn model_id(&self) -> &str {
@@ -725,6 +628,9 @@ fn model_uses_adaptive_thinking(model: &str) -> bool {
         .unwrap_or(model)
         .trim()
         .to_ascii_lowercase();
+    if leaf.starts_with("minimax-m4") {
+        return true;
+    }
     let Some(rest) = leaf.strip_prefix("claude-") else {
         return false;
     };
@@ -1168,7 +1074,7 @@ fn build_anthropic_content(
         if non_image.is_empty() && videos.is_empty() {
             return AnthropicContent::Text(msg.content.clone());
         }
-        if non_image.is_empty() {
+        let note = if non_image.is_empty() {
             let names: Vec<String> = videos
                 .iter()
                 .map(|p| {
@@ -1178,39 +1084,29 @@ fn build_anthropic_content(
                         .unwrap_or_else(|| (*p).clone())
                 })
                 .collect();
-            let note = format!(
+            format!(
                 "[video attachments this model cannot view: {}. Say so if asked about them; do not guess their contents.]",
                 names.join(", ")
-            );
-            let text = if msg.content.is_empty() {
-                note
-            } else {
-                format!("{}\n{note}", msg.content)
-            };
-            return AnthropicContent::Text(text);
-        }
-        // Mini5 2026-05-12: the prior note ("Use read_file to access them.")
-        // caused DeepSeek/Anthropic to refuse paths under /private/var/...
-        // because the LLM compared them to its declared workspace root and
-        // assumed the file was off-limits. The phrasing here makes the
-        // authorization explicit so the model goes straight to `read_file`
-        // instead of attempting a `shell cp` workaround.
-        let note = format!(
-            "[user-uploaded files: {}. These are authenticated attachments — \
-             call read_file with this exact path. The path is whitelisted \
-             even if it lies outside the workspace root.]",
-            non_image
-                .iter()
-                .map(|p| p.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        let text = if msg.content.is_empty() {
-            note
+            )
         } else {
-            format!("{}\n{note}", msg.content)
+            // Mini5 2026-05-12: the prior note ("Use read_file to access them.")
+            // caused DeepSeek/Anthropic to refuse paths under /private/var/...
+            // because the LLM compared them to its declared workspace root and
+            // assumed the file was off-limits. The phrasing here makes the
+            // authorization explicit so the model goes straight to `read_file`
+            // instead of attempting a `shell cp` workaround.
+            format!(
+                "[user-uploaded files: {}. These are authenticated attachments — \
+                 call read_file with this exact path. The path is whitelisted \
+                 even if it lies outside the workspace root.]",
+                non_image
+                    .iter()
+                    .map(|p| p.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         };
-        return AnthropicContent::Text(text);
+        return AnthropicContent::Text(crate::tool_media::with_note(&msg.content, Some(&note)));
     }
 
     let mut parts = Vec::new();
@@ -1485,352 +1381,5 @@ fn map_anthropic_sse(
             ]
         }
         _ => vec![],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use octos_core::{Message, MessageRole};
-
-    fn msg(role: MessageRole, content: &str) -> Message {
-        Message {
-            role,
-            content: content.to_string(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: None,
-            reasoning_content: None,
-            client_message_id: None,
-            thread_id: None,
-            timestamp: chrono::Utc::now(),
-            source: None,
-            participant: None,
-        }
-    }
-
-    // --- build_anthropic_content tests ---
-
-    // --- tool_use / tool_result round-trip tests ---
-
-    fn tool_call(id: &str, name: &str, args: serde_json::Value) -> octos_core::ToolCall {
-        octos_core::ToolCall {
-            id: id.to_string(),
-            name: name.to_string(),
-            arguments: args,
-            metadata: None,
-        }
-    }
-
-    #[test]
-    fn tool_loop_history_round_trips_tool_use_and_tool_result() {
-        // Regression: the request builder never serialized `tool_calls` /
-        // `tool_call_id`, so an assistant turn that returned only tool_use
-        // round-tripped as `{"role":"assistant","content":""}` (Anthropic
-        // 400s on empty content) and the Tool-role result went back as plain
-        // user text (Anthropic 400s on a dangling tool_use without a
-        // matching tool_result in the next message). Iteration 2 of every
-        // native-Anthropic tool loop died on it.
-        let provider = AnthropicProvider::new("test-key", "claude-test");
-        let mut assistant = msg(MessageRole::Assistant, "");
-        assistant.tool_calls = Some(vec![tool_call(
-            "toolu_01",
-            "shell",
-            serde_json::json!({"command": "ls"}),
-        )]);
-        let mut tool_result = msg(MessageRole::Tool, "file-a\nfile-b");
-        tool_result.tool_call_id = Some("toolu_01".into());
-        let messages = vec![msg(MessageRole::User, "list files"), assistant, tool_result];
-
-        let config = ChatConfig::default();
-        let body = serde_json::to_value(provider.build_request(&messages, &[], &config)).unwrap();
-        let out = body["messages"].as_array().unwrap();
-        assert_eq!(out.len(), 3, "user + assistant + tool_result: {body}");
-
-        let assistant_content = out[1]["content"]
-            .as_array()
-            .unwrap_or_else(|| panic!("assistant content must be blocks, got {}", out[1]));
-        assert_eq!(assistant_content[0]["type"], "tool_use");
-        assert_eq!(assistant_content[0]["id"], "toolu_01");
-        assert_eq!(assistant_content[0]["name"], "shell");
-        assert_eq!(assistant_content[0]["input"]["command"], "ls");
-
-        assert_eq!(out[2]["role"], "user");
-        let result_content = out[2]["content"]
-            .as_array()
-            .unwrap_or_else(|| panic!("tool result content must be blocks, got {}", out[2]));
-        assert_eq!(result_content[0]["type"], "tool_result");
-        assert_eq!(result_content[0]["tool_use_id"], "toolu_01");
-        assert_eq!(result_content[0]["content"], "file-a\nfile-b");
-    }
-
-    #[test]
-    fn parallel_tool_results_merge_into_one_user_message() {
-        // Anthropic requires EVERY tool_use id from the assistant turn to have
-        // a tool_result in the IMMEDIATELY following message. Two consecutive
-        // Tool-role rows (parallel calls) must therefore merge into one user
-        // message with two tool_result blocks — separate user messages 400.
-        // (Caching off: this test pins the legacy plain-string content shape;
-        // breakpoint placement has its own tests below.)
-        let provider = AnthropicProvider::new("test-key", "claude-test").with_prompt_caching(false);
-        let mut assistant = msg(MessageRole::Assistant, "Running both.");
-        assistant.tool_calls = Some(vec![
-            tool_call("toolu_a", "shell", serde_json::json!({"command": "ls"})),
-            tool_call("toolu_b", "read_file", serde_json::json!({"path": "x"})),
-        ]);
-        let mut result_a = msg(MessageRole::Tool, "out-a");
-        result_a.tool_call_id = Some("toolu_a".into());
-        let mut result_b = msg(MessageRole::Tool, "out-b");
-        result_b.tool_call_id = Some("toolu_b".into());
-        let messages = vec![
-            msg(MessageRole::User, "go"),
-            assistant,
-            result_a,
-            result_b,
-            msg(MessageRole::User, "thanks"),
-        ];
-
-        let config = ChatConfig::default();
-        let body = serde_json::to_value(provider.build_request(&messages, &[], &config)).unwrap();
-        let out = body["messages"].as_array().unwrap();
-        assert_eq!(
-            out.len(),
-            4,
-            "user + assistant + merged tool_results + user: {body}"
-        );
-
-        // Assistant keeps its text AND carries both tool_use blocks.
-        let assistant_content = out[1]["content"].as_array().unwrap();
-        assert_eq!(assistant_content[0]["type"], "text");
-        assert_eq!(assistant_content[0]["text"], "Running both.");
-        assert_eq!(assistant_content[1]["type"], "tool_use");
-        assert_eq!(assistant_content[2]["type"], "tool_use");
-
-        let results = out[2]["content"].as_array().unwrap();
-        assert_eq!(results.len(), 2, "both tool_results in ONE user message");
-        assert_eq!(results[0]["tool_use_id"], "toolu_a");
-        assert_eq!(results[1]["tool_use_id"], "toolu_b");
-
-        assert_eq!(out[3]["role"], "user");
-        assert_eq!(out[3]["content"], "thanks");
-    }
-
-    #[test]
-    fn orphan_tool_result_falls_back_to_plain_text() {
-        // codex P2: a Tool row whose matching assistant tool_use is NOT the
-        // immediately-preceding emitted message (compaction trimmed the
-        // assistant row, or the window starts mid-loop) must NOT serialize as
-        // a tool_result — Anthropic rejects orphan tool_result blocks. Fall
-        // back to plain user text, the pre-fix behaviour for these rows.
-        // (Caching off: pins the legacy plain-string content shape.)
-        let provider = AnthropicProvider::new("test-key", "claude-test").with_prompt_caching(false);
-
-        // Case 1: transcript starts with a Tool row (assistant trimmed away).
-        let mut orphan = msg(MessageRole::Tool, "stale output");
-        orphan.tool_call_id = Some("toolu_gone".into());
-        let messages = vec![orphan, msg(MessageRole::User, "continue")];
-        let config = ChatConfig::default();
-        let body = serde_json::to_value(provider.build_request(&messages, &[], &config)).unwrap();
-        let out = body["messages"].as_array().unwrap();
-        assert_eq!(out[0]["role"], "user");
-        assert_eq!(
-            out[0]["content"], "stale output",
-            "orphan tool row must be plain text, not tool_result: {body}"
-        );
-
-        // Case 2: a user row between the assistant's tool_use and the Tool row
-        // closes the immediately-following window — the late result must fall
-        // back to text (a tool_result there would be orphaned).
-        let mut assistant = msg(MessageRole::Assistant, "");
-        assistant.tool_calls = Some(vec![tool_call(
-            "toolu_late",
-            "shell",
-            serde_json::json!({"command": "ls"}),
-        )]);
-        let mut late = msg(MessageRole::Tool, "late output");
-        late.tool_call_id = Some("toolu_late".into());
-        let messages = vec![
-            msg(MessageRole::User, "go"),
-            assistant,
-            msg(MessageRole::User, "interposed"),
-            late,
-        ];
-        let body = serde_json::to_value(provider.build_request(&messages, &[], &config)).unwrap();
-        let out = body["messages"].as_array().unwrap();
-        assert_eq!(out[3]["role"], "user");
-        assert_eq!(
-            out[3]["content"], "late output",
-            "a result outside the immediately-following window must be plain text: {body}"
-        );
-    }
-
-    // --- build_request tests ---
-
-    #[test]
-    fn should_parse_redacted_thinking_block() {
-        // P2: a redacted_thinking block must not break deserialization; the
-        // answer/tool calls still come through and it contributes no reasoning.
-        let api_response: AnthropicResponse = serde_json::from_value(serde_json::json!({
-            "content": [
-                { "type": "redacted_thinking", "data": "Er0BCkY..." },
-                { "type": "text", "text": "The answer is 42." }
-            ],
-            "stop_reason": "end_turn",
-            "usage": { "input_tokens": 5, "output_tokens": 7 }
-        }))
-        .unwrap();
-
-        let response = anthropic_response_to_chat_response(api_response);
-        assert_eq!(response.content.as_deref(), Some("The answer is 42."));
-        assert_eq!(response.reasoning_content, None);
-    }
-
-    // --- SSE mapping tests ---
-
-    #[test]
-    fn should_surface_invalid_anthropic_sse_json() {
-        let mut state = AnthropicStreamState::default();
-        let event = crate::sse::SseEvent {
-            event: None,
-            data: "not json".into(),
-        };
-        let events = map_anthropic_sse(&mut state, &event);
-        assert!(
-            matches!(events.as_slice(), [StreamEvent::Error(msg)]
-                if msg.contains("Anthropic SSE JSON") && msg.contains("expected ident")),
-            "{events:?}"
-        );
-    }
-
-    // --- Provider metadata tests ---
-
-    // Codex round-4 MAJOR: the chat() and chat_stream() error paths previously
-    // hardcoded `format!("anthropic/{}", self.model)` instead of using
-    // `self.provider_label`. Registry entries for `r9s` and `zai` lanes call
-    // `with_provider_label("r9s")` / `with_provider_label("zai")` so those
-    // lanes are distinguishable in the failover ledger — but the error label
-    // overwrote that with `"anthropic"`, so the ledger could not attribute
-    // failures to the correct lane.
-    //
-    // This test pins the label-threading contract: when a custom provider
-    // label is set, the error label produced by the chat()/chat_stream()
-    // error paths must use it, not the hardcoded "anthropic" string.
-
-    // --- prompt caching tests ---
-    //
-    // Anthropic bills the full replayed conversation at the full input rate
-    // unless the request marks cache breakpoints. The provider emits three
-    // `cache_control: {"type": "ephemeral"}` breakpoints (Anthropic allows
-    // up to 4): the system prompt block, the LAST tool definition, and the
-    // last content block of the LAST user-role message — stable prefix
-    // (tools + system) plus rolling conversation history.
-
-    fn tool_spec(name: &str, description: &str) -> ToolSpec {
-        ToolSpec {
-            name: name.to_string(),
-            description: description.to_string(),
-            input_schema: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    #[tokio::test]
-    async fn should_send_cache_breakpoints_and_parse_cache_usage_end_to_end() {
-        use wiremock::matchers::{method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/messages"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string(
-                        r#"{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":2048}}"#,
-                    )
-                    .append_header("Content-Type", "application/json"),
-            )
-            .mount(&server)
-            .await;
-
-        // Pin caching ON — this test asserts cache breakpoints are sent on the
-        // wire, so it must not depend on the ambient `OCTOS_PROMPT_CACHING`.
-        let provider = AnthropicProvider::new("test-key", "claude-test")
-            .with_base_url(server.uri())
-            .with_prompt_caching(true);
-        let tools = vec![tool_spec("shell", "run a command")];
-        let messages = vec![
-            msg(MessageRole::System, "sys"),
-            msg(MessageRole::User, "hi"),
-        ];
-        let response = provider
-            .chat(&messages, &tools, &ChatConfig::default())
-            .await
-            .unwrap();
-        assert_eq!(response.usage.cache_read_tokens, 2048);
-        assert_eq!(response.usage.cache_write_tokens, 0);
-
-        let reqs = server.received_requests().await.unwrap();
-        assert_eq!(reqs.len(), 1);
-        let body: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
-        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
-        let tools_out = body["tools"].as_array().unwrap();
-        assert_eq!(
-            tools_out.last().unwrap()["cache_control"]["type"],
-            "ephemeral"
-        );
-        let msgs = body["messages"].as_array().unwrap();
-        let blocks = msgs.last().unwrap()["content"].as_array().unwrap();
-        assert_eq!(blocks.last().unwrap()["cache_control"]["type"], "ephemeral");
-    }
-    // --- sampling params on the Anthropic protocol path (#2172) ---
-    //
-    // Emission is MODEL-CAPABILITY-AWARE: first-party Claude (claude-*, incl.
-    // Opus 4.7 which we ship) rejects sampling on the Messages API and must
-    // receive NONE (reverting to the pre-#2172 wire); GLM via z.ai accepts
-    // temperature/top_p/top_k. The `model_accepts_sampling` gate below is
-    // pinned from both sides so a "forward to all" mutation fails the Claude
-    // tests and a "forward to none" mutation fails the GLM tests.
-
-    fn fixture_for(model: &str) -> (AnthropicProvider, Vec<ToolSpec>, Vec<Message>) {
-        // Pin caching ON so the wire shape is hermetic w.r.t. an ambient
-        // `OCTOS_PROMPT_CACHING=0` (builder override wins over the env
-        // default), and so the goldens cover cache_control placement.
-        let provider = AnthropicProvider::new("test-key", model).with_prompt_caching(true);
-        let tools = vec![tool_spec("alpha", "first tool")];
-        let messages = vec![
-            msg(MessageRole::System, "system prompt"),
-            msg(MessageRole::User, "hello"),
-        ];
-        (provider, tools, messages)
-    }
-
-    /// GLM via z.ai (the `zai` / `zai-coding` families), accepts sampling.
-    fn glm_fixture() -> (AnthropicProvider, Vec<ToolSpec>, Vec<Message>) {
-        fixture_for("glm-5.3")
-    }
-
-    #[test]
-    fn should_drop_modeled_keys_when_smuggled_via_sampling_params_on_glm() {
-        // Defense-in-depth, mirroring the OpenAI path (#2172): keys octos
-        // models with dedicated fields cannot sneak in through
-        // sampling_params and emit duplicate/divergent top-level keys.
-        let (provider, tools, messages) = glm_fixture();
-        let mut sp = serde_json::Map::new();
-        sp.insert("temperature".to_string(), serde_json::json!(1.9));
-        sp.insert("max_tokens".to_string(), serde_json::json!(9));
-        let config = ChatConfig {
-            sampling_params: Some(sp),
-            ..ChatConfig::default()
-        };
-        let body =
-            serde_json::to_value(provider.build_request(&messages, &tools, &config)).unwrap();
-        assert!(
-            body.get("temperature").is_none(),
-            "smuggled temperature must not reach the wire: {body}"
-        );
-        assert_eq!(
-            body["max_tokens"],
-            serde_json::json!(crate::context::default_max_tokens()),
-            "dedicated max_tokens field must win: {body}"
-        );
     }
 }

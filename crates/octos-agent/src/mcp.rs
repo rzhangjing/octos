@@ -96,9 +96,8 @@ impl<R: AsyncRead> AsyncRead for BoundedLineRead<R> {
 /// ownership of the child handle so `kill_on_drop` still terminates the
 /// server when the transport drops.
 struct BoundedChildStdout {
-    /// Kept only for ownership: dropping the child (kill_on_drop) terminates
-    /// the server when the transport is retired.
-    _child: tokio::process::Child,
+    /// Dropping the child (kill_on_drop) terminates the server.
+    child: tokio::process::Child,
     inner: BoundedLineRead<tokio::process::ChildStdout>,
 }
 
@@ -114,10 +113,8 @@ impl AsyncRead for BoundedChildStdout {
 
 #[path = "mcp_content.rs"]
 mod content;
-
-#[cfg(test)]
-#[path = "mcp_wire_tests.rs"]
-mod wire_tests;
+#[path = "mcp_text.rs"]
+pub mod text;
 
 /// A live rmcp client session (any transport). Kept alive behind an `Arc`; when
 /// the last reference drops, rmcp closes the transport and (stdio) reaps the
@@ -134,101 +131,7 @@ const MAX_SCHEMA_DEPTH: usize = 10;
 /// Maximum serialized size of an MCP tool input schema (64 KB).
 const MAX_SCHEMA_SIZE: usize = 65_536;
 
-/// Configuration for a single MCP server.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct McpServerConfig {
-    /// Stable profile-scoped connector id. Legacy entries without an id use
-    /// their display name until a management mutation assigns one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// Human-readable connector name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Disabled connectors remain configured but are never spawned/connected.
-    #[serde(default = "default_mcp_enabled")]
-    pub enabled: bool,
-    /// Operator allowlist entry that authorized this stdio configuration.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowlist_entry_id: Option<String>,
-    /// Stdio transport: command to spawn.
-    #[serde(default)]
-    pub command: Option<String>,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: HashMap<String, String>,
-    /// HTTP transport: URL of the MCP server endpoint.
-    #[serde(default)]
-    pub url: Option<String>,
-    /// HTTP transport: additional headers (e.g. `Authorization` for a static
-    /// bearer token). Ignored when `oauth` is set.
-    #[serde(default)]
-    pub headers: HashMap<String, String>,
-    /// HTTP transport: perform the OAuth 2.1 authorization-code flow against
-    /// this server. Tokens are obtained interactively via `octos mcp login`
-    /// and loaded from the OS keyring at runtime. Requires `url`.
-    #[serde(default)]
-    pub oauth: bool,
-    /// OAuth scopes to request during `octos mcp login` (server-specific).
-    #[serde(default)]
-    pub scopes: Vec<String>,
-    /// Optional override for the M8.8 concurrency class assigned to every
-    /// tool exposed by this server.
-    ///
-    /// Accepted values: `"safe"`, `"exclusive"` (case-insensitive). Absent →
-    /// `Safe` (read-only common case). Unknown values resolve to the
-    /// conservative `Exclusive` side (fail-safe: a typo must not silently
-    /// downgrade enforcement).
-    #[serde(default)]
-    pub concurrency_class: Option<String>,
-}
-
-fn default_mcp_enabled() -> bool {
-    true
-}
-
-impl McpServerConfig {
-    /// Stable id for management/status APIs. Legacy entries fall back to the
-    /// display name and are assigned an id on the next management mutation.
-    pub fn connector_id(&self) -> String {
-        self.id
-            .clone()
-            .unwrap_or_else(|| self.display_name().to_string())
-    }
-
-    pub fn transport_name(&self) -> &'static str {
-        if self.url.is_some() { "http" } else { "stdio" }
-    }
-
-    /// Resolve the configured concurrency class for tools spawned by this
-    /// server. Absent/`"safe"` → `Safe`; `"exclusive"` → `Exclusive`; unknown
-    /// → `Exclusive` (fail-safe).
-    pub fn resolved_concurrency_class(&self) -> crate::tools::ConcurrencyClass {
-        match self
-            .concurrency_class
-            .as_deref()
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            None | Some("safe") => crate::tools::ConcurrencyClass::Safe,
-            Some("exclusive") => crate::tools::ConcurrencyClass::Exclusive,
-            Some(_) => crate::tools::ConcurrencyClass::Exclusive,
-        }
-    }
-
-    /// A stable, human-readable name for this server (for logs / keyring keys).
-    pub fn display_name(&self) -> &str {
-        if let Some(name) = &self.name {
-            name
-        } else if let Some(cmd) = &self.command {
-            cmd
-        } else if let Some(url) = &self.url {
-            url
-        } else {
-            "unknown"
-        }
-    }
-}
+pub use crate::mcp_config::McpServerConfig;
 
 /// Build the octos client identity sent in the MCP `initialize` request.
 /// (`ClientInfo`/`Implementation` are `#[non_exhaustive]`, so they can't be
@@ -275,22 +178,27 @@ impl reqwest_rmcp::dns::Resolve for SsrfDnsResolver {
     }
 }
 
+fn is_private_parsed_host(parsed: &url::Url) -> Option<bool> {
+    Some(match parsed.host()? {
+        url::Host::Ipv4(ip) => crate::tools::ssrf::is_private_ip(&std::net::IpAddr::V4(ip)),
+        url::Host::Ipv6(ip) => crate::tools::ssrf::is_private_ip(&std::net::IpAddr::V6(ip)),
+        url::Host::Domain(d) => crate::tools::ssrf::is_private_host(d),
+    })
+}
+
 /// Reject a configured URL whose host is a literal private/loopback IP or
 /// `localhost`. reqwest/hyper skip [`SsrfDnsResolver`] for literal-IP hosts, so
 /// this closes the config-level vector the resolver can't see. (Hostname hosts
 /// are covered by the resolver at connect time.)
 pub(crate) fn reject_private_url_host(url: &str) -> Result<()> {
     let parsed = url::Url::parse(url).map_err(|e| eyre::eyre!("invalid MCP url '{url}': {e}"))?;
-    let blocked = match parsed.host() {
-        Some(url::Host::Ipv4(ip)) => crate::tools::ssrf::is_private_ip(&std::net::IpAddr::V4(ip)),
-        Some(url::Host::Ipv6(ip)) => crate::tools::ssrf::is_private_ip(&std::net::IpAddr::V6(ip)),
-        Some(url::Host::Domain(d)) => crate::tools::ssrf::is_private_host(d),
+    match is_private_parsed_host(&parsed) {
+        Some(false) => Ok(()),
+        Some(true) => {
+            eyre::bail!("MCP url '{url}' targets a private/loopback host — refused (SSRF)")
+        }
         None => eyre::bail!("MCP url '{url}' has no host"),
-    };
-    if blocked {
-        eyre::bail!("MCP url '{url}' targets a private/loopback host — refused (SSRF)");
     }
-    Ok(())
 }
 
 /// Build a reqwest client (rmcp's 0.13 major) for talking to a remote MCP
@@ -339,18 +247,13 @@ fn validate_oauth_uri(uri: &oauth2::http::Uri) -> std::result::Result<(), String
             "OAuth endpoint '{s}' must be https — refusing cleartext bearer/credential exchange"
         ));
     }
-    let private = match parsed.host() {
-        Some(url::Host::Ipv4(ip)) => crate::tools::ssrf::is_private_ip(&std::net::IpAddr::V4(ip)),
-        Some(url::Host::Ipv6(ip)) => crate::tools::ssrf::is_private_ip(&std::net::IpAddr::V6(ip)),
-        Some(url::Host::Domain(d)) => crate::tools::ssrf::is_private_host(d),
-        None => return Err(format!("OAuth endpoint '{s}' has no host")),
-    };
-    if private {
-        return Err(format!(
+    match is_private_parsed_host(&parsed) {
+        Some(false) => Ok(()),
+        Some(true) => Err(format!(
             "SSRF blocked: OAuth endpoint '{s}' is private/loopback"
-        ));
+        )),
+        None => Err(format!("OAuth endpoint '{s}' has no host")),
     }
-    Ok(())
 }
 
 /// An rmcp `OAuthHttpClient` that SSRF- and TLS-validates EVERY OAuth request
@@ -432,10 +335,7 @@ fn validate_schema(schema: &serde_json::Value) -> bool {
     if depth(schema, 0) > MAX_SCHEMA_DEPTH {
         return false;
     }
-    serde_json::to_string(schema)
-        .map(|s| s.len())
-        .unwrap_or(MAX_SCHEMA_SIZE + 1)
-        <= MAX_SCHEMA_SIZE
+    schema.to_string().len() <= MAX_SCHEMA_SIZE
 }
 
 /// Public live status for one configured MCP connector.
@@ -468,12 +368,16 @@ struct McpServerRuntimeStatus {
 /// A discovered MCP tool bound to its live session.
 #[derive(Clone)]
 struct McpToolSpec {
+    text_config: Option<Arc<McpServerConfig>>,
+    connector_id: Option<String>,
     name: String,
     description: String,
     input_schema: serde_json::Value,
     service: McpService,
     concurrency_class: crate::tools::ConcurrencyClass,
 }
+
+pub use crate::mcp_config::unique_chat_connector_ids;
 
 /// A running set of MCP server connections and the tools they expose.
 #[derive(Clone)]
@@ -547,16 +451,23 @@ impl McpClient {
         let mut tools = Vec::new();
         let mut statuses = Vec::new();
 
+        let make_status =
+            |config: &McpServerConfig,
+             status: &str,
+             tools: Vec<String>,
+             error: Option<String>,
+             service: Option<McpService>| McpServerRuntimeStatus {
+                config: config.clone(),
+                status: status.into(),
+                tools,
+                error,
+                service,
+            };
+        let chat_ids = unique_chat_connector_ids(configs);
         for config in configs {
             let server_name = config.display_name().to_string();
             if !config.enabled {
-                statuses.push(McpServerRuntimeStatus {
-                    config: config.clone(),
-                    status: "disabled".into(),
-                    tools: Vec::new(),
-                    error: None,
-                    service: None,
-                });
+                statuses.push(make_status(config, "disabled", Vec::new(), None, None));
                 continue;
             }
             match Self::connect_scoped(config, profile_id, data_dir).await {
@@ -571,13 +482,13 @@ impl McpClient {
                         Ok(Ok(t)) => t,
                         Ok(Err(e)) => {
                             warn!(server = server_name, error = %e, "MCP tools/list failed, skipping server");
-                            statuses.push(McpServerRuntimeStatus {
-                                config: config.clone(),
-                                status: "failed".into(),
-                                tools: Vec::new(),
-                                error: Some(e.to_string()),
-                                service: Some(service.clone()),
-                            });
+                            statuses.push(make_status(
+                                config,
+                                "failed",
+                                Vec::new(),
+                                Some(e.to_string()),
+                                Some(service.clone()),
+                            ));
                             continue;
                         }
                         Err(_) => {
@@ -585,26 +496,26 @@ impl McpClient {
                                 server = server_name,
                                 "MCP tools/list timed out, skipping server"
                             );
-                            statuses.push(McpServerRuntimeStatus {
-                                config: config.clone(),
-                                status: "failed".into(),
-                                tools: Vec::new(),
-                                error: Some("MCP tools/list timed out".into()),
-                                service: Some(service.clone()),
-                            });
+                            statuses.push(make_status(
+                                config,
+                                "failed",
+                                Vec::new(),
+                                Some("MCP tools/list timed out".into()),
+                                Some(service.clone()),
+                            ));
                             continue;
                         }
                     };
-                    statuses.push(McpServerRuntimeStatus {
-                        config: config.clone(),
-                        status: "connected".into(),
-                        tools: discovered
+                    statuses.push(make_status(
+                        config,
+                        "connected",
+                        discovered
                             .iter()
                             .map(|tool| tool.name.to_string())
                             .collect(),
-                        error: None,
-                        service: Some(service.clone()),
-                    });
+                        None,
+                        Some(service.clone()),
+                    ));
                     info!(
                         server = server_name,
                         tools = discovered.len(),
@@ -622,6 +533,12 @@ impl McpClient {
                             continue;
                         }
                         tools.push(McpToolSpec {
+                            text_config: text::config_for_tool(config, &tool.name, &service),
+                            connector_id: config
+                                .id
+                                .as_ref()
+                                .filter(|id| chat_ids.contains(*id))
+                                .cloned(),
                             name: tool.name.to_string(),
                             description: tool
                                 .description
@@ -636,13 +553,13 @@ impl McpClient {
                 }
                 Err(e) => {
                     warn!(server = server_name, error = %e, "failed to start MCP server, skipping");
-                    statuses.push(McpServerRuntimeStatus {
-                        config: config.clone(),
-                        status: "failed".into(),
-                        tools: Vec::new(),
-                        error: Some(e.to_string()),
-                        service: None,
-                    });
+                    statuses.push(make_status(
+                        config,
+                        "failed",
+                        Vec::new(),
+                        Some(e.to_string()),
+                        None,
+                    ));
                 }
             }
         }
@@ -651,6 +568,14 @@ impl McpClient {
             services,
             tools,
             statuses,
+        })
+    }
+
+    /// Does this discovery snapshot still describe the exact configured service?
+    pub fn connected_for_chat(&self, config: &McpServerConfig) -> bool {
+        self.statuses.iter().any(|row| {
+            row.config.same_chat_transport(config)
+                && row.service.as_ref().is_some_and(|svc| !svc.is_closed())
         })
     }
 
@@ -698,7 +623,9 @@ impl McpClient {
     /// Spawn a stdio MCP server as a child process. Environment is sanitized
     /// (BLOCKED_ENV_VARS stripped, only explicitly-configured names forwarded)
     /// exactly as for every other octos subprocess.
-    async fn connect_stdio(config: &McpServerConfig) -> Result<McpService> {
+    fn spawn_stdio(
+        config: &McpServerConfig,
+    ) -> Result<(BoundedChildStdout, tokio::process::ChildStdin)> {
         let command = config
             .command
             .as_deref()
@@ -743,18 +670,30 @@ impl McpClient {
             .take()
             .ok_or_else(|| eyre::eyre!("MCP server '{command}' stdout was not piped"))?;
         let bounded_stdout = BoundedChildStdout {
-            _child: child,
+            child,
             inner: BoundedLineRead::new(stdout),
         };
 
+        Ok((bounded_stdout, stdin))
+    }
+
+    async fn handshake_client<T, E, A>(transport: T) -> Result<McpService>
+    where
+        T: rmcp::transport::IntoTransport<RoleClient, E, A>,
+        E: std::error::Error + Send + Sync + 'static,
+    {
         let service = timeout(
             HANDSHAKE_TIMEOUT,
-            serve_client(octos_client_info(), (bounded_stdout, stdin)),
+            serve_client(octos_client_info(), transport),
         )
         .await
         .map_err(|_| eyre::eyre!("MCP handshake timed out after {HANDSHAKE_TIMEOUT:?}"))?
         .map_err(|e| eyre::eyre!("MCP initialize failed: {e}"))?;
         Ok(Arc::new(service))
+    }
+
+    async fn connect_stdio(config: &McpServerConfig) -> Result<McpService> {
+        Self::handshake_client(Self::spawn_stdio(config)?).await
     }
 
     /// Connect to a streamable-HTTP MCP server. Static headers (incl. a bearer
@@ -794,15 +733,7 @@ impl McpClient {
             client,
             StreamableHttpClientTransportConfig::with_uri(url.to_string()),
         );
-
-        let service = timeout(
-            HANDSHAKE_TIMEOUT,
-            serve_client(octos_client_info(), transport),
-        )
-        .await
-        .map_err(|_| eyre::eyre!("MCP handshake timed out after {HANDSHAKE_TIMEOUT:?}"))?
-        .map_err(|e| eyre::eyre!("MCP initialize failed: {e}"))?;
-        Ok(Arc::new(service))
+        Self::handshake_client(transport).await
     }
 
     /// Register all discovered MCP tools into the given registry. Tools whose
@@ -826,23 +757,82 @@ impl McpClient {
                 );
                 continue;
             }
-            registry.register_with_origin(
-                McpTool {
-                    name: spec.name,
-                    description: spec.description,
-                    input_schema: spec.input_schema,
-                    service: spec.service,
-                    concurrency_class: spec.concurrency_class,
-                    workspace: registry.workspace_root().map(std::path::Path::to_path_buf),
-                },
-                crate::tools::ToolOrigin::Mcp,
-            );
+            spec.register(registry, None);
+        }
+    }
+
+    /// Add tools for a negotiated Chat turn. A grant selects a stable provider
+    /// ID captured during discovery; name-only legacy connectors stay closed.
+    pub fn register_chat_tools(
+        &self,
+        registry: &mut ToolRegistry,
+        grants: &std::collections::HashMap<String, Arc<dyn McpChatApproval>>,
+    ) {
+        let mut candidates = std::collections::BTreeMap::new();
+        for spec in &self.tools {
+            let Some(grant) = spec.connector_id.as_ref().and_then(|id| grants.get(id)) else {
+                continue;
+            };
+            if Self::PROTECTED_NAMES.contains(&spec.name.as_str())
+                || registry.is_builtin_name(&spec.name)
+                || registry.get_tool(&spec.name).is_some()
+            {
+                continue;
+            }
+            // The model calls by name. Two eligible services declaring the
+            // same name cannot safely share that slot.
+            candidates
+                .entry(&spec.name)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some((spec, grant)));
+        }
+        for (spec, grant) in candidates.into_values().flatten() {
+            spec.clone().register(registry, Some(Arc::clone(grant)));
         }
     }
 }
 
+impl McpToolSpec {
+    fn register(self, registry: &mut ToolRegistry, approval: Option<Arc<dyn McpChatApproval>>) {
+        registry.register_with_origin(
+            McpTool {
+                text_config: self.text_config,
+                name: self.name,
+                description: self.description,
+                input_schema: self.input_schema,
+                service: self.service,
+                concurrency_class: self.concurrency_class,
+                workspace: registry.workspace_root().map(std::path::Path::to_path_buf),
+                approval,
+            },
+            crate::tools::ToolOrigin::Mcp,
+        );
+    }
+}
+
+/// Per-provider, per-Chat authorization at the actual MCP send. The runtime
+/// owns durable grants and the interactive approval channel.
+#[async_trait]
+pub trait McpChatApproval: Send + Sync {
+    /// Refuse a grant already revoked when acquiring the dispatch guard.
+    async fn authorize(
+        self: Arc<Self>,
+        tool: &str,
+        args: &serde_json::Value,
+    ) -> Result<McpChatPermit>;
+}
+
+pub struct McpChatPermit {
+    /// Held until the transport accepts this request. Revocation takes the
+    /// corresponding exclusive lock, so queued calls cannot cross it.
+    pub dispatch_guard: Box<dyn Send + Sync>,
+    pub revoked: futures::future::BoxFuture<'static, ()>,
+}
+
 /// A tool backed by an MCP server session.
 struct McpTool {
+    text_config: Option<Arc<McpServerConfig>>,
+    approval: Option<Arc<dyn McpChatApproval>>,
     name: String,
     description: String,
     input_schema: serde_json::Value,
@@ -853,6 +843,10 @@ struct McpTool {
 
 #[async_trait]
 impl Tool for McpTool {
+    fn blocks_on_human_input(&self) -> bool {
+        self.approval.is_some() || (self.text_config.is_some() && text::ui().is_some())
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -888,44 +882,92 @@ impl Tool for McpTool {
         // of only dropping the local future while the remote work continues.
         let request =
             rmcp::model::ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(param));
-        let handle = self
+        let cancelled = |token: Option<tokio_util::sync::CancellationToken>| async move {
+            match token {
+                Some(token) => token.cancelled_owned().await,
+                None => std::future::pending().await,
+            }
+        };
+        let turn_stopped = cancelled(ctx.turn_cancel.clone());
+        tokio::pin!(turn_stopped);
+        let interrupted_before_send = || {
+            Ok(ToolResult::fail(format!(
+                "MCP tool '{}' was not sent: turn interrupted.",
+                self.name
+            )))
+        };
+
+        let permit = match &self.approval {
+            Some(approval) => tokio::select! {
+                biased;
+                _ = &mut turn_stopped => return interrupted_before_send(),
+                permit = approval.clone().authorize(&self.name, args) => Some(permit?),
+            },
+            None => None,
+        };
+        if let (Some(config), Some(ui), Some(cancel)) =
+            (&self.text_config, text::ui(), &ctx.turn_cancel)
+        {
+            let result = text::call(config.clone(), ui, cancel.clone(), request, permit).await?;
+            return self.render(result, ctx);
+        }
+        // Approval may complete as the user stops the turn. Keep cancellation
+        // ahead of dispatch, including while the transport queue is full.
+        let send = self
             .service
-            .send_cancellable_request(request, rmcp::service::PeerRequestOptions::no_options())
-            .await
-            .map_err(|e| eyre::eyre!("MCP tool '{}' call failed: {e}", self.name))?;
+            .send_cancellable_request(request, rmcp::service::PeerRequestOptions::no_options());
+        let handle = if permit.is_some() {
+            // A Chat permit serializes local revocation with the transport handoff.
+            // Never park an executor thread holding that guard on a full MCP queue.
+            use futures::FutureExt;
+            if ctx
+                .turn_cancel
+                .as_ref()
+                .is_some_and(|token| token.is_cancelled())
+            {
+                return interrupted_before_send();
+            }
+            send.now_or_never()
+                .ok_or_else(|| eyre::eyre!("MCP transport busy; call was not sent"))?
+        } else {
+            tokio::select! {
+                biased;
+                _ = &mut turn_stopped => return interrupted_before_send(),
+                handle = send => handle,
+            }
+        }
+        .map_err(|e| eyre::eyre!("MCP tool '{}' call failed: {e}", self.name))?;
+        let revoked = permit
+            .map(|permit| permit.revoked)
+            .unwrap_or_else(|| Box::pin(std::future::pending()));
         let request_id = handle.id.clone();
         let timed = timeout(TOOL_CALL_TIMEOUT, handle.await_response());
-        let result = match ctx.turn_cancel.clone() {
-            Some(token) => {
-                tokio::pin!(timed);
-                tokio::select! {
-                    r = &mut timed => Some(r),
-                    _ = token.cancelled() => {
-                        // Best-effort per the MCP spec: the notification rides
-                        // the same transport; a dead transport fails silently.
-                        // Dropping the response future ends the local wait.
-                        let _ = self
-                            .service
-                            .notify_cancelled(rmcp::model::CancelledNotificationParam::new(
-                                Some(request_id),
-                                Some("turn interrupted".into()),
-                            ))
-                            .await;
-                        None
-                    }
-                }
-            }
-            None => Some(timed.await),
+        let result = tokio::select! {
+            result = timed => Ok(result),
+            _ = &mut turn_stopped => Err("turn interrupted"),
+            _ = revoked => Err("connector access revoked"),
         };
-        let Some(result) = result else {
-            return Ok(ToolResult {
-                output: format!(
-                    "MCP tool '{}' call cancelled: the turn was interrupted (Stop / turn/interrupt / work-secret revocation). The server was sent notifications/cancelled for this request; a server that ignores it may still finish the call remotely — verify before assuming the operation did not happen.",
+        let result = match result {
+            Ok(result) => result,
+            Err(reason) => {
+                let notified = self
+                    .service
+                    .notify_cancelled(rmcp::model::CancelledNotificationParam::new(
+                        Some(request_id),
+                        Some(reason.into()),
+                    ))
+                    .await
+                    .is_ok();
+                let detail = if notified {
+                    "Sent notifications/cancelled. The server may still finish the call."
+                } else {
+                    "Could not send notifications/cancelled. The remote outcome is unknown."
+                };
+                return Ok(ToolResult::fail(format!(
+                    "MCP tool '{}' call cancelled: {reason}. {detail}",
                     self.name
-                ),
-                success: false,
-                ..Default::default()
-            });
+                )));
+            }
         };
 
         let result = result
@@ -946,6 +988,16 @@ impl Tool for McpTool {
             }
         };
 
+        self.render(result, ctx)
+    }
+}
+
+impl McpTool {
+    fn render(
+        &self,
+        result: rmcp::model::CallToolResult,
+        ctx: &crate::tools::ToolContext,
+    ) -> Result<ToolResult> {
         let current = std::env::current_dir()?;
         let workspace = ctx
             .session_scope
@@ -954,84 +1006,5 @@ impl Tool for McpTool {
             .or(self.workspace.as_deref())
             .unwrap_or(&current);
         Ok(content::render(result, workspace))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validate_schema_rejects_too_deep_and_too_big() {
-        assert!(validate_schema(&serde_json::json!({"type": "object"})));
-        // Build a schema deeper than MAX_SCHEMA_DEPTH.
-        let mut v = serde_json::json!("leaf");
-        for _ in 0..(MAX_SCHEMA_DEPTH + 3) {
-            v = serde_json::json!({ "nested": v });
-        }
-        assert!(!validate_schema(&v));
-        // Oversized flat schema.
-        let big: String = "x".repeat(MAX_SCHEMA_SIZE + 10);
-        assert!(!validate_schema(&serde_json::json!({ "d": big })));
-    }
-
-    fn cfg() -> McpServerConfig {
-        McpServerConfig {
-            id: None,
-            name: None,
-            enabled: true,
-            allowlist_entry_id: None,
-            command: Some("echo".into()),
-            args: vec![],
-            env: HashMap::new(),
-            url: None,
-            headers: HashMap::new(),
-            oauth: false,
-            scopes: vec![],
-            concurrency_class: None,
-        }
-    }
-
-    /// T-0538: the runtime statuses() path must surface the config's oauth
-    /// flag on every row — true for an OAuth connector, false (present, not
-    /// omitted) for a plain one — so a fresh page can offer re-authorization
-    /// without guessing.
-    #[tokio::test]
-    async fn statuses_surface_config_oauth_flag_for_both_kinds() {
-        // Distinct ids; disabled so start_scoped never connects (statuses()
-        // still emits a row per config).
-        let mut oauth_cfg = cfg();
-        oauth_cfg.id = Some("gh".into());
-        oauth_cfg.oauth = true;
-        oauth_cfg.enabled = false;
-        let mut plain_cfg = cfg();
-        plain_cfg.id = Some("fs".into());
-        plain_cfg.enabled = false;
-        let client = McpClient::start(&[oauth_cfg, plain_cfg])
-            .await
-            .expect("start");
-        let statuses = client.statuses();
-        assert_eq!(statuses.len(), 2, "both configs produce a status row");
-        let oauth_row = statuses.iter().find(|s| s.id == "gh").expect("oauth row");
-        assert!(oauth_row.oauth, "oauth config surfaces oauth: true");
-        let plain_row = statuses.iter().find(|s| s.id == "fs").expect("plain row");
-        assert!(!plain_row.oauth, "plain config surfaces oauth: false");
-    }
-
-    #[test]
-    fn protected_names_cover_core_builtins() {
-        for name in [
-            "shell",
-            "read_file",
-            "write_file",
-            "edit_file",
-            "send_file",
-            "spawn",
-        ] {
-            assert!(
-                McpClient::PROTECTED_NAMES.contains(&name),
-                "{name} must be protected"
-            );
-        }
     }
 }

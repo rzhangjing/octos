@@ -27,36 +27,7 @@ pub struct ProfileCommand {
 #[derive(Debug, Subcommand)]
 enum ProfileAction {
     /// Render the resolved local config as a scannable profile QR.
-    Qr {
-        /// Include resolved provider API keys in the payload. Forces the
-        /// PIN-encrypted OCTOS1E format unless --plain-secrets is given.
-        #[arg(long)]
-        include_secrets: bool,
-        /// DANGEROUS with --include-secrets: emit secrets in the plain
-        /// OCTOS1 format (anyone who photographs the QR owns the keys).
-        #[arg(long, requires = "include_secrets")]
-        plain_secrets: bool,
-        /// PIN for the encrypted format (default: auto-generated 6 digits,
-        /// printed beside the QR).
-        #[arg(long)]
-        pin: Option<String>,
-        /// Serve endpoint the scanning client should connect to
-        /// (e.g. https://ada.crew.example.com).
-        #[arg(long)]
-        endpoint: Option<String>,
-        /// Profile id embedded in the payload.
-        #[arg(long, default_value = "local")]
-        id: String,
-        /// Human-readable profile name embedded in the payload.
-        #[arg(long)]
-        name: Option<String>,
-        /// Also write the encoded payload string to this file.
-        #[arg(long)]
-        out: Option<PathBuf>,
-        /// Print only the encoded payload (no QR art, no summary).
-        #[arg(long)]
-        payload_only: bool,
-    },
+    Qr(QrOptions),
     /// Decode an OCTOS1/OCTOS1E payload and print the profile JSON.
     Decode {
         /// The payload string ("-" to read from stdin).
@@ -73,25 +44,7 @@ enum ProfileAction {
 impl Executable for ProfileCommand {
     fn execute(self) -> Result<()> {
         match self.action {
-            ProfileAction::Qr {
-                include_secrets,
-                plain_secrets,
-                pin,
-                endpoint,
-                id,
-                name,
-                out,
-                payload_only,
-            } => run_qr(QrOptions {
-                include_secrets,
-                plain_secrets,
-                pin,
-                endpoint,
-                id,
-                name,
-                out,
-                payload_only,
-            }),
+            ProfileAction::Qr(opts) => run_qr(opts),
             ProfileAction::Decode {
                 payload,
                 pin,
@@ -101,14 +54,35 @@ impl Executable for ProfileCommand {
     }
 }
 
+#[derive(Debug, Args)]
 struct QrOptions {
+    /// Include resolved provider API keys in the payload. Forces the
+    /// PIN-encrypted OCTOS1E format unless --plain-secrets is given.
+    #[arg(long)]
     include_secrets: bool,
+    /// DANGEROUS with --include-secrets: emit secrets in the plain
+    /// OCTOS1 format (anyone who photographs the QR owns the keys).
+    #[arg(long, requires = "include_secrets")]
     plain_secrets: bool,
+    /// PIN for the encrypted format (default: auto-generated 6 digits,
+    /// printed beside the QR).
+    #[arg(long)]
     pin: Option<String>,
+    /// Serve endpoint the scanning client should connect to
+    /// (e.g. https://ada.crew.example.com).
+    #[arg(long)]
     endpoint: Option<String>,
+    /// Profile id embedded in the payload.
+    #[arg(long, default_value = "local")]
     id: String,
+    /// Human-readable profile name embedded in the payload.
+    #[arg(long)]
     name: Option<String>,
+    /// Also write the encoded payload string to this file.
+    #[arg(long)]
     out: Option<PathBuf>,
+    /// Print only the encoded payload (no QR art, no summary).
+    #[arg(long)]
     payload_only: bool,
 }
 
@@ -148,27 +122,21 @@ pub(crate) fn payload_from_config(
     payload.voice_default = config.voice.as_ref().map(|v| v.default_voice.clone());
 
     if include_secrets {
-        if let Some(provider) = provider {
-            let var = config
-                .api_key_env
-                .clone()
-                .or_else(|| Config::provider_default_env_var(provider));
-            if let Some(var) = var {
-                if let Some(key) = resolve_export_secret(config, &var) {
-                    payload.secrets.insert(var, key);
-                }
+        let mut add_secret = |explicit: Option<&String>, prov: &str| {
+            let var = explicit
+                .cloned()
+                .or_else(|| Config::provider_default_env_var(prov));
+            if let Some(var) = var
+                && let Some(key) = resolve_export_secret(config, &var)
+            {
+                payload.secrets.entry(var).or_insert(key);
             }
+        };
+        if let Some(provider) = provider {
+            add_secret(config.api_key_env.as_ref(), provider);
         }
         if let Some(ref emb) = config.embedding {
-            let var = emb
-                .api_key_env
-                .clone()
-                .or_else(|| Config::provider_default_env_var(&emb.provider));
-            if let Some(var) = var {
-                if let Some(key) = resolve_export_secret(config, &var) {
-                    payload.secrets.entry(var).or_insert(key);
-                }
-            }
+            add_secret(emb.api_key_env.as_ref(), &emb.provider);
         }
     }
 
@@ -284,10 +252,8 @@ fn run_decode(payload: &str, pin: Option<&str>, show_secrets: bool) -> Result<()
 
 /// Mask a secret: keep a short identifying prefix, hide the rest.
 fn mask(value: &str) -> String {
-    let prefix: String = value.chars().take(6).collect();
-    if value.chars().count() <= 6 {
-        "•".repeat(value.chars().count())
-    } else {
-        format!("{prefix}…")
+    match value.char_indices().nth(6) {
+        Some((idx, _)) => format!("{}…", &value[..idx]),
+        None => "•".repeat(value.chars().count()),
     }
 }

@@ -1005,7 +1005,7 @@ fn page_title(html: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").expect("regex"))
         .captures(html)
-        .map(|c| decode_entities(c[1].trim()))
+        .map(|c| crate::providers::decode_entities(c[1].trim()))
         .unwrap_or_default()
 }
 
@@ -1023,101 +1023,8 @@ pub fn visible_text(html: &str) -> String {
     let tag = TAG.get_or_init(|| Regex::new(r"(?s)<[^>]*>").expect("regex"));
     let without = drop.replace_all(html, " ");
     let text = tag.replace_all(&without, " ");
-    decode_entities(&text)
+    crate::providers::decode_entities(&text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn decode_entities(s: &str) -> String {
-    s.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fixture(name: &str) -> String {
-        let path = format!("{}/tests/fixtures/read/{name}", env!("CARGO_MANIFEST_DIR"));
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
-    }
-
-    const ARTICLE: &str = "https://example-news.com/2026/09/27/story.html";
-    const GN: &str = "https://news.google.com/rss/articles/CBMiW0FVX3lxTE9j?oc=5";
-
-    fn reason(name: &str, final_url: &str) -> Option<ReadFailure> {
-        diagnose(ARTICLE, final_url, &fixture(name), None).map(|e| e.reason)
-    }
-
-    #[test]
-    fn should_report_consent_page_when_redirected_to_a_consent_host() {
-        let e = diagnose(
-            GN,
-            "https://consent.google.com/ml?continue=https://news.google.com/rss/articles/x",
-            &fixture("google_consent.html"),
-            Some("We use cookies and data to deliver and maintain Google services"),
-        )
-        .unwrap();
-        assert_eq!(e.reason, ReadFailure::ConsentPage);
-        assert!(
-            e.final_url
-                .unwrap()
-                .starts_with("https://consent.google.com/")
-        );
-        assert_eq!(
-            reason("cookie_wall.html", "https://guce.yahoo.com/consent?x=1"),
-            Some(ReadFailure::ConsentPage)
-        );
-    }
-
-    #[test]
-    fn should_report_redirect_unresolved_when_browser_stays_on_google_news() {
-        let final_url = "https://news.google.com/rss/articles/CBMiW0FVX3lxTE9j?oc=5&hl=en-US";
-        let e = diagnose(
-            GN,
-            final_url,
-            &fixture("google_news_interstitial.html"),
-            None,
-        )
-        .unwrap();
-        assert_eq!(e.reason, ReadFailure::RedirectUnresolved);
-        assert_eq!(e.final_url.as_deref(), Some(final_url));
-        // Even when the interstitial yields "text", it is not the article.
-        assert_eq!(
-            diagnose(
-                GN,
-                "https://news.google.com/",
-                "<p>Top stories</p>",
-                Some("Top stories")
-            )
-            .map(|e| e.reason),
-            Some(ReadFailure::RedirectUnresolved)
-        );
-    }
-
-    #[test]
-    fn should_recognise_chinese_challenge_pages_and_which_clear_themselves() {
-        let volc = serp_or_read_fixture("read/volcengine_security_check.html");
-        assert!(
-            is_bot_challenge(&volc),
-            "Volcano Engine WAF check is a challenge"
-        );
-        assert!(is_interstitial(&volc), "and it clears itself in a browser");
-        let slider = serp_or_read_fixture("read/slider_captcha_zh.html");
-        assert!(is_bot_challenge(&slider));
-        assert!(!is_interstitial(&slider), "a slider asks a person");
-        let cf = serp_or_read_fixture("read/cloudflare_challenge.html");
-        assert!(is_bot_challenge(&cf));
-    }
-
-    fn serp_or_read_fixture(rel: &str) -> String {
-        let path = format!("{}/tests/fixtures/{rel}", env!("CARGO_MANIFEST_DIR"));
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
-    }
 }

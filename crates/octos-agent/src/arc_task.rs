@@ -110,7 +110,8 @@ impl fmt::Display for ArcTaskError {
 impl std::error::Error for ArcTaskError {}
 
 /// JSON Schema fragment advertised below `input.arc_task`.
-pub fn arc_agent_task_v1_schema() -> Value {
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
+pub(crate) fn arc_agent_task_v1_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,

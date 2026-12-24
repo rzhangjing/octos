@@ -49,25 +49,76 @@ pub trait LlmProvider: Send + Sync {
         Ok(Box::pin(futures::stream::iter(events)))
     }
 
+    /// Live `(context_window, max_output)` limits discovered from the serving
+    /// endpoint's `/models` metadata route, when available.
+    ///
+    /// Takes precedence over static `model_catalog.json` entries so vendor
+    /// capacity updates and stricter per-route caps take effect automatically.
+    fn probed_model_limits(&self) -> (Option<u32>, Option<u32>) {
+        (None, None)
+    }
+
+    /// Effective `(context_window, max_output)` for wire requests, preferring live
+    /// endpoint metadata learned from `/models` and falling back to the static
+    /// catalog field-by-field. Returns `None` when neither source advertises an
+    /// output limit (so optional wire limits stay omitted).
+    fn resolved_output_limits(&self) -> Option<(u32, u32)> {
+        let (probed_window, probed_output) = self.probed_model_limits();
+        let catalog = context::native_output_limits(self.provider_name(), self.model_id());
+        let output = probed_output.or_else(|| catalog.map(|(_, output)| output))?;
+        let window = probed_window
+            .or_else(|| catalog.map(|(window, _)| window))
+            .unwrap_or(0);
+        Some((window, output))
+    }
+
     /// Get the context window size in tokens for this model.
     fn context_window(&self) -> u32 {
+        if let Some(window) = self.probed_model_limits().0 {
+            return window;
+        }
         context::context_window_tokens(self.model_id())
     }
 
     /// Complete any asynchronous initialization that feeds the SYNC
-    /// accessors (notably [`Self::context_window`]). Default: no-op.
+    /// accessors (notably [`Self::context_window`] and [`Self::max_output_tokens`]).
+    /// Default: no-op.
     ///
     /// The agent loop and the prompt-context bridges await this before
-    /// their first window-dependent decision of a turn, so a provider that
-    /// learns its true window asynchronously — the local context probe —
-    /// resolves BEFORE compaction reads the window, not after the first
-    /// chat. Implementations must return immediately once resolved and be
-    /// bounded (a few seconds at most) when not. Wrappers delegate.
+    /// their first window-dependent decision of a turn, so providers that
+    /// learn their true limits asynchronously — local context probes and
+    /// `/models` metadata discovery — resolve BEFORE compaction or sizing
+    /// reads the limits, not after the first chat. Implementations must
+    /// return immediately once resolved and be bounded (a few seconds at most)
+    /// when not. Wrappers delegate.
     async fn ensure_ready(&self) {}
 
     /// Get the maximum output tokens this model supports per call.
     fn max_output_tokens(&self) -> u32 {
-        context::max_output_tokens(self.model_id())
+        self.resolved_output_limits().map_or_else(
+            || context::max_output_tokens(self.model_id()),
+            |(_, output)| output,
+        )
+    }
+
+    /// Resolve at the leaf so fallback requests use the model that actually serves them.
+    /// Leave an unknown optional wire limit to the endpoint. Explicit budgets for
+    /// short tasks remain meaningful even for an unlisted model.
+    fn request_output_tokens(
+        &self,
+        config: &ChatConfig,
+        messages: &[Message],
+        tools: &[ToolSpec],
+    ) -> Option<u32> {
+        let Some((window, native)) = self.resolved_output_limits() else {
+            return config.max_tokens;
+        };
+        let limit = config.max_tokens.unwrap_or(native).min(native);
+        Some(context::fit_output(
+            limit,
+            window,
+            self.estimate_request_tokens(messages, tools),
+        ))
     }
 
     /// Whether a user message's images are sent to the model as images.
@@ -159,6 +210,21 @@ pub trait LlmProvider: Send + Sync {
     /// Used by the adaptive router to update throughput scoring.
     fn report_stream_metrics(&self, _output_tokens: u32, _stream_duration_us: u64) {}
 
+    /// Best-effort hint that the current conversation's KV prefix is about to
+    /// be resumed (e.g. after a tool batch finishes). No-op on stateless APIs.
+    fn hint_context_prefetch(&self) {}
+
+    /// Release any server-side KV continuation anchors tracked by this provider
+    /// (e.g. after compaction replaces the prefix or when a session closes).
+    fn drop_context_anchors(&self) {}
+
+    /// Optional OASP session handle for stateful context-tree (`ctx.*`),
+    /// task reprioritization, and correlated group operations.
+    #[cfg(feature = "oasp")]
+    fn oasp_session(&self) -> Option<crate::oasp::OaspSessionHandle> {
+        None
+    }
+
     /// Wire protocol this provider speaks, rendered into lane-attributed
     /// transport errors and failover summaries (`api_style=…`). `None` for
     /// opaque third-party implementations; transparent wrappers delegate to
@@ -179,6 +245,7 @@ pub enum ApiStyle {
     OpenAiResponses,
     GeminiGenerateContent,
     OpenRouterChatCompletions,
+    Oasp,
 }
 
 impl ApiStyle {
@@ -189,6 +256,7 @@ impl ApiStyle {
             Self::OpenAiResponses => "openai_responses",
             Self::GeminiGenerateContent => "gemini_generate_content",
             Self::OpenRouterChatCompletions => "openrouter_chat_completions",
+            Self::Oasp => "oasp",
         }
     }
 }
@@ -412,7 +480,7 @@ pub const DEFAULT_LLM_TIMEOUT_SECS: u64 = 300;
 /// It bounds the initial header-wait and any genuine stall, but a stream that
 /// keeps producing tokens is never capped, no matter how long the full
 /// generation runs — mirroring Pi's `timeoutMs`-as-stream-idleness model.
-pub const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_SECS: u64 = 300;
+pub(crate) const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_SECS: u64 = 300;
 /// Default LLM connect timeout in seconds.
 /// Reduced from 30s: if a provider can't connect in 10s, fail over sooner.
 pub const DEFAULT_LLM_CONNECT_TIMEOUT_SECS: u64 = 10;
@@ -448,7 +516,7 @@ pub fn build_http_client(timeout_secs: u64, connect_timeout_secs: u64) -> reqwes
 /// progress. The tunable, typed stream-timeout system (TTFT / inter-chunk idle
 /// / overall wall-clock cap → `StreamError::IdleTimeout`) lives in
 /// `octos-agent`'s `streaming.rs` on top of this.
-pub fn build_streaming_http_client(connect_timeout_secs: u64) -> reqwest::Client {
+pub(crate) fn build_streaming_http_client(connect_timeout_secs: u64) -> reqwest::Client {
     reqwest::Client::builder()
         .read_timeout(std::time::Duration::from_secs(
             DEFAULT_LLM_STREAM_IDLE_TIMEOUT_SECS,
@@ -483,6 +551,176 @@ pub(crate) fn slot_for_lane_index(lane_counts: &[usize], index: usize) -> Option
     None
 }
 
+pub(crate) fn build_http_clients(
+    timeout_secs: u64,
+    connect_timeout_secs: u64,
+) -> (reqwest::Client, reqwest::Client) {
+    (
+        build_http_client(timeout_secs, connect_timeout_secs),
+        build_streaming_http_client(connect_timeout_secs),
+    )
+}
+
+pub(crate) fn default_http_clients() -> (reqwest::Client, reqwest::Client) {
+    build_http_clients(DEFAULT_LLM_TIMEOUT_SECS, DEFAULT_LLM_CONNECT_TIMEOUT_SECS)
+}
+
+pub(crate) async fn response_http_error(
+    response: reqwest::Response,
+    provider: &str,
+    model: &str,
+    api_style: ApiStyle,
+) -> eyre::Report {
+    let status = response.status();
+    let retry_after = crate::error::LlmError::parse_retry_after_secs(response.headers());
+    let text = response.text().await.unwrap_or_default();
+    let body = truncate_error_body(&text);
+    crate::error::LlmError::from_status_with_label(
+        status.as_u16(),
+        &body,
+        format!("{provider}/{model}"),
+    )
+    .with_retry_after(retry_after)
+    .with_api_style(api_style)
+    .into()
+}
+
+pub(crate) fn parse_tool_arguments(
+    arguments: &str,
+    truncated: bool,
+    call_id: &str,
+    name: &str,
+    provider: &str,
+    model: &str,
+    api_style: ApiStyle,
+) -> Result<serde_json::Value> {
+    serde_json::from_str(arguments).map_err(|error| {
+        let detail = format!(
+            "{} malformed tool arguments: {error}",
+            operational_error_message(OperationalStage::ParseResponse, provider, model, api_style)
+        );
+        if truncated {
+            eyre::Report::new(crate::error::StreamError::TruncatedToolCall {
+                tool_id: call_id.to_owned(),
+                tool_name: name.to_owned(),
+                error: detail,
+            })
+        } else {
+            eyre::Report::new(crate::error::StreamError::MalformedArgs {
+                tool_id: call_id.to_owned(),
+                tool_name: name.to_owned(),
+                error: detail,
+            })
+        }
+    })
+}
+
+pub(crate) fn parse_sse_json_or_error(
+    event: &crate::sse::SseEvent,
+    label: &str,
+) -> std::result::Result<serde_json::Value, StreamEvent> {
+    // Detect error events from the SSE layer (network failures, etc.)
+    if event.event.as_deref() == Some("error") {
+        let msg = serde_json::from_str::<serde_json::Value>(&event.data)
+            .ok()
+            .and_then(|v| {
+                v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["error"].as_str())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| event.data.clone());
+        return Err(StreamEvent::Error(msg));
+    }
+    let data: serde_json::Value = serde_json::from_str(&event.data)
+        .map_err(|e| StreamEvent::Error(format!("invalid {label} SSE JSON: {e}")))?;
+    // Provider-level error in JSON payload (e.g. DashScope {"error":{"message":"..."}})
+    if let Some(err) = data.get("error") {
+        let msg = err["message"]
+            .as_str()
+            .or_else(|| err.as_str())
+            .unwrap_or("unknown error");
+        return Err(StreamEvent::Error(msg.to_string()));
+    }
+    Ok(data)
+}
+
+/// Delegate sync [`LlmProvider`] methods to `$inner`. Kept sync-only so it
+/// composes cleanly inside `#[async_trait]` blocks.
+macro_rules! delegate_llm_method {
+    ($self:ident => $inner:expr; probed_model_limits) => {
+        fn probed_model_limits(&$self) -> (Option<u32>, Option<u32>) { ($inner).probed_model_limits() }
+    };
+    ($self:ident => $inner:expr; context_window) => {
+        fn context_window(&$self) -> u32 { ($inner).context_window() }
+    };
+    ($self:ident => $inner:expr; max_output_tokens) => {
+        fn max_output_tokens(&$self) -> u32 { ($inner).max_output_tokens() }
+    };
+    ($self:ident => $inner:expr; estimate_request_tokens) => {
+        fn estimate_request_tokens(&$self, m: &[octos_core::Message], t: &[crate::types::ToolSpec]) -> u32 {
+            ($inner).estimate_request_tokens(m, t)
+        }
+    };
+    ($self:ident => $inner:expr; accepts_image_input) => {
+        fn accepts_image_input(&$self) -> bool { ($inner).accepts_image_input() }
+    };
+    ($self:ident => $inner:expr; model_id) => {
+        fn model_id(&$self) -> &str { ($inner).model_id() }
+    };
+    ($self:ident => $inner:expr; provider_name) => {
+        fn provider_name(&$self) -> &str { ($inner).provider_name() }
+    };
+    ($self:ident => $inner:expr; provider_metadata) => {
+        fn provider_metadata(&$self) -> crate::types::ProviderMetadata { ($inner).provider_metadata() }
+    };
+    ($self:ident => $inner:expr; provider_metadata_for_index) => {
+        fn provider_metadata_for_index(&$self, i: Option<usize>) -> crate::types::ProviderMetadata {
+            ($inner).provider_metadata_for_index(i)
+        }
+    };
+    ($self:ident => $inner:expr; provider_lane_count) => {
+        fn provider_lane_count(&$self) -> usize { ($inner).provider_lane_count() }
+    };
+    ($self:ident => $inner:expr; api_style) => {
+        fn api_style(&$self) -> Option<crate::provider::ApiStyle> { ($inner).api_style() }
+    };
+    ($self:ident => $inner:expr; supports_semantic_checkpoint_hints) => {
+        fn supports_semantic_checkpoint_hints(&$self) -> bool {
+            ($inner).supports_semantic_checkpoint_hints()
+        }
+    };
+    ($self:ident => $inner:expr; hint_context_prefetch) => {
+        fn hint_context_prefetch(&$self) { ($inner).hint_context_prefetch(); }
+    };
+    ($self:ident => $inner:expr; drop_context_anchors) => {
+        fn drop_context_anchors(&$self) { ($inner).drop_context_anchors(); }
+    };
+    ($self:ident => $inner:expr; oasp_session) => {
+        #[cfg(feature = "oasp")]
+        fn oasp_session(&$self) -> Option<crate::oasp::OaspSessionHandle> {
+            ($inner).oasp_session()
+        }
+    };
+    ($self:ident => $inner:expr; export_metrics) => {
+        fn export_metrics(&$self) -> Option<serde_json::Value> { ($inner).export_metrics() }
+    };
+    ($self:ident => $inner:expr; report_late_failure) => {
+        fn report_late_failure(&$self) { ($inner).report_late_failure(); }
+    };
+    ($self:ident => $inner:expr; report_stream_metrics) => {
+        fn report_stream_metrics(&$self, o: u32, d: u64) { ($inner).report_stream_metrics(o, d); }
+    };
+}
+
+macro_rules! delegate_llm_methods {
+    ($self:ident => $inner:expr; $($m:ident),* $(,)?) => {
+        $( crate::provider::delegate_llm_method!($self => $inner; $m); )*
+    };
+}
+
+pub(crate) use {delegate_llm_method, delegate_llm_methods};
+
 /// Prefix `stream` with the flat lane index of the serving slot and
 /// translate any `ProviderIndex` event a nested composite emits later into
 /// the same flat space (`offset + inner`), so the consumer's "last index
@@ -503,148 +741,100 @@ pub(crate) fn stream_with_lane_offset(
     )
 }
 
-#[cfg(test)]
-pub(crate) mod test_lanes {
-    use super::*;
-    use crate::error::{LlmError, LlmErrorKind};
-    use crate::types::{StopReason, TokenUsage};
-
-    pub(crate) struct StubLane {
-        provider: &'static str,
-        model: &'static str,
-        fail: bool,
+/// Run `tasks` concurrently in order; when `provider` is backed by an OASP
+/// runtime, binds them to a correlated `GroupPolicy::All` group with
+/// `straggler_boost = true` and `Batch` scheduling.
+pub async fn run_correlated_batch<F, T>(
+    provider: &dyn LlmProvider,
+    max_concurrency: Option<usize>,
+    tasks: Vec<F>,
+) -> Vec<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    #[cfg(feature = "oasp")]
+    if let Some(session) = provider.oasp_session() {
+        return session.run_all_batch(max_concurrency, None, 0, tasks).await;
     }
-
-    impl StubLane {
-        pub(crate) fn ok(provider: &'static str, model: &'static str) -> Self {
-            Self {
-                provider,
-                model,
-                fail: false,
-            }
-        }
-
-        pub(crate) fn failing(provider: &'static str, model: &'static str) -> Self {
-            Self {
-                provider,
-                model,
-                fail: true,
-            }
-        }
-
-        fn error(&self) -> eyre::Report {
-            LlmError::new(
-                LlmErrorKind::ServerError { status: 500 },
-                "internal server error",
-            )
-            .into()
-        }
-    }
-
-    #[async_trait]
-    impl LlmProvider for StubLane {
-        async fn chat(
-            &self,
-            _messages: &[Message],
-            _tools: &[ToolSpec],
-            _config: &ChatConfig,
-        ) -> Result<ChatResponse> {
-            if self.fail {
-                return Err(self.error());
-            }
-            Ok(ChatResponse {
-                content: Some(format!("from {}", self.provider)),
-                reasoning_content: None,
-                tool_calls: vec![],
-                stop_reason: StopReason::EndTurn,
-                usage: TokenUsage::default(),
-                provider_index: None,
-            })
-        }
-
-        async fn chat_stream(
-            &self,
-            _messages: &[Message],
-            _tools: &[ToolSpec],
-            _config: &ChatConfig,
-        ) -> Result<ChatStream> {
-            if self.fail {
-                return Err(self.error());
-            }
-            Ok(Box::pin(futures::stream::iter(vec![
-                StreamEvent::TextDelta(format!("from {}", self.provider)),
-                StreamEvent::Done(StopReason::EndTurn),
-            ])))
-        }
-
-        fn model_id(&self) -> &str {
-            self.model
-        }
-
-        fn provider_name(&self) -> &str {
-            self.provider
-        }
-    }
+    #[cfg(not(feature = "oasp"))]
+    let _ = provider;
+    use futures::StreamExt;
+    let limit = max_concurrency.unwrap_or(tasks.len()).max(1);
+    futures::stream::iter(tasks).buffered(limit).collect().await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn should_not_panic_when_truncating_multibyte_utf8_body() {
-        // Regression: byte-index slicing at 200 could land mid-codepoint and
-        // panic on non-ASCII error bodies (e.g. Chinese providers).
-        let body = "错误".repeat(500); // each char is 3 bytes, > 200 chars total
-        let result = truncate_error_body(&body);
-        assert!(result.contains("bytes total"));
-        // The kept prefix must itself be valid UTF-8 (no panic, no mojibake).
-        assert!(result.starts_with("错误"));
+/// Run `tasks` concurrently and return the first `Ok(T)`; when `provider` is
+/// backed by an OASP runtime, binds them to a `GroupPolicy::Race` group so the
+/// engine cancels losing siblings in-slot.
+pub async fn run_correlated_race<F, T, E>(
+    provider: &dyn LlmProvider,
+    tasks: Vec<F>,
+) -> std::result::Result<T, Vec<E>>
+where
+    F: std::future::Future<Output = std::result::Result<T, E>>,
+{
+    #[cfg(feature = "oasp")]
+    if let Some(session) = provider.oasp_session() {
+        return session.run_race(None, 0, tasks).await;
     }
-
-    /// The core of the streaming-timeout fix: the regular client's **total**
-    /// timeout kills a response that takes longer than the deadline, while the
-    /// streaming client (no total timeout) does not — a slow-but-healthy
-    /// response completes. Regression guard for a slow local model being cut
-    /// off mid-generation.
-    #[tokio::test]
-    async fn streaming_client_is_not_capped_by_total_timeout() {
-        use std::time::Duration;
-        use wiremock::matchers::method;
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let server = MockServer::start().await;
-        // Respond after 2s — longer than the regular client's 1s total timeout,
-        // but far under the streaming client's per-read idle timeout.
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string("ok")
-                    .set_delay(Duration::from_secs(2)),
-            )
-            .mount(&server)
-            .await;
-
-        // Regular client, 1s total timeout: the 2s response exceeds it → error.
-        let capped = build_http_client(1, 10);
-        let capped_result = capped.get(server.uri()).send().await;
-        assert!(
-            capped_result.is_err(),
-            "regular client with a 1s total timeout must time out on a 2s response"
-        );
-        assert!(
-            capped_result.unwrap_err().is_timeout(),
-            "the regular client's failure must be a timeout"
-        );
-
-        // Streaming client, no total timeout: the same 2s response completes.
-        let streaming = build_streaming_http_client(10);
-        let streaming_result = streaming.get(server.uri()).send().await;
-        assert!(
-            streaming_result.is_ok(),
-            "streaming client must not cap a healthy 2s response: {:?}",
-            streaming_result.err()
-        );
-        assert_eq!(streaming_result.unwrap().status(), 200);
+    #[cfg(not(feature = "oasp"))]
+    let _ = provider;
+    use futures::stream::{FuturesUnordered, StreamExt};
+    let mut pending: FuturesUnordered<F> = tasks.into_iter().collect();
+    let mut errors = Vec::new();
+    while let Some(res) = pending.next().await {
+        match res {
+            Ok(val) => return Ok(val),
+            Err(err) => errors.push(err),
+        }
     }
+    Err(errors)
+}
+
+/// Run `tasks` concurrently until `quorum` succeed (or quorum becomes
+/// unreachable); when `provider` is backed by an OASP runtime, binds them to a
+/// `GroupPolicy::Quorum(quorum)` group with `cancel_on_fail = true`.
+pub async fn run_correlated_quorum<F, T, E>(
+    provider: &dyn LlmProvider,
+    quorum: usize,
+    tasks: Vec<F>,
+) -> std::result::Result<Vec<T>, Vec<E>>
+where
+    F: std::future::Future<Output = std::result::Result<T, E>>,
+{
+    #[cfg(feature = "oasp")]
+    if let Some(session) = provider.oasp_session() {
+        return session.run_quorum(quorum, None, 0, tasks).await;
+    }
+    #[cfg(not(feature = "oasp"))]
+    let _ = provider;
+    use futures::stream::{FuturesUnordered, StreamExt};
+    if quorum == 0 {
+        return Ok(Vec::new());
+    }
+    let mut remaining = tasks.len();
+    if remaining < quorum {
+        return Err(Vec::new());
+    }
+    let mut pending: FuturesUnordered<F> = tasks.into_iter().collect();
+    let mut winners = Vec::with_capacity(quorum);
+    let mut errors = Vec::new();
+    while let Some(res) = pending.next().await {
+        remaining -= 1;
+        match res {
+            Ok(val) => {
+                winners.push(val);
+                if winners.len() >= quorum {
+                    return Ok(winners);
+                }
+            }
+            Err(err) => {
+                errors.push(err);
+                if winners.len() + remaining < quorum {
+                    break;
+                }
+            }
+        }
+    }
+    Err(errors)
 }

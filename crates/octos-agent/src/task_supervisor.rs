@@ -26,6 +26,8 @@ use tokio::time::Instant;
 use crate::harness_events::{HarnessEvent, HarnessEventPayload};
 use crate::progress::{ProgressEvent, ProgressReporter};
 
+mod projection;
+
 const CURRENT_TASK_LEDGER_SCHEMA: u32 = 1;
 
 /// Cap on the number of child tasks any single parent session may register
@@ -41,7 +43,7 @@ const CURRENT_TASK_LEDGER_SCHEMA: u32 = 1;
 ///
 /// Override at process start by setting the `OCTOS_MAX_CHILDREN_PER_PARENT`
 /// env var to a positive integer; the value is parsed once and cached.
-pub const MAX_CHILDREN_PER_PARENT: usize = 200;
+pub(crate) const MAX_CHILDREN_PER_PARENT: usize = 200;
 
 /// Codex round-2 MAJOR (PR #1324): upper bound on `AckAndPending::pending`
 /// entries before the oldest stash is evicted. Sized generously so that
@@ -316,6 +318,9 @@ pub struct BackgroundTask {
     /// unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_output: Option<String>,
+    /// Bounded stdout/stderr prefix captured by the supervised shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_output_preview: Option<String>,
     /// True when the current `Failed` status came from an OBSERVER — such as
     /// older harness-event bridges classifying a mid-run error as fatal —
     /// rather than from the task's owner (the spawn join /
@@ -484,11 +489,6 @@ type OnRestoreCallback = Arc<dyn Fn(&[BackgroundTask]) + Send + Sync>;
 /// "install the callback, taking any pending mark" two indivisible critical
 /// sections, so whichever runs second sees the other's effect and exactly one
 /// of them delivers.
-/// #2056 round 3 — the cfg-gated missed-restore hook (see
-/// [`TaskSupervisor::run_restore_notify_hook`]).
-#[cfg(test)]
-type RestoreNotifyHook = Arc<dyn Fn() + Send + Sync>;
-
 #[derive(Default)]
 struct RestoreObserverSlot {
     callback: Option<OnRestoreCallback>,
@@ -544,8 +544,8 @@ type OnFailureCallback = Box<dyn Fn(&SpawnOnlyFailureSignal) + Send + Sync>;
 // `large_enum_variant`: the `Failed` variant carries a
 // [`SpawnOnlyFailureSignal`], which holds a `serde_json::Value`
 // (`tool_input`). When any workspace crate enables serde_json's
-// `preserve_order` feature (the `octos acp` bridge's `agent-client-protocol`
-// dependency requires it, and Cargo unifies features workspace-wide),
+// `preserve_order` feature (octos-cli does, and Cargo unifies features
+// workspace-wide),
 // `Value::Object` switches from `BTreeMap` to `IndexMap` and the struct grows
 // past the lint's threshold. Boxing the payload here would ripple through the
 // `pub` API and every match site for a terminal (cold) event; the size
@@ -592,11 +592,6 @@ pub struct TerminalEvent {
 }
 
 impl TerminalEvent {
-    /// True when this event represents a failure transition.
-    pub fn is_failure(&self) -> bool {
-        matches!(self.outcome, TerminalOutcome::Failed(_))
-    }
-
     /// The failure signal payload, when this is a failure event.
     pub fn failure_signal(&self) -> Option<&SpawnOnlyFailureSignal> {
         match &self.outcome {
@@ -626,7 +621,7 @@ pub struct RelaunchOpts {
 /// concrete tokio task that re-executes the work; the supervisor only
 /// stores a forwarding pointer (`relaunched_from`) on the original task.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RelaunchRequest {
+pub(crate) struct RelaunchRequest {
     /// Identifier of the task being relaunched. Always `task.id`.
     pub original_task_id: String,
     /// Identifier the supervisor pre-allocated for the relaunched task.
@@ -810,9 +805,9 @@ struct PersistedTaskRecord {
     task: BackgroundTask,
 }
 
-// Wall-clock order remains authoritative across supervisors. On an exact
-// tie, accept only lifecycle progress supported by the live transition rules.
-fn task_snapshot_advances(candidate: &BackgroundTask, existing: &BackgroundTask) -> bool {
+/// Compare snapshots from supervisors that can concurrently append to one task ledger.
+/// On a timestamp tie, accept only lifecycle progress supported by the live transition rules.
+pub fn task_snapshot_advances(candidate: &BackgroundTask, existing: &BackgroundTask) -> bool {
     match candidate.updated_at.cmp(&existing.updated_at) {
         std::cmp::Ordering::Greater => true,
         std::cmp::Ordering::Less => false,
@@ -1063,13 +1058,6 @@ pub struct TaskSupervisor {
     /// here, next to the registration observer above. See
     /// [`RestoreObserverSlot`] for why the two fields must share a lock.
     on_restore: Arc<Mutex<RestoreObserverSlot>>,
-    /// #2056 round 3 — test-only hook run INSIDE the slot's critical section
-    /// on the missed-restore branch, so a test can hold that section open and
-    /// prove an installer cannot slip through it. `None` in production builds,
-    /// and per-instance rather than process-global so parallel tests cannot
-    /// see each other's hook.
-    #[cfg(test)]
-    restore_notify_hook: Arc<Mutex<Option<RestoreNotifyHook>>>,
     on_relaunch: Arc<Mutex<Option<OnRelaunchCallback>>>,
     persistence_path: Arc<Mutex<Option<PathBuf>>>,
     /// Optional reporter that receives a [`ProgressEvent::ToolProgress`]
@@ -1133,7 +1121,7 @@ pub struct TaskSupervisor {
 
 /// Default heartbeat-reaper sweep interval. One minute is far below any
 /// plausible `stuck_timeout`, so the extra lock traffic is negligible.
-pub const DEFAULT_REAP_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const DEFAULT_REAP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Default silence window before a live-but-silent task is reaped. 30 min
 /// matches the agent loop's per-tool timeout (1800s): a worker that has
@@ -1141,7 +1129,7 @@ pub const DEFAULT_REAP_INTERVAL: Duration = Duration::from_secs(60);
 /// wall-clock backstop anyway, so the reaper only ever fires on workers
 /// that are genuinely wedged (or on progress paths that forgot to stamp
 /// `updated_at` — see the audit note on [`TaskSupervisor::start_reaper`]).
-pub const DEFAULT_STUCK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub(crate) const DEFAULT_STUCK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// Combined state guarded by a single mutex (Codex round-2 BLOCKER):
 /// the synth-ack set, the deferred-failure stash, and the per-task
@@ -1417,8 +1405,6 @@ impl TaskSupervisor {
             on_terminal: Arc::new(Mutex::new(None)),
             on_register: Arc::new(Mutex::new(None)),
             on_restore: Arc::new(Mutex::new(RestoreObserverSlot::default())),
-            #[cfg(test)]
-            restore_notify_hook: Arc::new(Mutex::new(None)),
             on_relaunch: Arc::new(Mutex::new(None)),
             persistence_path: Arc::new(Mutex::new(None)),
             progress_reporter: Arc::new(Mutex::new(None)),
@@ -1486,7 +1472,7 @@ impl TaskSupervisor {
     /// `SpawnOnlyFailureSignal` emission so post-spawn failures only
     /// trigger a recovery turn when the LLM was previously told the
     /// background task started successfully.
-    pub fn was_synth_ack_emitted(&self, tool_call_id: &str) -> bool {
+    pub(crate) fn was_synth_ack_emitted(&self, tool_call_id: &str) -> bool {
         if tool_call_id.is_empty() {
             return false;
         }
@@ -1784,8 +1770,6 @@ impl TaskSupervisor {
                 Some(callback) => callback,
                 None => {
                     slot.undelivered = true;
-                    #[cfg(test)]
-                    self.run_restore_notify_hook();
                     return;
                 }
             }
@@ -1795,36 +1779,6 @@ impl TaskSupervisor {
             tasks.values().cloned().collect()
         };
         callback(&snapshot);
-    }
-
-    /// Run the cfg-gated missed-restore hook, if a test installed one. Called
-    /// while the slot lock is HELD, which is the whole point: it lets a test
-    /// pin that an installer cannot complete inside that section.
-    #[cfg(test)]
-    fn run_restore_notify_hook(&self) {
-        let hook = self
-            .restore_notify_hook
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(hook) = hook {
-            hook();
-        }
-    }
-
-    /// #2353 — liveness probe for the SHARED `on_restore` slot, so a test can
-    /// assert the supervisor's inner state is actually reclaimed once every
-    /// external owner drops (i.e. no observer callback is pinning it through
-    /// a captured strong clone). Detects leaks that pin the slot's `Arc`
-    /// itself — the structural-clone cycle shape; a capture of an individual
-    /// inner `Arc` would need its own probe. Returns a closure because the
-    /// slot type is private.
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn on_restore_slot_alive_probe_for_test(
-        &self,
-    ) -> impl Fn() -> bool + Send + Sync + 'static {
-        let weak = std::sync::Arc::downgrade(&self.on_restore);
-        move || weak.upgrade().is_some()
     }
 
     /// #2056 round 3 — THE install path for the restore observer, shared by
@@ -1861,14 +1815,6 @@ impl TaskSupervisor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key.into(), Arc::new(cb));
-    }
-
-    /// Remove a named task-change observer.
-    pub fn remove_on_change_listener(&self, key: &str) {
-        self.on_change_listeners
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
     }
 
     /// Set a callback that fires only when a `spawn_only` task transitions to
@@ -2008,7 +1954,7 @@ impl TaskSupervisor {
     /// Inherit runtime observers and bind cancellation to this child's own
     /// task table. Unlike ordinary change observers, this callback must be
     /// rebound at every level, rather than copied with its parent's receiver.
-    pub fn inherit_child_observers(self: &Arc<Self>, parent: &TaskSupervisor) {
+    pub(crate) fn inherit_child_observers(self: &Arc<Self>, parent: &TaskSupervisor) {
         self.inherit_registration_observers(parent);
         let callback = parent
             .on_inherited
@@ -2030,22 +1976,12 @@ impl TaskSupervisor {
     /// Wired by the agent's spawn_only branch in `execution.rs`. Setting a
     /// reporter is idempotent; the latest reporter wins. Pass a
     /// [`crate::progress::SilentReporter`] to detach.
-    pub fn set_progress_reporter(&self, reporter: Arc<dyn ProgressReporter>) {
+    pub(crate) fn set_progress_reporter(&self, reporter: Arc<dyn ProgressReporter>) {
         let mut guard = self
             .progress_reporter
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *guard = Some(reporter);
-    }
-
-    /// Wire a callback that fires when [`Self::relaunch`] is invoked. The
-    /// callback is responsible for spawning the actual replacement task —
-    /// the supervisor only pre-allocates a fresh task id and fires the
-    /// signal so the owning runtime (session actor / pipeline executor)
-    /// can rebuild context.
-    pub fn set_on_relaunch(&self, cb: impl Fn(&RelaunchRequest) + Send + Sync + 'static) {
-        let mut guard = self.on_relaunch.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(Arc::new(cb));
     }
 
     /// Acquire (or create) the cancel token for `task_id`. Workers should
@@ -2231,6 +2167,120 @@ impl TaskSupervisor {
         self.register_with_lineage(tool_name, tool_call_id, session_key, None)
     }
 
+    fn register_or_empty(
+        &self,
+        entry: &str,
+        tool_name: &str,
+        tool_call_id: &str,
+        session_key: Option<&str>,
+        task_ledger_path: Option<&str>,
+        tool_input: Option<Value>,
+        originating_client_message_id: Option<String>,
+    ) -> String {
+        match self.register_full(
+            tool_name,
+            tool_call_id,
+            session_key,
+            task_ledger_path,
+            tool_input,
+            originating_client_message_id,
+            None,
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::error!(
+                    tool = tool_name,
+                    tool_call_id = tool_call_id,
+                    session_key = ?session_key,
+                    error = %error,
+                    entry,
+                    "task supervisor register refused (legacy entry point); returning empty id"
+                );
+                String::new()
+            }
+        }
+    }
+
+    fn reject_parent_terminal(
+        tool_name: &str,
+        parent_tcid: &str,
+        status: TaskStatus,
+        stage: &str,
+    ) -> RegisterTaskError {
+        tracing::warn!(
+            tool_name,
+            parent_tool_call_id = parent_tcid,
+            parent_status = status.as_str(),
+            stage,
+            "refusing pipeline node child registration: parent task is terminal"
+        );
+        counter!(
+            "octos_task_supervisor_register_node_rejected_total",
+            "reason" => "parent_terminal".to_string(),
+            "parent_status" => status.as_str().to_string(),
+        )
+        .increment(1);
+        RegisterTaskError::ParentTerminal {
+            parent_tool_call_id: parent_tcid.to_string(),
+            parent_status: status,
+        }
+    }
+
+    // Count LIVE children only. `tasks` is never pruned, so an
+    // unfiltered count is the session's lifetime total — a
+    // long-lived session that merely completed `cap` tasks over
+    // its life would trip the cap, poison the key forever, and
+    // force-fail its active work. The cap's job is to bound
+    // runaway CONCURRENT fan-out; terminal children are done and
+    // hold no resources this cap protects.
+    //
+    // "Live" is status-active OR worker-still-running (codex P2):
+    // `cancel` flips the STATUS to Cancelled immediately, but the
+    // detached worker keeps executing until it observes the token
+    // — status alone would let a spawn→cancel-all→spawn cycle run
+    // 2× the cap concurrently. The process-global live-set
+    // (armed by `TaskTerminalGuard::new`, cleared on its Drop at
+    // every worker exit path) tracks actual worker liveness.
+    fn count_live_children(
+        tasks: &HashMap<String, BackgroundTask>,
+        parent_session_key: &str,
+    ) -> usize {
+        tasks
+            .values()
+            .filter(|task| {
+                task.parent_session_key.as_deref() == Some(parent_session_key)
+                    && (task.status.is_active() || is_task_live(&task.id))
+            })
+            .count()
+    }
+
+    fn update_task_and_notify(
+        &self,
+        task_id: &str,
+        emit_progress: bool,
+        mutate: impl FnOnce(&mut BackgroundTask) -> bool,
+    ) {
+        let snapshot = {
+            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(task) = tasks.get_mut(task_id) else {
+                return;
+            };
+            if !mutate(task) {
+                return;
+            }
+            // Stamp updated_at so reconnect hydration / dashboards see
+            // the projection update even when no lifecycle transition
+            // fires.
+            task.updated_at = Utc::now();
+            task.clone()
+        };
+        self.persist_snapshot(&snapshot);
+        self.notify_change(&snapshot);
+        if emit_progress {
+            self.emit_progress_for_state(&snapshot);
+        }
+    }
+
     /// Register a new background task with optional ledger-path lineage.
     /// Returns an empty-string sentinel on cap rejection — see
     /// [`Self::register`] for details.
@@ -2241,27 +2291,15 @@ impl TaskSupervisor {
         session_key: Option<&str>,
         task_ledger_path: Option<&str>,
     ) -> String {
-        match self.register_full(
+        self.register_or_empty(
+            "register",
             tool_name,
             tool_call_id,
             session_key,
             task_ledger_path,
             None,
             None,
-            None,
-        ) {
-            Ok(id) => id,
-            Err(error) => {
-                tracing::error!(
-                    tool = tool_name,
-                    tool_call_id = tool_call_id,
-                    session_key = ?session_key,
-                    error = %error,
-                    "task supervisor register refused (legacy entry point); returning empty id"
-                );
-                String::new()
-            }
-        }
+        )
     }
 
     /// Register a native child with its ledger lineage and the originating
@@ -2269,7 +2307,7 @@ impl TaskSupervisor {
     /// may point at child directories; they must not change the workspace
     /// used to route or coalesce the master's continuation notifications.
     /// A failed first write refuses registration before publishing the task.
-    pub fn try_register_with_lineage_and_workspace(
+    pub(crate) fn try_register_with_lineage_and_workspace(
         &self,
         tool_name: &str,
         tool_call_id: &str,
@@ -2287,6 +2325,7 @@ impl TaskSupervisor {
             None,
             workspace_scope,
             true,
+            None,
         )
     }
 
@@ -2302,27 +2341,15 @@ impl TaskSupervisor {
         session_key: Option<&str>,
         tool_input: Option<Value>,
     ) -> String {
-        match self.register_full(
+        self.register_or_empty(
+            "register_with_input",
             tool_name,
             tool_call_id,
             session_key,
             None,
             tool_input,
             None,
-            None,
-        ) {
-            Ok(id) => id,
-            Err(error) => {
-                tracing::error!(
-                    tool = tool_name,
-                    tool_call_id = tool_call_id,
-                    session_key = ?session_key,
-                    error = %error,
-                    "task supervisor register_with_input refused (legacy entry point); returning empty id"
-                );
-                String::new()
-            }
-        }
+        )
     }
 
     /// Issue #738 fix: register a task and capture the originating user
@@ -2330,7 +2357,7 @@ impl TaskSupervisor {
     /// `SpawnOnlyFailureSignal` emitted for this task so the M8.9
     /// recovery `InboundMessage` keeps the original thread_id rather
     /// than minting an orphan UUIDv7.
-    pub fn register_with_input_and_cmid(
+    pub(crate) fn register_with_input_and_cmid(
         &self,
         tool_name: &str,
         tool_call_id: &str,
@@ -2338,55 +2365,15 @@ impl TaskSupervisor {
         tool_input: Option<Value>,
         originating_client_message_id: Option<String>,
     ) -> String {
-        match self.register_full(
+        self.register_or_empty(
+            "register_with_input_and_cmid",
             tool_name,
             tool_call_id,
             session_key,
             None,
             tool_input,
             originating_client_message_id,
-            None,
-        ) {
-            Ok(id) => id,
-            Err(error) => {
-                tracing::error!(
-                    tool = tool_name,
-                    tool_call_id = tool_call_id,
-                    session_key = ?session_key,
-                    error = %error,
-                    "task supervisor register_with_input_and_cmid refused (legacy entry point); returning empty id"
-                );
-                String::new()
-            }
-        }
-    }
-
-    /// NEW-18b — return the [`TaskStatus`] of the parent task identified
-    /// by `parent_tool_call_id`, with the relaunch-safe selection rule:
-    /// prefer an **active** non-pipeline record if one exists, otherwise
-    /// fall back to the most-recently-updated terminal record.
-    ///
-    /// Filtering rules:
-    /// * Records whose `tool_name` starts with `pipeline:` are excluded —
-    ///   every pipeline node child reuses the parent's `tool_call_id`
-    ///   (see `executor.rs::register_node_task`), so without the filter
-    ///   this lookup would return the status of a sibling node instead
-    ///   of the `run_pipeline` parent.
-    /// * When `relaunch` re-registers a new parent task with the same
-    ///   `tool_call_id` as a failed predecessor, the new record is
-    ///   active and the old one is terminal. Preferring the active
-    ///   record avoids rejecting node registrations for the live
-    ///   relaunch just because the stale failed record has a more
-    ///   recent (idempotent) update.
-    ///
-    /// Returns `None` when no parent record matches (e.g. ephemeral
-    /// test harnesses that never register a `run_pipeline` task).
-    pub fn parent_status_for_tool_call_id(&self, parent_tool_call_id: &str) -> Option<TaskStatus> {
-        if parent_tool_call_id.is_empty() {
-            return None;
-        }
-        let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        Self::pick_parent_status(&tasks, parent_tool_call_id)
+        )
     }
 
     /// Shared helper that applies the parent-selection rule documented
@@ -2420,44 +2407,6 @@ impl TaskSupervisor {
             })
             .max_by_key(|task| task.updated_at)
             .map(|task| task.status.clone())
-    }
-
-    /// NEW-18b — strict registration for a pipeline node child task.
-    ///
-    /// Wraps [`Self::register_full`] with an Option-A preventive guard:
-    /// the parent-terminal check and the child insertion happen UNDER
-    /// THE SAME `tasks` lock acquisition (see
-    /// `parent_terminal_check_tool_call_id` parameter), so concurrent
-    /// transitions on the parent cannot slip past the guard between
-    /// lookup and insert (codex P2 atomicity concern).
-    ///
-    /// Refuses with [`RegisterTaskError::ParentTerminal`] when the
-    /// parent (looked up via [`Self::pick_parent_status`]) is in a
-    /// terminal state. This closes the "phantom child task" race where
-    /// the orphan-sweep in [`Self::enable_persistence`] marks the parent
-    /// failed but a straggler pipeline tokio worker that survived the
-    /// restart keeps registering fresh node children against the live
-    /// supervisor.
-    ///
-    /// On a non-terminal (or unknown) parent the call falls through to
-    /// the regular registration path (cap checks still apply). Callers
-    /// should treat the returned error as a signal to abort the local
-    /// node future — there's no successor task to drive forward.
-    pub fn try_register_node_task(
-        &self,
-        node_tool_name: &str,
-        parent_tool_call_id: &str,
-        session_key: Option<&str>,
-    ) -> Result<String, RegisterTaskError> {
-        self.register_full(
-            node_tool_name,
-            parent_tool_call_id,
-            session_key,
-            None,
-            None,
-            None,
-            Some(parent_tool_call_id),
-        )
     }
 
     /// Strict variant of [`Self::register_with_input`]: returns the typed
@@ -2521,6 +2470,7 @@ impl TaskSupervisor {
             None,
             workspace_scope,
             true,
+            None,
         )
     }
 
@@ -2545,6 +2495,7 @@ impl TaskSupervisor {
             parent_terminal_check_tool_call_id,
             None,
             false,
+            None,
         )
     }
 
@@ -2560,6 +2511,7 @@ impl TaskSupervisor {
         parent_terminal_check_tool_call_id: Option<&str>,
         workspace_scope: Option<&str>,
         require_persistence: bool,
+        successor: Option<projection::ProjectedSuccessor<'_>>,
     ) -> Result<String, RegisterTaskError> {
         // Codex P2 follow-up: early terminal-parent check, BEFORE the
         // fan-out cap path. The cap path has side effects (poisoning
@@ -2583,22 +2535,12 @@ impl TaskSupervisor {
             if let Some(status) = status_opt
                 && status.is_terminal()
             {
-                tracing::warn!(
+                return Err(Self::reject_parent_terminal(
                     tool_name,
-                    parent_tool_call_id = parent_tcid,
-                    parent_status = status.as_str(),
-                    "refusing pipeline node child registration: parent task is terminal (pre-cap)"
-                );
-                counter!(
-                    "octos_task_supervisor_register_node_rejected_total",
-                    "reason" => "parent_terminal".to_string(),
-                    "parent_status" => status.as_str().to_string(),
-                )
-                .increment(1);
-                return Err(RegisterTaskError::ParentTerminal {
-                    parent_tool_call_id: parent_tcid.to_string(),
-                    parent_status: status,
-                });
+                    parent_tcid,
+                    status,
+                    "pre-cap",
+                ));
             }
         }
 
@@ -2621,16 +2563,10 @@ impl TaskSupervisor {
                 // Diagnostic count for the error payload — live children
                 // (status-active OR worker-still-running), matching the
                 // semantics of the gating count below.
-                let count = self
-                    .tasks
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .values()
-                    .filter(|task| {
-                        task.parent_session_key.as_deref() == Some(parent_session_key)
-                            && (task.status.is_active() || is_task_live(&task.id))
-                    })
-                    .count();
+                let count = Self::count_live_children(
+                    &self.tasks.lock().unwrap_or_else(|e| e.into_inner()),
+                    parent_session_key,
+                );
                 let error = RegisterTaskError::ChildFanoutExceeded {
                     parent_session_key: parent_session_key.to_string(),
                     count,
@@ -2657,28 +2593,7 @@ impl TaskSupervisor {
             // continue to hit the cap path as before.
             let (current_count, parent_terminal_status) = {
                 let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-                // Count LIVE children only. `tasks` is never pruned, so an
-                // unfiltered count is the session's lifetime total — a
-                // long-lived session that merely completed `cap` tasks over
-                // its life would trip the cap, poison the key forever, and
-                // force-fail its active work. The cap's job is to bound
-                // runaway CONCURRENT fan-out; terminal children are done and
-                // hold no resources this cap protects.
-                //
-                // "Live" is status-active OR worker-still-running (codex P2):
-                // `cancel` flips the STATUS to Cancelled immediately, but the
-                // detached worker keeps executing until it observes the token
-                // — status alone would let a spawn→cancel-all→spawn cycle run
-                // 2× the cap concurrently. The process-global live-set
-                // (armed by `TaskTerminalGuard::new`, cleared on its Drop at
-                // every worker exit path) tracks actual worker liveness.
-                let count = tasks
-                    .values()
-                    .filter(|task| {
-                        task.parent_session_key.as_deref() == Some(parent_session_key)
-                            && (task.status.is_active() || is_task_live(&task.id))
-                    })
-                    .count();
+                let count = Self::count_live_children(&tasks, parent_session_key);
                 let terminal = parent_terminal_check_tool_call_id
                     .filter(|tcid| !tcid.is_empty())
                     .and_then(|tcid| Self::pick_parent_status(&tasks, tcid))
@@ -2687,22 +2602,12 @@ impl TaskSupervisor {
             };
             if let Some(status) = parent_terminal_status {
                 let parent_tcid = parent_terminal_check_tool_call_id.unwrap_or_default();
-                tracing::warn!(
+                return Err(Self::reject_parent_terminal(
                     tool_name,
-                    parent_tool_call_id = parent_tcid,
-                    parent_status = status.as_str(),
-                    "refusing pipeline node child registration: parent task terminal at cap-recheck (atomic)"
-                );
-                counter!(
-                    "octos_task_supervisor_register_node_rejected_total",
-                    "reason" => "parent_terminal".to_string(),
-                    "parent_status" => status.as_str().to_string(),
-                )
-                .increment(1);
-                return Err(RegisterTaskError::ParentTerminal {
-                    parent_tool_call_id: parent_tcid.to_string(),
-                    parent_status: status,
-                });
+                    parent_tcid,
+                    status,
+                    "cap-recheck",
+                ));
             }
             if current_count >= cap {
                 // Mark the parent session as poisoned so subsequent
@@ -2754,9 +2659,11 @@ impl TaskSupervisor {
             }
         }
 
-        let id = TaskId::new().to_string();
+        let id = successor
+            .as_ref()
+            .map_or_else(|| TaskId::new().to_string(), |s| s.id.to_owned());
         let derived_child_session_key = session_key.map(|parent| format!("{parent}#child-{id}"));
-        let task = BackgroundTask {
+        let mut task = BackgroundTask {
             id: id.clone(),
             tool_name: tool_name.to_string(),
             tool_call_id: tool_call_id.to_string(),
@@ -2782,6 +2689,7 @@ impl TaskSupervisor {
             output_files: Vec::new(),
             error: None,
             final_output: None,
+            shell_output_preview: None,
             failed_by_observer: false,
             session_key: session_key.map(|s| s.to_string()),
             tool_input,
@@ -2812,6 +2720,16 @@ impl TaskSupervisor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let projected = successor.is_some();
+        if let Some(successor) = successor {
+            task.projection_metadata = Some(successor.metadata);
+            (successor.persist)(&task).map_err(|error| {
+                RegisterTaskError::WorkspacePersistFailed {
+                    tool_call_id: tool_call_id.to_owned(),
+                    source: error.to_string(),
+                }
+            })?;
+        }
         let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         // Codex P2 atomicity: when this is a child-task registration
         // that requested the parent-terminal guard, recheck parent
@@ -2828,22 +2746,12 @@ impl TaskSupervisor {
             && status.is_terminal()
         {
             drop(tasks);
-            tracing::warn!(
+            return Err(Self::reject_parent_terminal(
                 tool_name,
-                parent_tool_call_id = parent_tcid,
-                parent_status = status.as_str(),
-                "refusing pipeline node child registration: parent task is terminal (atomic recheck)"
-            );
-            counter!(
-                "octos_task_supervisor_register_node_rejected_total",
-                "reason" => "parent_terminal".to_string(),
-                "parent_status" => status.as_str().to_string(),
-            )
-            .increment(1);
-            return Err(RegisterTaskError::ParentTerminal {
-                parent_tool_call_id: parent_tcid.to_string(),
-                parent_status: status,
-            });
+                parent_tcid,
+                status,
+                "atomic-recheck",
+            ));
         }
         // Publish the task only after its first, already-stamped row has
         // been accepted. Holding the task lock also prevents readers from
@@ -2859,7 +2767,7 @@ impl TaskSupervisor {
         tasks.insert(id.clone(), task);
         drop(tasks);
         self.heartbeat(&id);
-        if !require_persistence {
+        if !require_persistence && !projected {
             self.persist_snapshot_by_id(&id);
         }
         record_child_session_lifecycle(
@@ -2874,6 +2782,9 @@ impl TaskSupervisor {
         // funnels through: fire the registration observer AFTER the insert
         // and snapshot persist, with no locks held (see `notify_register`).
         self.notify_register(&id);
+        if projected && let Some(task) = self.get_task(&id) {
+            self.notify_change(&task);
+        }
         Ok(id)
     }
 
@@ -2900,11 +2811,7 @@ impl TaskSupervisor {
         // sit in-memory until some unrelated state change fires the
         // callbacks. Mirror the persist/notify/emit pattern used by
         // mark_running / mark_completed / cancel.
-        let snapshot = {
-            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(task) = tasks.get_mut(task_id) else {
-                return;
-            };
+        self.update_task_and_notify(task_id, true, |task| {
             let mut changed = false;
             if source.is_some() {
                 task.source = source;
@@ -2926,18 +2833,8 @@ impl TaskSupervisor {
                 task.runtime_policy_stamp = runtime_policy_stamp;
                 changed = true;
             }
-            if !changed {
-                return;
-            }
-            // Stamp updated_at so reconnect hydration / dashboards see
-            // the projection update even when no lifecycle transition
-            // fires.
-            task.updated_at = Utc::now();
-            task.clone()
-        };
-        self.persist_snapshot(&snapshot);
-        self.notify_change(&snapshot);
-        self.emit_progress_for_state(&snapshot);
+            changed
+        });
     }
 
     /// #1707 round 5 codex round 2 (board item #13 round 2) — stamp the
@@ -2952,63 +2849,31 @@ impl TaskSupervisor {
         let Some(workspace_root) = workspace_root.filter(|value| !value.is_empty()) else {
             return;
         };
-        let snapshot = {
-            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(task) = tasks.get_mut(task_id) else {
-                return;
-            };
+        self.update_task_and_notify(task_id, true, |task| {
             if task.workspace_root.as_deref() == Some(workspace_root) {
-                return;
+                return false;
             }
             task.workspace_root = Some(workspace_root.to_string());
-            task.updated_at = Utc::now();
-            task.clone()
-        };
-        self.persist_snapshot(&snapshot);
-        self.notify_change(&snapshot);
-        self.emit_progress_for_state(&snapshot);
+            true
+        });
     }
 
     /// Record a native continuation without reopening its terminal predecessor.
     pub(crate) fn set_relaunched_from(&self, task_id: &str, predecessor: &str) {
-        let snapshot = {
-            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(task) = tasks.get_mut(task_id) else {
-                return;
-            };
+        self.update_task_and_notify(task_id, false, |task| {
             task.relaunched_from = Some(predecessor.to_owned());
-            task.updated_at = Utc::now();
-            task.clone()
-        };
-        self.persist_snapshot(&snapshot);
-        self.notify_change(&snapshot);
-    }
-
-    /// Attach (or replace) the tool input for an already-registered task.
-    /// Useful when the task is registered eagerly and the args become
-    /// available later in the spawn pipeline.
-    pub fn set_tool_input(&self, task_id: &str, tool_input: Value) {
-        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(task) = tasks.get_mut(task_id) {
-            task.tool_input = Some(tool_input);
-        }
+            true
+        });
     }
 
     /// Attach or replace opaque projection metadata for an existing task.
     /// The update is persisted and emitted through the normal change stream,
     /// so projections share the supervisor's ordering and durability.
     pub fn set_projection_metadata(&self, task_id: &str, metadata: Value) {
-        let snapshot = {
-            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(task) = tasks.get_mut(task_id) else {
-                return;
-            };
+        self.update_task_and_notify(task_id, false, |task| {
             task.projection_metadata = Some(metadata);
-            task.updated_at = Utc::now();
-            task.clone()
-        };
-        self.persist_snapshot(&snapshot);
-        self.notify_change(&snapshot);
+            true
+        });
     }
 
     /// Mark a task as running.
@@ -3019,33 +2884,22 @@ impl TaskSupervisor {
     /// the worker still calls `mark_running` — could resurrect a `Cancelled`
     /// task back to `Running`, undoing the user's cancellation.
     pub fn mark_running(&self, task_id: &str) {
-        let snapshot = {
-            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(task) = tasks.get_mut(task_id) {
-                if task.status.is_terminal() {
-                    tracing::warn!(
-                        task_id = %task_id,
-                        current_status = task.status.as_str(),
-                        current_runtime_state = ?task.runtime_state,
-                        attempted_status = TaskStatus::Running.as_str(),
-                        "ignoring late mark_running: task already in terminal state",
-                    );
-                    return;
-                }
-                task.status = TaskStatus::Running;
-                task.runtime_state = TaskRuntimeState::ExecutingTool;
-                task.runtime_detail = None;
-                task.updated_at = Utc::now();
-                Some(task.clone())
-            } else {
-                None
+        self.update_task_and_notify(task_id, true, |task| {
+            if task.status.is_terminal() {
+                tracing::warn!(
+                    task_id = %task_id,
+                    current_status = task.status.as_str(),
+                    current_runtime_state = ?task.runtime_state,
+                    attempted_status = TaskStatus::Running.as_str(),
+                    "ignoring late mark_running: task already in terminal state",
+                );
+                return false;
             }
-        };
-        if let Some(ref task) = snapshot {
-            self.persist_snapshot(task);
-            self.notify_change(task);
-            self.emit_progress_for_state(task);
-        }
+            task.status = TaskStatus::Running;
+            task.runtime_state = TaskRuntimeState::ExecutingTool;
+            task.runtime_detail = None;
+            true
+        });
     }
 
     /// Update the fine-grained runtime state while keeping the coarse status.
@@ -3204,6 +3058,22 @@ impl TaskSupervisor {
         }
     }
 
+    pub(crate) fn record_shell_output_preview(&self, task_id: &str, bytes: &[u8]) {
+        let snapshot = {
+            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(task) = tasks.get_mut(task_id) else {
+                return;
+            };
+            if task.status.is_terminal() {
+                return;
+            }
+            task.shell_output_preview = Some(String::from_utf8_lossy(bytes).into_owned());
+            task.updated_at = Utc::now();
+            task.clone()
+        };
+        self.persist_snapshot(&snapshot);
+    }
+
     /// Record the worker's full final output text on the task, capped at
     /// [`FINAL_OUTPUT_CAP_BYTES`]. Called by the spawn completion path just
     /// before the terminal transition (success AND failure) so
@@ -3219,35 +3089,26 @@ impl TaskSupervisor {
     /// on state transitions, and the subsequent `mark_completed`/`mark_failed`
     /// snapshot (same lock domain) carries the field to persistence again.
     pub fn record_final_output(&self, task_id: &str, output: &str) {
-        let snapshot = {
-            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            match tasks.get_mut(task_id) {
-                Some(task) => {
-                    task.final_output = Some(octos_core::truncated_utf8(
-                        output,
-                        FINAL_OUTPUT_CAP_BYTES,
-                        "\n…[final output truncated]",
-                    ));
-                    task.updated_at = Utc::now();
-                    Some(task.clone())
-                }
-                None => None,
-            }
-        };
-        if let Some(ref task) = snapshot {
-            self.persist_snapshot(task);
-            // #1723: `record_final_output` runs AFTER `mark_completed` (the
-            // content isn't assembled until the child's turn ends), so the
-            // terminal `on_change` → `upsert_background_task_agent` mirror that
-            // copies `final_output` → the roster agent's readable output already
-            // fired while `final_output` was still `None` — leaving the agent
-            // view empty despite a captured result. Fire `on_change` again now
-            // that `final_output` is set so the mirror (idempotent
-            // `set_agent_output_if_empty`) runs with it present and re-emits an
-            // `agent/updated` carrying the output. Without this the TUI agent
-            // view / `/ps` detail shows "no output" for a completed child.
-            self.notify_change(task);
-        }
+        // #1723: `record_final_output` runs AFTER `mark_completed` (the
+        // content isn't assembled until the child's turn ends), so the
+        // terminal `on_change` → `upsert_background_task_agent` mirror that
+        // copies `final_output` → the roster agent's readable output already
+        // fired while `final_output` was still `None` — leaving the agent
+        // view empty despite a captured result. Fire `on_change` again now
+        // that `final_output` is set so the mirror (idempotent
+        // `set_agent_output_if_empty`) runs with it present and re-emits an
+        // `agent/updated` carrying the output. Without this the TUI agent
+        // view / `/ps` detail shows "no output" for a completed child.
+        // (`update_task_and_notify` persists + fires `notify_change`; no
+        // progress emit, matching the pre-refactor behaviour.)
+        self.update_task_and_notify(task_id, false, |task| {
+            task.final_output = Some(octos_core::truncated_utf8(
+                output,
+                FINAL_OUTPUT_CAP_BYTES,
+                "\n…[final output truncated]",
+            ));
+            true
+        });
     }
 
     /// Mark a task as failed with an error message.
@@ -3268,24 +3129,13 @@ impl TaskSupervisor {
         self.mark_failed_inner(task_id, error, false)
     }
 
-    /// [`Self::mark_failed`] for OBSERVERS — reporters that classified a
-    /// mid-run signal as fatal without watching the worker actually stop.
-    /// The failure is recorded and propagated exactly like an owner failure,
-    /// but stamped `failed_by_observer` so the owner's later
-    /// [`Self::mark_completed`] may override it when the worker demonstrably
-    /// survived and finished. Diagnostic harness Error events must not use
-    /// this API: they do not establish that the worker has terminated.
-    pub fn mark_failed_observed(&self, task_id: &str, error: String) {
-        self.mark_failed_inner(task_id, error, true)
-    }
-
     /// #27c — park a task as awaiting CLIENT REATTACHMENT. The boot sweep
     /// uses this for cross-restart orphans instead of `mark_failed`: the
     /// worker is gone (serve restarted), but the task's durable work (a
     /// staged peer's brief + worktree) is intact and a returning client
     /// can adopt it — `mark_running` revives Parked → Running. A terminal
     /// task (already Completed/Failed/Cancelled) is left untouched.
-    pub fn mark_parked(&self, task_id: &str, reason: String) {
+    pub(crate) fn mark_parked(&self, task_id: &str, reason: String) {
         let snapshot = {
             let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(task) = tasks.get_mut(task_id) {
@@ -3528,14 +3378,7 @@ impl TaskSupervisor {
             // Ack already recorded — mark emitted atomically and
             // release the mutex before invoking the callback (which
             // may take its own locks).
-            if !guard.mark_emitted(&task.id) {
-                // mark_emitted returns false when another path won
-                // the race; this is technically reachable only when
-                // the idempotency check above and mark_emitted disagree
-                // (impossible while we hold the lock), but the
-                // defensive return is cheap.
-                return;
-            }
+            guard.mark_emitted(&task.id);
             drop(guard);
             self.invoke_failure_callback(&signal);
         } else {
@@ -3617,7 +3460,7 @@ impl TaskSupervisor {
     /// Record the child-session terminal outcome and any observed contract join.
     /// `None` leaves the join unobserved when no lifecycle channel is configured;
     /// it must neither invent an orphan nor erase an earlier observed join.
-    pub fn mark_child_session_outcome(
+    pub(crate) fn mark_child_session_outcome(
         &self,
         task_id: &str,
         terminal_state: ChildSessionTerminalState,
@@ -3659,7 +3502,7 @@ impl TaskSupervisor {
     }
 
     /// Apply a structured harness event to a tracked task.
-    pub fn apply_harness_event(
+    pub(crate) fn apply_harness_event(
         &self,
         task_id: &str,
         event: &HarnessEvent,
@@ -3727,7 +3570,7 @@ impl TaskSupervisor {
             }
             HarnessEventPayload::SwarmDispatch { .. } => {
                 // Swarm dispatch events are observational from the
-                // supervisor's perspective — the `octos-swarm` primitive
+                // supervisor's perspective — the (former) `octos-swarm` primitive
                 // owns its own redb-backed session state and drives the
                 // retry loop. We just surface the aggregate detail so
                 // operators can see fan-out progress.
@@ -3891,7 +3734,7 @@ impl TaskSupervisor {
     }
 
     /// Return the persistence path for task snapshots, if enabled.
-    pub fn persistence_path(&self) -> Option<PathBuf> {
+    pub(crate) fn persistence_path(&self) -> Option<PathBuf> {
         self.persistence_path
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -3913,6 +3756,12 @@ impl TaskSupervisor {
             Err(error) => return Err(error),
         };
 
+        Self::read_persisted_tasks(&file)
+    }
+
+    fn read_persisted_tasks(
+        file: &std::fs::File,
+    ) -> std::io::Result<HashMap<String, BackgroundTask>> {
         let mut restored: HashMap<String, BackgroundTask> = HashMap::new();
         for line in BufReader::new(file).lines() {
             let Ok(line) = line else {
@@ -3944,7 +3793,7 @@ impl TaskSupervisor {
     /// Read the latest status rows, including executions created by a later
     /// supervisor. This is a projection only: it never imports task ownership,
     /// cancellation tokens or callbacks into this supervisor.
-    pub(crate) fn task_status_snapshot(&self) -> std::io::Result<Vec<BackgroundTask>> {
+    pub fn task_status_snapshot(&self) -> std::io::Result<Vec<BackgroundTask>> {
         let mut snapshot = self.tasks.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(path) = self.persistence_path() {
             for (id, task) in Self::load_persisted_tasks(&path)? {
@@ -4198,19 +4047,6 @@ impl TaskSupervisor {
         tasks.values().filter(|t| t.status.is_active()).count()
     }
 
-    /// Override the heartbeat-reaper sweep interval (default
-    /// [`DEFAULT_REAP_INTERVAL`]). Takes effect on the next tick.
-    pub fn set_reap_interval(&self, interval: Duration) {
-        *self.reap_interval.lock().unwrap_or_else(|e| e.into_inner()) = interval;
-    }
-
-    /// Override the silence window after which a live-but-silent task is
-    /// reaped (default [`DEFAULT_STUCK_TIMEOUT`]). Takes effect on the
-    /// next sweep.
-    pub fn set_stuck_timeout(&self, timeout: Duration) {
-        *self.stuck_timeout.lock().unwrap_or_else(|e| e.into_inner()) = timeout;
-    }
-
     /// Refresh a live task's monotonic heartbeat without rewriting the
     /// persisted/displayed UTC timestamp or emitting a change notification.
     /// This is the dedicated high-frequency path for child transcript events
@@ -4329,7 +4165,7 @@ impl TaskSupervisor {
     ///
     /// Returns the ids of reaped tasks. See [`Self::start_reaper`] for
     /// the full reaping contract.
-    pub fn reap_stuck_tasks(&self, now: Instant, stuck_timeout: Duration) -> Vec<String> {
+    pub(crate) fn reap_stuck_tasks(&self, now: Instant, stuck_timeout: Duration) -> Vec<String> {
         let active_live: Vec<String> = {
             let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
             tasks
@@ -4519,7 +4355,3 @@ impl Drop for TaskLivenessLease {
         clear_task_live(&self.task_id);
     }
 }
-
-#[cfg(test)]
-#[path = "task_supervisor_tests.rs"]
-mod tests;

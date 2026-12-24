@@ -101,11 +101,7 @@ impl Tool for GitTool {
         // Validate user-provided path against traversal attacks
         if let Some(ref path) = args.path {
             if let Err(e) = super::resolve_path(&self.working_dir, path) {
-                return Ok(ToolResult {
-                    output: format!("git error: {e}"),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(format!("git error: {e}")));
             }
         }
 
@@ -113,11 +109,9 @@ impl Tool for GitTool {
             "status" => git_status(&self.working_dir),
             "diff" => {
                 if args.revision.is_some() {
-                    return Ok(ToolResult {
-                        output: "revision-based diff is not yet supported; omit 'revision' to diff working tree against index".to_string(),
-                        success: false,
-                        ..Default::default()
-                    });
+                    return Ok(ToolResult::fail(
+                        "revision-based diff is not yet supported; omit 'revision' to diff working tree against index",
+                    ));
                 }
                 git_diff(&self.working_dir, args.path.as_deref())
             }
@@ -125,13 +119,9 @@ impl Tool for GitTool {
             "show" => {
                 let rev = args.revision.as_deref().unwrap_or("HEAD");
                 if !is_safe_revision(rev) {
-                    return Ok(ToolResult {
-                        output: format!(
-                            "invalid revision: {rev}. Use a commit hash, HEAD, HEAD~N, or a branch/tag name"
-                        ),
-                        success: false,
-                        ..Default::default()
-                    });
+                    return Ok(ToolResult::fail(format!(
+                        "invalid revision: {rev}. Use a commit hash, HEAD, HEAD~N, or a branch/tag name"
+                    )));
                 }
                 git_show(&self.working_dir, rev)
             }
@@ -148,18 +138,42 @@ impl Tool for GitTool {
         };
 
         match output {
-            Ok(text) => Ok(ToolResult {
-                output: text,
-                success: true,
-                ..Default::default()
-            }),
-            Err(e) => Ok(ToolResult {
-                output: format!("git error: {e}"),
-                success: false,
-                ..Default::default()
-            }),
+            Ok(text) => Ok(ToolResult::ok(text)),
+            Err(e) => Ok(ToolResult::fail(format!("git error: {e}"))),
         }
     }
+}
+
+fn commit_meta(commit: &gix::Commit<'_>) -> (String, String, String, String) {
+    let id = commit.id().to_string();
+    let message = commit.message_raw_sloppy().to_string();
+    let author = commit.author().map_or_else(
+        |_| "unknown".to_string(),
+        |a| format!("{} <{}>", a.name, a.email),
+    );
+    let time = commit.time().map_or_else(
+        |_| "unknown".to_string(),
+        |t| {
+            chrono::DateTime::from_timestamp(t.seconds, 0)
+                .map_or("unknown".into(), |dt| dt.to_rfc3339())
+        },
+    );
+    (id, message.trim().to_string(), author, time)
+}
+
+fn tree_blob_paths(tree: &gix::Tree<'_>) -> Result<Vec<String>> {
+    let mut recorder = gix::traverse::tree::Recorder::default();
+    tree.traverse().breadthfirst(&mut recorder)?;
+    Ok(recorder
+        .records
+        .iter()
+        .filter(|r| r.mode.is_blob())
+        .filter_map(|r| {
+            std::str::from_utf8(r.filepath.as_ref())
+                .ok()
+                .map(String::from)
+        })
+        .collect())
 }
 
 fn git_status(cwd: &std::path::Path) -> Result<String> {
@@ -218,29 +232,15 @@ fn git_status(cwd: &std::path::Path) -> Result<String> {
     }
 
     // Check HEAD tree vs index for staged changes
-    if let Ok(head_commit) = repo.head_commit() {
-        if let Ok(tree) = head_commit.tree() {
-            let mut recorder = gix::traverse::tree::Recorder::default();
-            if tree.traverse().breadthfirst(&mut recorder).is_ok() {
-                let index_paths: std::collections::HashSet<String> = index
-                    .entries()
-                    .iter()
-                    .filter_map(|e| e.path(&index).to_str().ok().map(String::from))
-                    .collect();
-                let tree_paths: std::collections::HashSet<String> = recorder
-                    .records
-                    .iter()
-                    .filter(|r| r.mode.is_blob())
-                    .filter_map(|r| {
-                        std::str::from_utf8(r.filepath.as_ref())
-                            .ok()
-                            .map(String::from)
-                    })
-                    .collect();
-                // Files in index but not in HEAD tree = staged new files
-                for path in index_paths.difference(&tree_paths) {
-                    staged.push(format!("new: {path}"));
-                }
+    if let Ok(head_commit) = repo.head_commit()
+        && let Ok(tree) = head_commit.tree()
+        && let Ok(blobs) = tree_blob_paths(&tree)
+    {
+        let tree_paths: std::collections::HashSet<String> = blobs.into_iter().collect();
+        // Files in index but not in HEAD tree = staged new files
+        for path in index_sizes.keys() {
+            if !tree_paths.contains(path) {
+                staged.push(format!("new: {path}"));
             }
         }
     }
@@ -334,21 +334,7 @@ fn git_log(cwd: &std::path::Path, count: usize) -> Result<String> {
             break;
         };
 
-        let id = commit.id().to_string();
-        let message = commit.message_raw_sloppy().to_string();
-        let message = message.trim().to_string();
-        let author = commit.author().map_or_else(
-            |_| "unknown".to_string(),
-            |a| format!("{} <{}>", a.name, a.email),
-        );
-        let time = commit.time().map_or_else(
-            |_| "unknown".to_string(),
-            |t| {
-                chrono::DateTime::from_timestamp(t.seconds, 0)
-                    .map_or("unknown".into(), |dt| dt.to_rfc3339())
-            },
-        );
-
+        let (id, message, author, time) = commit_meta(&commit);
         commits.push(serde_json::json!({
             "hash": &id[..std::cmp::min(12, id.len())],
             "author": author,
@@ -374,38 +360,14 @@ fn git_show(cwd: &std::path::Path, revision: &str) -> Result<String> {
         .peel_to_kind(gix::object::Kind::Commit)?
         .into_commit();
 
-    let id = commit.id().to_string();
-    let message = commit.message_raw_sloppy().to_string();
-    let author = commit.author().map_or_else(
-        |_| "unknown".to_string(),
-        |a| format!("{} <{}>", a.name, a.email),
-    );
-    let time = commit.time().map_or_else(
-        |_| "unknown".to_string(),
-        |t| {
-            chrono::DateTime::from_timestamp(t.seconds, 0)
-                .map_or("unknown".into(), |dt| dt.to_rfc3339())
-        },
-    );
-
-    // List changed files by comparing with parent tree
-    let tree = commit.tree()?;
-    let mut files = Vec::new();
-    let mut recorder = gix::traverse::tree::Recorder::default();
-    tree.traverse().breadthfirst(&mut recorder)?;
-    for record in &recorder.records {
-        if record.mode.is_blob() {
-            if let Ok(path) = std::str::from_utf8(record.filepath.as_ref()) {
-                files.push(path.to_string());
-            }
-        }
-    }
+    let (id, message, author, time) = commit_meta(&commit);
+    let files = tree_blob_paths(&commit.tree()?)?;
 
     let result = serde_json::json!({
         "hash": id,
         "author": author,
         "date": time,
-        "message": message.trim(),
+        "message": message,
         "files": files,
     });
 
@@ -438,7 +400,7 @@ fn git_blame(cwd: &std::path::Path, path: &str) -> Result<String> {
     // Blame reads the worktree file through the repo's filters; the agent can
     // write this repo's `.git/config`, so run with repository-scope program
     // settings overridden and without textconv.
-    let output = octos_core::agent_repo_git::agent_repo_git(worktree)
+    let output = octos_runtime_support::agent_repo_git::agent_repo_git(worktree)
         .args(["blame", "--porcelain", "--no-textconv", "--", path])
         .output()
         .map_err(|e| eyre::eyre!("failed to run git blame: {e}"))?;

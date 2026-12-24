@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use eyre::{Result, WrapErr};
 use serde::Deserialize;
-use tracing::warn;
 
+use super::turn_write::{Source, TurnWriter};
 use super::{ConcurrencyClass, Tool, ToolContext, ToolResult};
 use crate::policy::{FileAccessMode, FilesystemScope};
 
@@ -45,6 +45,10 @@ struct DiffEditInput {
 
 #[async_trait]
 impl Tool for DiffEditTool {
+    fn records_turn_writes(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "diff_edit"
     }
@@ -97,11 +101,9 @@ impl Tool for DiffEditTool {
             serde_json::from_value(args.clone()).wrap_err("invalid diff_edit input")?;
 
         if !self.file_access.allows_write() {
-            return Ok(ToolResult {
-                output: "diff_edit is not permitted by read-only filesystem access".to_string(),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail(
+                "diff_edit is not permitted by read-only filesystem access",
+            ));
         }
 
         // Resolve path (with traversal protection)
@@ -112,11 +114,10 @@ impl Tool for DiffEditTool {
         ) {
             Ok(p) => p,
             Err(_) => {
-                return Ok(ToolResult {
-                    output: format!("Path outside working directory: {}", input.path),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(format!(
+                    "Path outside working directory: {}",
+                    input.path
+                )));
             }
         };
 
@@ -127,21 +128,16 @@ impl Tool for DiffEditTool {
             .as_ref()
             .is_some_and(|scope| scope.hides(&path))
         {
-            return Ok(ToolResult {
-                output: format!("Path outside working directory: {}", input.path),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail(format!(
+                "Path outside working directory: {}",
+                input.path
+            )));
         }
 
         // Never let a file tool touch a `.git` directory: its config/hooks
         // decide what the kernel's own git invocations execute.
         if let Err(reason) = super::refuse_git_internal_path(&path) {
-            return Ok(ToolResult {
-                output: reason,
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail(reason));
         }
 
         // Read file (O_NOFOLLOW atomically rejects symlinks)
@@ -153,20 +149,12 @@ impl Tool for DiffEditTool {
         let hunks = match parse_unified_diff(&input.diff) {
             Ok(h) => h,
             Err(e) => {
-                return Ok(ToolResult {
-                    output: format!("Failed to parse diff: {e}"),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(format!("Failed to parse diff: {e}")));
             }
         };
 
         if hunks.is_empty() {
-            return Ok(ToolResult {
-                output: "No hunks found in diff".to_string(),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail("No hunks found in diff"));
         }
 
         let previous_content = if metadata.transformed {
@@ -177,42 +165,28 @@ impl Tool for DiffEditTool {
         let new_content = match apply_hunks(&content, &hunks) {
             Ok(c) => c,
             Err(e) => {
-                return Ok(ToolResult {
-                    output: format!("Failed to apply diff: {e}"),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(format!("Failed to apply diff: {e}")));
             }
         };
 
-        if let Err(e) = super::write_no_follow(&path, new_content.as_bytes()).await {
+        if let Err(e) = TurnWriter::new(ctx, &self.base_dir, &path)
+            .with_source(Source::edited(previous_content.as_deref()))
+            .write(&new_content, None)
+            .await
+        {
             return Ok(super::file_io_error(e, &input.path));
         }
 
-        // #1774: opt-in post-edit formatting. Runs BEFORE cache invalidation
-        // and the git snapshot so both observe the final on-disk content.
-        // Best-effort by contract — a formatter failure never fails the edit.
-        let format_note = if ctx.format_after_edit {
-            crate::format::post_edit_format_note(&path, &new_content).await
-        } else {
-            None
-        };
-
-        // M8.4: invalidate any stale cache entry — the file's contents and
-        // mtime just changed.
-        if let Some(cache) = ctx.file_state_cache.as_ref() {
-            cache.invalidate(&path);
-        }
-
-        if let Err(error) =
-            crate::workspace_git::snapshot_workspace_change(&self.base_dir, &path, "diff_edit")
-        {
-            warn!(
-                path = %input.path,
-                error = %error,
-                "workspace git snapshot failed after diff_edit"
-            );
-        }
+        let format_note = super::turn_write::finalize_file_write(
+            ctx,
+            &self.base_dir,
+            &path,
+            &input.path,
+            &new_content,
+            "diff_edit",
+            false,
+        )
+        .await;
 
         Ok(ToolResult {
             output: format!(

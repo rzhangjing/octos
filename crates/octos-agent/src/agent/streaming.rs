@@ -76,20 +76,6 @@ impl Agent {
         iteration: u32,
         input_tokens_estimate: u32,
     ) -> Result<(ChatResponse, bool)> {
-        self.consume_stream_with_input_estimate_mode(stream, iteration, input_tokens_estimate, true)
-            .await
-    }
-
-    /// Variant used by internal convergence checkpoints. The response is
-    /// assembled normally, but private reflection text is not projected into
-    /// the user's streaming transcript.
-    pub(super) async fn consume_stream_with_input_estimate_mode(
-        &self,
-        stream: ChatStream,
-        iteration: u32,
-        input_tokens_estimate: u32,
-        emit_progress: bool,
-    ) -> Result<(ChatResponse, bool)> {
         // Thresholds flow from `AgentConfig` (env-overridable: see
         // `OCTOS_LLM_FIRST_TOKEN_GRACE_SECS` / `OCTOS_LLM_STREAM_IDLE_SECS` /
         // `OCTOS_LLM_CALL_MAX_SECS`). The first-token grace caps the
@@ -114,14 +100,8 @@ impl Agent {
                     overall_max_secs: self.effective_llm_call_max_secs(),
                 }
             };
-        self.consume_stream_inner(
-            stream,
-            iteration,
-            input_tokens_estimate,
-            thresholds,
-            emit_progress,
-        )
-        .await
+        self.consume_stream_inner(stream, iteration, input_tokens_estimate, thresholds)
+            .await
     }
 
     /// Overall wall-clock cap for a normal (non-voice) turn.
@@ -152,15 +132,12 @@ impl Agent {
         // <idle>s forever all terminate. Production thresholds come from
         // `AgentConfig` (env-overridable); test fixtures inject tiny values.
         thresholds: StreamTimeouts,
-        emit_progress: bool,
     ) -> Result<(ChatResponse, bool)> {
         // Clear any pending status line (e.g., "Thinking...")
-        if emit_progress {
-            self.reporter().report(ProgressEvent::Response {
-                content: String::new(),
-                iteration,
-            });
-        }
+        self.reporter().report(ProgressEvent::Response {
+            content: String::new(),
+            iteration,
+        });
 
         let mut text = String::new();
         let mut reasoning = String::new();
@@ -200,7 +177,9 @@ impl Agent {
             std::time::Instant::now() + std::time::Duration::from_secs(thresholds.overall_max_secs)
         });
         let mut got_first_chunk = false;
-        // Empty deltas affect timeout tracking but do not make EOF a partial answer.
+        // Anchor deadlines to real output, not SSE metadata/empty keepalives.
+        let mut last_progress_at = std::time::Instant::now();
+        // Empty deltas neither refresh deadlines nor make EOF a partial answer.
         let mut got_nonempty_output_delta = false;
         // Codex round (PR #1355): track whether we observed an explicit
         // `Done` event. Combined with the tool_calls list this lets us
@@ -235,11 +214,22 @@ impl Agent {
                 None => None,
             };
 
-            let idle_timeout = if got_first_chunk {
+            let idle_limit = if got_first_chunk {
                 std::time::Duration::from_secs(inter_chunk_idle_secs)
             } else {
                 std::time::Duration::from_secs(ttft_secs)
             };
+            let elapsed = last_progress_at.elapsed();
+            if elapsed >= idle_limit {
+                return Err(eyre::Report::new(StreamError::IdleTimeout {
+                    idle_secs: if got_first_chunk {
+                        inter_chunk_idle_secs
+                    } else {
+                        ttft_secs
+                    },
+                }));
+            }
+            let idle_timeout = idle_limit.saturating_sub(elapsed);
             // Never sleep past the overall deadline: clamp the per-poll idle
             // budget so the cap is honored even on the first poll.
             let timeout = match overall_remaining {
@@ -324,10 +314,13 @@ impl Agent {
                     provider_index = Some(index);
                 }
                 StreamEvent::ReasoningDelta(delta) => {
-                    got_first_chunk = true;
+                    if !delta.is_empty() {
+                        got_first_chunk = true;
+                        last_progress_at = std::time::Instant::now();
+                    }
                     got_nonempty_output_delta |= !delta.is_empty();
                     reasoning.push_str(&delta);
-                    if emit_progress {
+                    if !delta.is_empty() {
                         self.reporter().report(ProgressEvent::ReasoningChunk {
                             text: delta.clone(),
                             iteration,
@@ -335,25 +328,24 @@ impl Agent {
                     }
                 }
                 StreamEvent::TextDelta(delta) => {
-                    got_first_chunk = true;
+                    if !delta.is_empty() {
+                        got_first_chunk = true;
+                        last_progress_at = std::time::Instant::now();
+                    }
                     got_nonempty_output_delta |= !delta.is_empty();
                     let (content_part, reasoning_part) = think_splitter.feed(&delta);
                     if !reasoning_part.is_empty() {
                         reasoning.push_str(&reasoning_part);
-                        if emit_progress {
-                            self.reporter().report(ProgressEvent::ReasoningChunk {
-                                text: reasoning_part,
-                                iteration,
-                            });
-                        }
+                        self.reporter().report(ProgressEvent::ReasoningChunk {
+                            text: reasoning_part,
+                            iteration,
+                        });
                     }
                     if !content_part.is_empty() {
-                        if emit_progress {
-                            self.reporter().report(ProgressEvent::StreamChunk {
-                                text: content_part.clone(),
-                                iteration,
-                            });
-                        }
+                        self.reporter().report(ProgressEvent::StreamChunk {
+                            text: content_part.clone(),
+                            iteration,
+                        });
                         text.push_str(&content_part);
                     }
                 }
@@ -372,7 +364,22 @@ impl Agent {
                     // streams tool args slowly gets falsely flagged as a
                     // TTFT stall. Both `ReasoningDelta` and `TextDelta`
                     // already toggle this; `ToolCallDelta` should too.
-                    got_first_chunk = true;
+                    if !arguments_delta.is_empty()
+                        || id.as_ref().is_some_and(|s| !s.is_empty())
+                        || name.as_ref().is_some_and(|s| !s.is_empty())
+                    {
+                        got_first_chunk = true;
+                        last_progress_at = std::time::Instant::now();
+                    }
+                    // Actual tool-argument bytes are progress even when there
+                    // is no assistant text/reasoning. Empty deltas are not a
+                    // heartbeat; TTFT/idle/overall/cancellation guards remain.
+                    if !arguments_delta.is_empty() {
+                        self.reporter().report(ProgressEvent::LlmStatus {
+                            message: "Receiving tool call arguments".into(),
+                            iteration,
+                        });
+                    }
                     while tool_calls.len() <= index {
                         tool_calls.push((String::new(), String::new(), String::new(), None));
                     }
@@ -398,12 +405,7 @@ impl Agent {
                     saw_done = true;
                 }
                 StreamEvent::Error(err) => {
-                    // Codex round (PR #1355): surface as typed Transport
-                    // error so `is_retryable_stream_error` / `LlmError`
-                    // bridge can route it through the existing retry
-                    // ladder. The previous `eyre::bail!` carried the same
-                    // semantics but without a typed downcast path.
-                    return Err(eyre::Report::new(StreamError::Transport { detail: err }));
+                    return Err(stream_event_error_to_report(err));
                 }
             }
         }
@@ -421,7 +423,7 @@ impl Agent {
         }
 
         let streamed = !text.is_empty() || !reasoning.is_empty();
-        if streamed && emit_progress {
+        if streamed {
             self.reporter()
                 .report(ProgressEvent::StreamDone { iteration });
         }
@@ -709,6 +711,8 @@ impl Agent {
             session_output_tokens,
             turn_input_tokens: total_usage.input_tokens,
             turn_output_tokens: total_usage.output_tokens,
+            turn_cache_read_tokens: total_usage.cache_read_tokens,
+            turn_cache_write_tokens: total_usage.cache_write_tokens,
             response_cost,
             session_cost,
             model,
@@ -751,3 +755,15 @@ impl Agent {
 //
 // See `docs/STREAMING-TRANSACTIONAL-BOUNDARY-ADR.md` for the full
 // rationale.
+
+/// Convert an in-band `StreamEvent::Error` payload into a typed report.
+/// Context-window overflow errors (e.g. OASP `task.failed` `-32015` /
+/// `context_length_exceeded`) surface as `LlmErrorKind::ContextOverflow` so
+/// the agent loop runs `CompactAndRetry` immediately instead of burning
+/// transport retries on an oversized prompt.
+fn stream_event_error_to_report(err: String) -> eyre::Report {
+    if let Some(llm) = octos_llm::LlmError::from_oasp_stream_message(&err) {
+        return eyre::Report::new(llm);
+    }
+    eyre::Report::new(StreamError::Transport { detail: err })
+}

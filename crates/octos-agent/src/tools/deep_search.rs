@@ -218,10 +218,7 @@ impl Tool for DeepSearchTool {
             "count": count
         });
         for (key, value) in [
-            (
-                "lang",
-                serde_json::to_value(&input.lang).unwrap_or_default(),
-            ),
+            ("lang", serde_json::json!(input.lang)),
             ("region", serde_json::json!(input.region)),
             ("since", serde_json::json!(input.since)),
             ("category", serde_json::json!(input.category)),
@@ -329,19 +326,19 @@ impl Tool for DeepSearchTool {
                         item.published.as_deref().unwrap_or(""),
                         page.content
                     );
-                    persist_page_content(
-                        &filepath,
-                        &page_content,
-                        url,
-                        &mut saved_count,
-                        &mut saved_files,
-                    )
-                    .await?;
+                    write_research_artifact(&filepath, &page_content, "page content").await?;
+                    saved_count += 1;
+                    saved_files.push(format!("  - {} ({url})", filepath.display()));
 
                     // Return truncated preview inline to keep context small
-                    output.push_str(&format!("## Source [{}]: {}\n", i + 1, url));
+                    let preview = octos_research::text::truncate_chars(
+                        &page.content,
+                        INLINE_CHARS_PER_PAGE,
+                        "\n... (truncated, use read_file for full content)",
+                    );
                     output.push_str(&format!(
-                        "_{} — {}{}{}_\n",
+                        "## Source [{}]: {url}\n_{} — {}{}{}_\n_Full content: {}_\n\n{preview}\n\n---\n\n",
+                        i + 1,
                         one_line(&item.title),
                         one_line(&item.source),
                         item.published
@@ -352,15 +349,8 @@ impl Tool for DeepSearchTool {
                             .as_deref()
                             .map(|l| format!(" · {l}"))
                             .unwrap_or_default(),
+                        filepath.display(),
                     ));
-                    output.push_str(&format!("_Full content: {}_\n\n", filepath.display()));
-                    let preview = octos_research::text::truncate_chars(
-                        &page.content,
-                        INLINE_CHARS_PER_PAGE,
-                        "\n... (truncated, use read_file for full content)",
-                    );
-                    output.push_str(&preview);
-                    output.push_str("\n\n---\n\n");
                     items.push(item);
                 }
                 Ok(_) => {}
@@ -371,16 +361,26 @@ impl Tool for DeepSearchTool {
                     // otherwise a failed (or all-failed) crawl hands the agent
                     // an index that silently omits the source, with no path
                     // or reason to inspect.
-                    let err_content = format!("---\nurl: {url}\nerror: {e}\n---\n");
+                    let display = {
+                        use octos_research::ReadFailure::{Robots, RobotsUnreachable};
+                        if matches!(e.reason, Robots | RobotsUnreachable) {
+                            format!("skipped: {e} (robots.txt)")
+                        } else {
+                            e.to_string()
+                        }
+                    };
+                    let err_content = format!("---\nurl: {url}\nerror: {display}\n---\n");
                     write_research_artifact(&filepath, &err_content, "fetch error artifact")
                         .await?;
-                    failed_files.push(format!("  - {} ({url}): {e}", filepath.display()));
-                    output.push_str(&format!("## Source [{}]: {url} — FETCH FAILED\n", i + 1));
+                    failed_files.push(format!("  - {} ({url}): {display}", filepath.display()));
                     output.push_str(&format!(
-                        "_Error: {e}. Saved error artifact: {}_\n\n---\n\n",
+                        "## Source [{}]: {url} — FETCH FAILED\n_Error: {display}. Saved error artifact: {}_\n\n---\n\n",
+                        i + 1,
                         filepath.display()
                     ));
-                    skipped.push(skip(url, &e.to_string()));
+                    // Same skipped-row shape as the app skill: structured
+                    // reason and the redirect's final_url survive.
+                    skipped.push(octos_research::SkippedUrl::read_failed(url, e));
                 }
             }
         }
@@ -391,7 +391,7 @@ impl Tool for DeepSearchTool {
         doc.items = items;
         doc.skipped = skipped;
         doc.items_file = Some(items_path.display().to_string());
-        let items_json = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into());
+        let items_json = serde_json::to_string_pretty(&doc)?;
         write_research_artifact(&items_path, &items_json, "structured items").await?;
 
         output.push_str(&format!(
@@ -406,40 +406,18 @@ impl Tool for DeepSearchTool {
 
         emit_deep_research_progress("completion", "Deep search complete", Some(1.0));
 
-        Ok(ToolResult {
-            output: if items_mode { items_json } else { output },
-            success: true,
-            ..Default::default()
-        })
+        Ok(ToolResult::ok(if items_mode { items_json } else { output }))
     }
 }
 
 async fn write_research_artifact(path: &Path, contents: &str, artifact: &str) -> Result<()> {
     tokio::fs::write(path, contents)
         .await
-        .wrap_err_with(|| format!("failed to write {artifact}: {}", path.display()))?;
-    Ok(())
-}
-
-async fn persist_page_content(
-    filepath: &Path,
-    page_content: &str,
-    url: &str,
-    saved_count: &mut u32,
-    saved_files: &mut Vec<String>,
-) -> Result<()> {
-    write_research_artifact(filepath, page_content, "page content").await?;
-    *saved_count += 1;
-    saved_files.push(format!("  - {} ({})", filepath.display(), url));
-    Ok(())
+        .wrap_err_with(|| format!("failed to write {artifact}: {}", path.display()))
 }
 
 fn invalid_input(msg: &str) -> ToolResult {
-    ToolResult {
-        output: format!("Invalid search input: {msg}"),
-        success: false,
-        ..Default::default()
-    }
+    ToolResult::fail(format!("Invalid search input: {msg}"))
 }
 
 fn skip(url: &str, reason: &str) -> octos_research::SkippedUrl {
@@ -562,15 +540,8 @@ async fn read_page(
     reader: &octos_research::reader::Reader,
     url: &str,
     max_chars: usize,
-) -> Result<PageRead> {
-    let page = reader.read(url).await.map_err(|err| {
-        use octos_research::ReadFailure::{Robots, RobotsUnreachable};
-        if matches!(err.reason, Robots | RobotsUnreachable) {
-            eyre::eyre!("skipped: {err} (robots.txt)")
-        } else {
-            eyre::eyre!("{err}")
-        }
-    })?;
+) -> Result<PageRead, octos_research::ReadError> {
+    let page = reader.read(url).await?;
     // Characters, not bytes: a byte cap gives CJK pages a third of the room.
     let content = octos_research::text::truncate_chars(&page.text, max_chars, "\n... (truncated)");
     Ok(PageRead {
@@ -599,7 +570,7 @@ const RENDER_BOUND: Duration = Duration::from_secs(45);
 /// is extracted.
 #[cfg(feature = "browser")]
 async fn render_page(url: &str, bound: Duration) -> Result<octos_research::reader::Rendered> {
-    use chromiumoxide::browser::{Browser, BrowserConfig};
+    use chromiumoxide::browser::Browser;
     use chromiumoxide::cdp::browser_protocol::fetch::{
         ContinueRequestParams, EnableParams, EventRequestPaused, FailRequestParams, RequestPattern,
         RequestStage,
@@ -611,23 +582,8 @@ async fn render_page(url: &str, bound: Duration) -> Result<octos_research::reade
 
     let executable = super::web_search::detect_browser_executable()
         .ok_or_else(|| eyre::eyre!("no Chrome/Chromium executable detected"))?;
-    let temp_dir = tempfile::Builder::new()
-        .prefix("octos-research-render-")
-        .tempdir()
-        .wrap_err("failed to create temp dir for Chrome")?;
-    let mut builder = BrowserConfig::builder()
-        .chrome_executable(&executable)
-        .user_data_dir(temp_dir.path())
-        .arg("--headless=new")
-        .arg("--disable-dev-shm-usage")
-        .arg("--disable-extensions")
-        .arg("--disable-background-networking");
-    for var in crate::sandbox::BLOCKED_ENV_VARS {
-        builder = builder.env(*var, "");
-    }
-    let config = builder
-        .build()
-        .map_err(|e| eyre::eyre!("failed to build browser config: {e}"))?;
+    let (config, _temp_dir) =
+        super::web_search::headless_browser_config(&executable, "octos-research-render-")?;
 
     let fut = async {
         let (mut browser, mut handler) = Browser::launch(config)
@@ -813,13 +769,12 @@ fn extract_urls(output: &str) -> Vec<String> {
             urls.push(trimmed.to_string());
         }
         // "[N] url" format from Perplexity citations
-        if let Some(rest) = trimmed.strip_prefix('[') {
-            if let Some(after_bracket) = rest.find("] ") {
-                let url = &rest[after_bracket + 2..];
-                if url.starts_with("http") {
-                    urls.push(url.to_string());
-                }
-            }
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some(after_bracket) = rest.find("] ")
+            && let url = &rest[after_bracket + 2..]
+            && url.starts_with("http")
+        {
+            urls.push(url.to_string());
         }
     }
     urls

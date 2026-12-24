@@ -5,17 +5,27 @@ use std::time::{Duration, Instant};
 use eyre::Result;
 use octos_core::Message;
 use octos_core::TokenUsage;
-use octos_llm::{
-    ChatConfig, ChatResponse, LlmCallPolicy, StopReason, ToolSpec, record_prompt_cache_usage,
-    with_prompt_cache_observation_context,
-};
-use tracing::{debug, info, trace, warn};
+use octos_llm::{ChatConfig, ChatResponse, LlmCallPolicy, StopReason, ToolSpec};
+use tracing::{debug, info, warn};
 
-use super::Agent;
-use super::prompt_cache::{build_prompt_cache_context, fingerprint_prompt};
+use super::prompt_cache::build_prompt_cache_context;
 use super::turn_state::{LoopRetryReason, LoopTurnState};
+use super::{Agent, TokenTracker};
 use crate::hooks::{HookEvent, HookPayload, HookResult};
 use crate::progress::ProgressEvent;
+
+/// Accumulate one call's token counts into a running total. A macro because
+/// the provider (`octos_llm`) and turn (`octos_core`) usage types share these
+/// fields without sharing a type.
+macro_rules! add_usage {
+    ($total:expr, $usage:expr) => {{
+        $total.input_tokens += $usage.input_tokens;
+        $total.output_tokens += $usage.output_tokens;
+        $total.reasoning_tokens += $usage.reasoning_tokens;
+        $total.cache_read_tokens += $usage.cache_read_tokens;
+        $total.cache_write_tokens += $usage.cache_write_tokens;
+    }};
+}
 
 impl Agent {
     /// Maximum retries for transient LLM failures (empty responses, stream errors).
@@ -23,6 +33,12 @@ impl Agent {
 
     /// Call the LLM with before/after lifecycle hooks.
     /// Automatically retries on empty responses and retryable stream errors.
+    ///
+    /// `tracker` counts the call as open until it returns. The caller records
+    /// the returned usage before its next await, so an interrupt (which stops
+    /// the turn at an await) finds the tracker exact; a call cut off before
+    /// it returned stays open, and the turn's total is then unknown.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn call_llm_with_hooks(
         &self,
         messages: &[Message],
@@ -31,45 +47,22 @@ impl Agent {
         iteration: u32,
         total_usage: &TokenUsage,
         turn: &mut LoopTurnState,
+        tracker: Option<&TokenTracker>,
     ) -> Result<(ChatResponse, bool, Option<f64>)> {
-        self.call_llm_with_hooks_mode(
-            messages,
-            tools_spec,
-            config,
-            iteration,
-            total_usage,
-            turn,
-            true,
-        )
-        .await
-    }
-
-    /// Internal checkpoint call: retain hooks, retries, usage attribution and
-    /// provider failover, but do not stream private reflection into the user's
-    /// transcript.
-    pub(super) async fn call_llm_with_hooks_silent(
-        &self,
-        messages: &[Message],
-        tools_spec: &[ToolSpec],
-        config: &ChatConfig,
-        iteration: u32,
-        total_usage: &TokenUsage,
-        turn: &mut LoopTurnState,
-    ) -> Result<(ChatResponse, bool, Option<f64>)> {
-        self.call_llm_with_hooks_mode(
-            messages,
-            tools_spec,
-            config,
-            iteration,
-            total_usage,
-            turn,
-            false,
-        )
-        .await
+        if let Some(tracker) = tracker {
+            tracker.begin_spend();
+        }
+        let result = self
+            .call_llm_attempts(messages, tools_spec, config, iteration, total_usage, turn)
+            .await;
+        if let Some(tracker) = tracker {
+            tracker.end_spend();
+        }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn call_llm_with_hooks_mode(
+    async fn call_llm_attempts(
         &self,
         messages: &[Message],
         tools_spec: &[ToolSpec],
@@ -77,7 +70,6 @@ impl Agent {
         iteration: u32,
         total_usage: &TokenUsage,
         turn: &mut LoopTurnState,
-        emit_progress: bool,
         // Returns `(response, streamed, attributed_cost_usd)`. The response's
         // `usage` MERGES discarded retry attempts into the final attempt, and
         // those attempts can come from DIFFERENT provider slots (an empty
@@ -86,36 +78,6 @@ impl Agent {
         // so callers must record it instead of re-pricing the merged total at
         // the winner's rate (codex #1632 P2). `None` = no attempt was priced.
     ) -> Result<(ChatResponse, bool, Option<f64>)> {
-        // Measurement only (#pi/dsh append-only study): report whether this
-        // turn's request history is still a prefix-extension of the last one.
-        // Off unless OCTOS_APPEND_ONLY_AUDIT=1, and never alters the request —
-        // a rewrite here means the sent history stopped being reconstructable
-        // from what came before, which is the drift that makes a resumed
-        // session differ from the one the model actually had.
-        if crate::agent::append_only_audit::enabled() {
-            let rewrites = {
-                let mut audit = self
-                    .append_only_audit
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                audit.observe(messages)
-            };
-            for rewrite in rewrites {
-                let description = rewrite.describe();
-                warn!(
-                    iteration,
-                    model = %self.llm.model_id(),
-                    "append-only audit: {description}"
-                );
-                // Also recorded out-of-band under test: a `tracing` line with
-                // no subscriber installed is not a measurement you can verify.
-                #[cfg(test)]
-                crate::agent::append_only_audit::record_finding(format!(
-                    "iteration {iteration}: {description}"
-                ));
-            }
-        }
-
         let ctx = self.hook_ctx();
         if let Some(ref hooks) = self.hooks {
             let payload = HookPayload::before_llm(
@@ -147,33 +109,6 @@ impl Agent {
             }
         }
 
-        // Phase 0 of the OUP semantic-cache plan: capture the final agent-side
-        // prompt shape immediately before provider dispatch. The normal DEBUG
-        // row contains aggregate hashes/counts only; TRACE adds per-boundary
-        // hashes so an offline soak analyzer can measure the longest common
-        // prefix across turns. Neither level contains prompt/tool-schema text.
-        let prompt_fingerprint = fingerprint_prompt(messages, tools_spec);
-        debug!(
-            session = ?self.parent_session_key(),
-            provider = self.llm.provider_name(),
-            model = self.llm.model_id(),
-            iteration,
-            input_hash = %prompt_fingerprint.input_hash,
-            stable_prefix_hash = %prompt_fingerprint.stable_prefix_hash,
-            conversation_hash = %prompt_fingerprint.conversation_hash,
-            messages = prompt_fingerprint.message_count(),
-            tools = prompt_fingerprint.tool_count(),
-            estimated_tokens = prompt_fingerprint.estimated_tokens,
-            "model prompt cache fingerprint"
-        );
-        trace!(
-            session = ?self.parent_session_key(),
-            provider = self.llm.provider_name(),
-            model = self.llm.model_id(),
-            iteration,
-            manifest = %prompt_fingerprint.redacted_manifest(),
-            "model prompt cache fingerprint manifest"
-        );
         let mut provider_config = config.clone();
         let prompt_cache_epoch_id = self
             .prompt_context_manager
@@ -182,10 +117,10 @@ impl Agent {
             .or_else(|| self.prompt_cache_epoch_id.clone());
         // Session identity only: `self.llm` may be an AdaptiveRouter whose
         // `provider_name()`/`model_id()` re-run selection per call, and cache
-        // affinity must not flap with it (route is logged above instead).
+        // affinity must not flap with it.
         provider_config.prompt_cache_context = Some(build_prompt_cache_context(
-            &prompt_fingerprint,
             messages,
+            tools_spec,
             self.parent_session_key(),
             prompt_cache_epoch_id.as_deref(),
             self.llm.supports_semantic_checkpoint_hints(),
@@ -200,6 +135,18 @@ impl Agent {
         let mut retry_spend: Option<f64> = None;
 
         let fail_fast = octos_llm::current_llm_call_policy() == LlmCallPolicy::FailFast;
+        if fail_fast && provider_config.schedule.is_none() {
+            let deadline_ms = self
+                .config
+                .voice_overall_deadline
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            provider_config.schedule = Some(
+                octos_llm::CallSchedule::interactive()
+                    .with_completion_deadline_ms(deadline_ms)
+                    .with_deadline_policy(octos_llm::CallDeadlinePolicy::AbortIfMissed),
+            );
+        }
         let retry_max = if fail_fast { 0 } else { Self::LLM_RETRY_MAX };
 
         // #1712: after a truncated tool call (the turn hit the output cap
@@ -222,30 +169,15 @@ impl Agent {
             let input_estimate = (input_bytes / 3) as u32;
 
             let attempt_config: &ChatConfig = bumped_config.as_ref().unwrap_or(&provider_config);
-            let build_and_consume = with_prompt_cache_observation_context(
-                attempt_config.prompt_cache_context.as_ref(),
-                iteration,
-                attempt,
-                async {
-                    let stream: octos_llm::ChatStream = tokio::select! {
-                        biased;
-                        _ = self.wait_for_steer_input() => Box::pin(futures::stream::empty()),
-                        result = self.llm.chat_stream(messages, tools_spec, attempt_config) => result?,
-                    };
-                    if emit_progress {
-                        self.consume_stream_with_input_estimate(stream, iteration, input_estimate)
-                            .await
-                    } else {
-                        self.consume_stream_with_input_estimate_mode(
-                            stream,
-                            iteration,
-                            input_estimate,
-                            false,
-                        )
-                        .await
-                    }
-                },
-            );
+            let build_and_consume = async {
+                let stream: octos_llm::ChatStream = tokio::select! {
+                    biased;
+                    _ = self.wait_for_steer_input() => Box::pin(futures::stream::empty()),
+                    result = self.llm.chat_stream(messages, tools_spec, attempt_config) => result?,
+                };
+                self.consume_stream_with_input_estimate(stream, iteration, input_estimate)
+                    .await
+            };
             // Voice fail-fast: bound the WHOLE {build + consume} future with the
             // voice overall deadline. The per-chunk `StreamTimeouts` only start
             // inside `consume_stream`, so a provider that hangs while returning
@@ -268,7 +200,6 @@ impl Agent {
 
             match call_result {
                 Ok((response, streamed)) => {
-                    self.record_prompt_cache_usage(&response, attempt_config, iteration, attempt);
                     if self.steer_input_pending() || !Self::is_retriable_response(&response) {
                         // Genuine success -- merge retry usage into response.
                         // Price the FINAL attempt at its own slot BEFORE the
@@ -285,11 +216,7 @@ impl Agent {
                             (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
                         };
                         let mut response = response;
-                        response.usage.input_tokens += retry_usage.input_tokens;
-                        response.usage.output_tokens += retry_usage.output_tokens;
-                        response.usage.reasoning_tokens += retry_usage.reasoning_tokens;
-                        response.usage.cache_read_tokens += retry_usage.cache_read_tokens;
-                        response.usage.cache_write_tokens += retry_usage.cache_write_tokens;
+                        add_usage!(response.usage, retry_usage);
                         self.observe_semantic_checkpoint_report(&response, &provider_config);
                         self.observe_effective_provider_route(&response);
 
@@ -342,11 +269,7 @@ impl Agent {
                     ) {
                         retry_spend = Some(retry_spend.unwrap_or(0.0) + cost);
                     }
-                    retry_usage.input_tokens += response.usage.input_tokens;
-                    retry_usage.output_tokens += response.usage.output_tokens;
-                    retry_usage.reasoning_tokens += response.usage.reasoning_tokens;
-                    retry_usage.cache_read_tokens += response.usage.cache_read_tokens;
-                    retry_usage.cache_write_tokens += response.usage.cache_write_tokens;
+                    add_usage!(retry_usage, response.usage);
 
                     if attempt == retry_max {
                         // All streaming retries exhausted.
@@ -385,21 +308,11 @@ impl Agent {
                             .unwrap_or_else(|| provider_config.clone());
                         let mut fallback_truncation_retried = false;
                         loop {
-                        match with_prompt_cache_observation_context(
-                            fallback_config.prompt_cache_context.as_ref(),
-                            iteration,
-                            attempt + 1,
-                            self.llm.chat(messages, tools_spec, &fallback_config),
-                        )
-                        .await
+                        match self
+                            .chat_with_call_timeout(messages, tools_spec, &fallback_config)
+                            .await
                         {
                             Ok(fallback_resp) if !Self::is_retriable_response(&fallback_resp) => {
-                                self.record_prompt_cache_usage(
-                                    &fallback_resp,
-                                    &provider_config,
-                                    iteration,
-                                    attempt + 1,
-                                );
                                 info!("non-streaming fallback succeeded");
                                 let final_cost = self.response_usage_cost(
                                     fallback_resp.usage.input_tokens,
@@ -413,13 +326,7 @@ impl Agent {
                                     (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
                                 };
                                 let mut fallback_resp = fallback_resp;
-                                fallback_resp.usage.input_tokens += retry_usage.input_tokens;
-                                fallback_resp.usage.output_tokens += retry_usage.output_tokens;
-                                fallback_resp.usage.reasoning_tokens += retry_usage.reasoning_tokens;
-                                fallback_resp.usage.cache_read_tokens +=
-                                    retry_usage.cache_read_tokens;
-                                fallback_resp.usage.cache_write_tokens +=
-                                    retry_usage.cache_write_tokens;
+                                add_usage!(fallback_resp.usage, retry_usage);
                                 self.observe_semantic_checkpoint_report(
                                     &fallback_resp,
                                     &provider_config,
@@ -428,12 +335,6 @@ impl Agent {
                                 return Ok((fallback_resp, false, attributed_cost));
                             }
                             Ok(fallback_resp) => {
-                                self.record_prompt_cache_usage(
-                                    &fallback_resp,
-                                    &provider_config,
-                                    iteration,
-                                    attempt + 1,
-                                );
                                 if let Some(cost) = self.response_usage_cost(
                                     fallback_resp.usage.input_tokens,
                                     fallback_resp.usage.output_tokens,
@@ -443,13 +344,7 @@ impl Agent {
                                 ) {
                                     retry_spend = Some(retry_spend.unwrap_or(0.0) + cost);
                                 }
-                                retry_usage.input_tokens += fallback_resp.usage.input_tokens;
-                                retry_usage.output_tokens += fallback_resp.usage.output_tokens;
-                                retry_usage.reasoning_tokens += fallback_resp.usage.reasoning_tokens;
-                                retry_usage.cache_read_tokens +=
-                                    fallback_resp.usage.cache_read_tokens;
-                                retry_usage.cache_write_tokens +=
-                                    fallback_resp.usage.cache_write_tokens;
+                                add_usage!(retry_usage, fallback_resp.usage);
                                 warn!("non-streaming fallback also returned empty response");
                             }
                             Err(e) => {
@@ -457,8 +352,7 @@ impl Agent {
                                     && Self::is_truncated_tool_call_error(&e)
                                 {
                                     let model_max = self.llm.max_output_tokens();
-                                    let current = fallback_config.max_tokens.unwrap_or(0);
-                                    if model_max > current {
+                                    if let Some(current) = fallback_config.max_tokens.filter(|v| model_max > *v) {
                                         fallback_config.max_tokens = Some(model_max);
                                         fallback_truncation_retried = true;
                                         warn!(
@@ -504,21 +398,20 @@ impl Agent {
                     );
                     // Clear stream forwarder buffer before retry so partial
                     // text from this attempt isn't concatenated with the next.
-                    if emit_progress {
-                        self.reporter()
-                            .report(ProgressEvent::StreamRetry { iteration });
-                        self.reporter().report(ProgressEvent::LlmStatus {
-                            message: format!(
-                                "Retrying ({}/{})... {}",
-                                attempt + 1,
-                                retry_max + 1,
-                                reason,
-                            ),
-                            iteration,
-                        });
-                    }
+                    self.reporter()
+                        .report(ProgressEvent::StreamRetry { iteration });
+                    self.reporter().report(ProgressEvent::LlmStatus {
+                        message: format!(
+                            "Retrying ({}/{})... {}",
+                            attempt + 1,
+                            retry_max + 1,
+                            reason,
+                        ),
+                        iteration,
+                    });
                     tokio::time::sleep(delay).await;
                 }
+                Err(e) if octos_llm::LlmError::rate_limit_retries_exhausted(&e) => return Err(e),
                 Err(e) => {
                     if attempt < retry_max && Self::is_retryable_stream_error(&e) {
                         let delay = Duration::from_secs(1 << attempt);
@@ -528,8 +421,7 @@ impl Agent {
                         // attempt can complete the call. Only bump upward.
                         if Self::is_truncated_tool_call_error(&e) {
                             let model_max = self.llm.max_output_tokens();
-                            let current = provider_config.max_tokens.unwrap_or(0);
-                            if model_max > current {
+                            if let Some(current) = provider_config.max_tokens.filter(|v| model_max > *v) {
                                 let mut c = provider_config.clone();
                                 c.max_tokens = Some(model_max);
                                 warn!(
@@ -555,18 +447,16 @@ impl Agent {
                         );
                         // Clear stream forwarder buffer before retry so partial
                         // text from this attempt isn't concatenated with the next.
-                        if emit_progress {
-                            self.reporter()
-                                .report(ProgressEvent::StreamRetry { iteration });
-                            self.reporter().report(ProgressEvent::LlmStatus {
-                                message: format!(
-                                    "Retrying ({}/{})... stream error",
-                                    attempt + 1,
-                                    retry_max + 1,
-                                ),
-                                iteration,
-                            });
-                        }
+                        self.reporter()
+                            .report(ProgressEvent::StreamRetry { iteration });
+                        self.reporter().report(ProgressEvent::LlmStatus {
+                            message: format!(
+                                "Retrying ({}/{})... stream error",
+                                attempt + 1,
+                                retry_max + 1,
+                            ),
+                            iteration,
+                        });
                         last_error = Some(e);
                         tokio::time::sleep(delay).await;
                     } else if attempt == retry_max {
@@ -591,21 +481,11 @@ impl Agent {
                             .unwrap_or_else(|| provider_config.clone());
                         let mut fallback_truncation_retried = false;
                         loop {
-                        match with_prompt_cache_observation_context(
-                            fallback_config.prompt_cache_context.as_ref(),
-                            iteration,
-                            attempt + 1,
-                            self.llm.chat(messages, tools_spec, &fallback_config),
-                        )
-                        .await
+                        match self
+                            .chat_with_call_timeout(messages, tools_spec, &fallback_config)
+                            .await
                         {
                             Ok(resp) if !Self::is_retriable_response(&resp) => {
-                                self.record_prompt_cache_usage(
-                                    &resp,
-                                    &provider_config,
-                                    iteration,
-                                    attempt + 1,
-                                );
                                 info!("non-streaming fallback succeeded after stream failures");
                                 // Codex #1632 r2 P2: merge the accumulated
                                 // retry usage here like the empty-response
@@ -627,22 +507,12 @@ impl Agent {
                                     (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
                                 };
                                 let mut resp = resp;
-                                resp.usage.input_tokens += retry_usage.input_tokens;
-                                resp.usage.output_tokens += retry_usage.output_tokens;
-                                resp.usage.reasoning_tokens += retry_usage.reasoning_tokens;
-                                resp.usage.cache_read_tokens += retry_usage.cache_read_tokens;
-                                resp.usage.cache_write_tokens += retry_usage.cache_write_tokens;
+                                add_usage!(resp.usage, retry_usage);
                                 self.observe_semantic_checkpoint_report(&resp, &provider_config);
                                 self.observe_effective_provider_route(&resp);
                                 return Ok((resp, false, attributed_cost));
                             }
                             Ok(resp) => {
-                                self.record_prompt_cache_usage(
-                                    &resp,
-                                    &provider_config,
-                                    iteration,
-                                    attempt + 1,
-                                );
                                 if let Some(cost) = self.response_usage_cost(
                                     resp.usage.input_tokens,
                                     resp.usage.output_tokens,
@@ -652,11 +522,7 @@ impl Agent {
                                 ) {
                                     retry_spend = Some(retry_spend.unwrap_or(0.0) + cost);
                                 }
-                                retry_usage.input_tokens += resp.usage.input_tokens;
-                                retry_usage.output_tokens += resp.usage.output_tokens;
-                                retry_usage.reasoning_tokens += resp.usage.reasoning_tokens;
-                                retry_usage.cache_read_tokens += resp.usage.cache_read_tokens;
-                                retry_usage.cache_write_tokens += resp.usage.cache_write_tokens;
+                                add_usage!(retry_usage, resp.usage);
                                 warn!("non-streaming fallback also returned empty");
                             }
                             Err(fb_err) => {
@@ -664,8 +530,7 @@ impl Agent {
                                     && Self::is_truncated_tool_call_error(&fb_err)
                                 {
                                     let model_max = self.llm.max_output_tokens();
-                                    let current = fallback_config.max_tokens.unwrap_or(0);
-                                    if model_max > current {
+                                    if let Some(current) = fallback_config.max_tokens.filter(|v| model_max > *v) {
                                         fallback_config.max_tokens = Some(model_max);
                                         fallback_truncation_retried = true;
                                         warn!(
@@ -700,24 +565,26 @@ impl Agent {
         result
     }
 
-    fn record_prompt_cache_usage(
+    async fn chat_with_call_timeout(
         &self,
-        response: &ChatResponse,
+        messages: &[Message],
+        tools_spec: &[ToolSpec],
         config: &ChatConfig,
-        agent_iteration: u32,
-        attempt: u32,
-    ) {
-        let route = self
-            .llm
-            .provider_metadata_for_index(response.provider_index);
-        record_prompt_cache_usage(
-            config.prompt_cache_context.as_ref(),
-            &route.provider,
-            &route.model,
-            agent_iteration,
-            attempt,
-            &response.usage,
-        );
+    ) -> Result<ChatResponse> {
+        let call = self.llm.chat(messages, tools_spec, config);
+        if self.config.llm_call_max.is_zero() {
+            return call.await;
+        }
+        match tokio::time::timeout(self.config.llm_call_max, call).await {
+            Ok(res) => res,
+            Err(_) => Err(eyre::Report::new(
+                octos_llm::LlmError::timeout(format!(
+                    "non-streaming fallback timed out after {}s",
+                    self.config.llm_call_max.as_secs()
+                ))
+                .with_provider(self.llm.provider_name()),
+            )),
+        }
     }
 
     fn observe_semantic_checkpoint_report(&self, response: &ChatResponse, config: &ChatConfig) {
@@ -763,4 +630,26 @@ impl Agent {
             .provider_metadata_for_index(response.provider_index);
         manager.observe_effective_provider_route(&route.provider, &route.model);
     }
+}
+
+/// The log line of a model reply, the same on the agent's loop and on the
+/// kernel. `input_tokens` leaves the cached part out, so the cache counts are
+/// printed beside it.
+pub(super) fn log_reply(iteration: u32, response: &ChatResponse) {
+    let calls = &response.tool_calls;
+    let names: Vec<&str> = calls.iter().map(|call| call.name.as_str()).collect();
+    let ids: Vec<&str> = calls.iter().map(|call| call.id.as_str()).collect();
+    tracing::info!(
+        iteration,
+        stop_reason = ?response.stop_reason,
+        tool_calls = calls.len(),
+        tool_names = %names.join(", "),
+        tool_ids = %ids.join(", "),
+        response_content_len = response.content.as_ref().map_or(0, String::len),
+        input_tokens = response.usage.input_tokens,
+        output_tokens = response.usage.output_tokens,
+        cache_read_tokens = response.usage.cache_read_tokens,
+        cache_write_tokens = response.usage.cache_write_tokens,
+        "LLM response received"
+    );
 }

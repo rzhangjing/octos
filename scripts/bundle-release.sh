@@ -16,17 +16,12 @@ set -euo pipefail
 BINARIES=(
   octos
   octos-sandbox
-  news_fetch
   deep-search
   deep_crawl
-  send_email
-  account_manager
   voice
-  clock
   weather
   office
   smart_home
-  skill-evolve
 )
 
 out="${1:?usage: bundle-release.sh <output.tar.gz|output.zip>}"
@@ -54,6 +49,23 @@ for b in "${BINARIES[@]}"; do
 done
 if [ "$missing" != 0 ]; then
   echo "error: refusing to bundle an incomplete release" >&2
+  exit 1
+fi
+
+# Linux bundles must start on the oldest supported distro (Ubuntu 22.04,
+# glibc 2.35): a build on a newer runner silently links newer GLIBC symbols.
+glibc_max="${OCTOS_GLIBC_MAX:-2.35}"
+for f in dist/*; do
+  if [ "$(head -c 4 "$f" | od -An -c | tr -d ' ')" = '177ELF' ]; then
+    need=$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
+    if [ -n "$need" ] && [ "$(printf '%s\n%s\n' "$need" "$glibc_max" | sort -V | tail -1)" != "$glibc_max" ]; then
+      echo "error: $f needs GLIBC_$need, above the GLIBC_$glibc_max baseline" >&2
+      missing=1
+    fi
+  fi
+done
+if [ "$missing" != 0 ]; then
+  echo "error: refusing to bundle binaries that need a newer glibc" >&2
   exit 1
 fi
 

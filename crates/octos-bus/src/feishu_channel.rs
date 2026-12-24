@@ -30,6 +30,11 @@ use crate::media::{download_media, is_image};
 
 use futures::SinkExt;
 
+mod group_message;
+
+pub use group_message::feishu_group_mention;
+use group_message::provider_id;
+
 /// Token refresh interval (slightly under 2 hours).
 const TOKEN_TTL_SECS: u64 = 7000;
 /// Maximum message IDs to track for dedup.
@@ -71,7 +76,7 @@ struct FrameHeader {
 ///   4: method (varint), 5: headers (length-delimited, repeated),
 ///   6: payload_encoding (length-delimited), 7: payload_type (length-delimited),
 ///   8: payload (length-delimited), 9: LogIDNew (length-delimited)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Frame {
     method: i32,
     headers: Vec<FrameHeader>,
@@ -98,84 +103,39 @@ impl Frame {
 
     /// Decode a Frame from protobuf2 wire format.
     fn decode(buf: &[u8]) -> Result<Self> {
-        let mut frame = Frame {
-            method: 0,
-            headers: Vec::new(),
-            payload: Vec::new(),
-            service: 0,
-            seq_id: 0,
-            log_id: 0,
-            log_id_new: String::new(),
-        };
+        let mut frame = Frame::default();
         let mut pos = 0;
         while pos < buf.len() {
-            let (tag, new_pos) = decode_varint(buf, pos)?;
-            pos = new_pos;
+            let tag = decode_varint(buf, &mut pos)?;
             let field_number = (tag >> 3) as u32;
             let wire_type = (tag & 0x7) as u8;
             match (field_number, wire_type) {
-                (1, 0) => {
-                    // SeqID: varint
-                    let (v, p) = decode_varint(buf, pos)?;
-                    frame.seq_id = v;
-                    pos = p;
-                }
-                (2, 0) => {
-                    // LogID: varint
-                    let (v, p) = decode_varint(buf, pos)?;
-                    frame.log_id = v;
-                    pos = p;
-                }
-                (3, 0) => {
-                    // service: varint
-                    let (v, p) = decode_varint(buf, pos)?;
-                    frame.service = v as i32;
-                    pos = p;
-                }
-                (4, 0) => {
-                    // method: varint
-                    let (v, p) = decode_varint(buf, pos)?;
-                    frame.method = v as i32;
-                    pos = p;
-                }
-                (5, 2) => {
-                    // headers: length-delimited (embedded Header message)
-                    let (data, p) = decode_bytes(buf, pos)?;
-                    pos = p;
-                    let header = decode_header(data)?;
-                    frame.headers.push(header);
-                }
-                (6, 2) => {
-                    // payload_encoding: length-delimited string (skip)
-                    let (_, p) = decode_bytes(buf, pos)?;
-                    pos = p;
-                }
-                (7, 2) => {
-                    // payload_type: length-delimited string (skip)
-                    let (_, p) = decode_bytes(buf, pos)?;
-                    pos = p;
-                }
-                (8, 2) => {
-                    // payload: length-delimited bytes
-                    let (data, p) = decode_bytes(buf, pos)?;
-                    frame.payload = data.to_vec();
-                    pos = p;
-                }
+                // SeqID: varint
+                (1, 0) => frame.seq_id = decode_varint(buf, &mut pos)?,
+                // LogID: varint
+                (2, 0) => frame.log_id = decode_varint(buf, &mut pos)?,
+                // service: varint
+                (3, 0) => frame.service = decode_varint(buf, &mut pos)? as i32,
+                // method: varint
+                (4, 0) => frame.method = decode_varint(buf, &mut pos)? as i32,
+                // headers: length-delimited (embedded Header message)
+                (5, 2) => frame
+                    .headers
+                    .push(decode_header(decode_bytes(buf, &mut pos)?)?),
+                // payload: length-delimited bytes
+                (8, 2) => frame.payload = decode_bytes(buf, &mut pos)?.to_vec(),
                 (9, 2) => {
                     // LogIDNew: length-delimited string
-                    let (data, p) = decode_bytes(buf, pos)?;
-                    frame.log_id_new = String::from_utf8(data.to_vec()).unwrap_or_default();
-                    pos = p;
-                }
-                (_, 0) => {
-                    // Unknown varint — skip
-                    let (_, p) = decode_varint(buf, pos)?;
-                    pos = p;
+                    frame.log_id_new = String::from_utf8(decode_bytes(buf, &mut pos)?.to_vec())
+                        .unwrap_or_default();
                 }
                 (_, 2) => {
                     // Unknown length-delimited — skip
-                    let (_, p) = decode_bytes(buf, pos)?;
-                    pos = p;
+                    decode_bytes(buf, &mut pos)?;
+                }
+                (_, 0) => {
+                    // Unknown varint — skip
+                    decode_varint(buf, &mut pos)?;
                 }
                 _ => {
                     return Err(eyre::eyre!(
@@ -214,19 +174,18 @@ impl Frame {
     }
 }
 
-fn decode_varint(buf: &[u8], start: usize) -> Result<(u64, usize)> {
+fn decode_varint(buf: &[u8], pos: &mut usize) -> Result<u64> {
     let mut result: u64 = 0;
     let mut shift = 0u32;
-    let mut pos = start;
     loop {
-        if pos >= buf.len() {
+        if *pos >= buf.len() {
             return Err(eyre::eyre!("unexpected end of varint"));
         }
-        let b = buf[pos];
-        pos += 1;
+        let b = buf[*pos];
+        *pos += 1;
         result |= ((b & 0x7F) as u64) << shift;
         if b & 0x80 == 0 {
-            return Ok((result, pos));
+            return Ok(result);
         }
         shift += 7;
         if shift >= 64 {
@@ -235,13 +194,14 @@ fn decode_varint(buf: &[u8], start: usize) -> Result<(u64, usize)> {
     }
 }
 
-fn decode_bytes(buf: &[u8], start: usize) -> Result<(&[u8], usize)> {
-    let (len, pos) = decode_varint(buf, start)?;
-    let len = len as usize;
-    if pos + len > buf.len() {
+fn decode_bytes<'a>(buf: &'a [u8], pos: &mut usize) -> Result<&'a [u8]> {
+    let len = decode_varint(buf, pos)? as usize;
+    if *pos + len > buf.len() {
         return Err(eyre::eyre!("length-delimited field exceeds buffer"));
     }
-    Ok((&buf[pos..pos + len], pos + len))
+    let slice = &buf[*pos..*pos + len];
+    *pos += len;
+    Ok(slice)
 }
 
 fn decode_header(buf: &[u8]) -> Result<FrameHeader> {
@@ -249,18 +209,14 @@ fn decode_header(buf: &[u8]) -> Result<FrameHeader> {
     let mut value = String::new();
     let mut pos = 0;
     while pos < buf.len() {
-        let (tag, new_pos) = decode_varint(buf, pos)?;
-        pos = new_pos;
+        let tag = decode_varint(buf, &mut pos)?;
         let field_number = (tag >> 3) as u32;
-        let wire_type = (tag & 0x7) as u8;
-        if wire_type != 2 {
+        if (tag & 0x7) as u8 != 2 {
             // skip unknown varint
-            let (_, p) = decode_varint(buf, pos)?;
-            pos = p;
+            decode_varint(buf, &mut pos)?;
             continue;
         }
-        let (data, p) = decode_bytes(buf, pos)?;
-        pos = p;
+        let data = decode_bytes(buf, &mut pos)?;
         match field_number {
             1 => key = String::from_utf8(data.to_vec()).unwrap_or_default(),
             2 => value = String::from_utf8(data.to_vec()).unwrap_or_default(),
@@ -308,10 +264,7 @@ fn new_ping_frame(service_id: i32) -> Frame {
             key: HEADER_TYPE.to_string(),
             value: MSG_TYPE_PING.to_string(),
         }],
-        payload: Vec::new(),
-        seq_id: 0,
-        log_id: 0,
-        log_id_new: String::new(),
+        ..Frame::default()
     }
 }
 
@@ -367,46 +320,28 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// Minimal base64 decode (standard alphabet with padding).
+/// Standard base64 decode, tolerating surrounding whitespace and line breaks.
+///
+/// Non-zero trailing bits in the last symbol are accepted, matching the
+/// previous hand-written decoder. WeCom's 43-char `EncodingAESKey` is random,
+/// so with the appended `=` its last char usually carries non-zero spare bits;
+/// the strict `STANDARD` engine would reject ~3 in 4 real keys.
 fn base64_decode(input: &str) -> Result<Vec<u8>> {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    fn val(c: u8) -> Result<u8> {
-        if c == b'=' {
-            return Ok(0);
-        }
-        TABLE
-            .iter()
-            .position(|&x| x == c)
-            .map(|p| p as u8)
-            .ok_or_else(|| eyre::eyre!("invalid base64 character"))
-    }
-
-    let input = input.trim();
-    let bytes: Vec<u8> = input
+    use base64::Engine;
+    use base64::alphabet;
+    use base64::engine::{GeneralPurpose, GeneralPurposeConfig};
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+    );
+    let cleaned: Vec<u8> = input
+        .trim()
         .bytes()
         .filter(|&b| b != b'\n' && b != b'\r')
         .collect();
-    if bytes.len() % 4 != 0 {
-        return Err(eyre::eyre!("invalid base64 length"));
-    }
-
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    for chunk in bytes.chunks(4) {
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        let c = val(chunk[2])?;
-        let d = val(chunk[3])?;
-
-        out.push((a << 2) | (b >> 4));
-        if chunk[2] != b'=' {
-            out.push((b << 4) | (c >> 2));
-        }
-        if chunk[3] != b'=' {
-            out.push((c << 6) | d);
-        }
-    }
-    Ok(out)
+    LENIENT
+        .decode(&cleaned)
+        .map_err(|e| eyre::eyre!("invalid base64: {e}"))
 }
 
 /// AES-256-CBC decrypt in place (PKCS7 padding NOT removed).
@@ -461,6 +396,74 @@ async fn handle_webhook(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
+    webhook_event(
+        state.encrypt_key.as_deref(),
+        state.verification_token.as_deref(),
+        headers,
+        body,
+        |event| async move {
+            match state.inbound_tx.send(event).await {
+                Ok(()) => "ok".into_response(),
+                Err(_) => axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        },
+    )
+    .await
+}
+
+/// Verify and decrypt a serve-owned callback before handing it to the bound Chat.
+/// The HTTP acknowledgment waits for admission, independently of model completion.
+pub async fn signed_webhook<F, Fut>(
+    encrypt_key: &str,
+    verification_token: &str,
+    headers: axum::http::HeaderMap,
+    body: String,
+    dispatch: F,
+) -> axum::response::Response
+where
+    F: FnOnce(serde_json::Value) -> Fut,
+    Fut: std::future::Future<Output = axum::response::Response>,
+{
+    use axum::response::IntoResponse;
+    if encrypt_key.is_empty() || verification_token.is_empty() {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    webhook_event(
+        Some(encrypt_key),
+        Some(verification_token),
+        headers,
+        body,
+        dispatch,
+    )
+    .await
+}
+
+fn url_verification(event: &serde_json::Value) -> bool {
+    event["type"].as_str() == Some("url_verification")
+}
+
+fn challenge_response(event: &serde_json::Value) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match event["challenge"].as_str().filter(|s| !s.is_empty()) {
+        Some(challenge) => {
+            axum::Json(serde_json::json!({ "challenge": challenge })).into_response()
+        }
+        None => axum::http::StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+async fn webhook_event<F, Fut>(
+    encrypt_key: Option<&str>,
+    verification_token: Option<&str>,
+    headers: axum::http::HeaderMap,
+    body: String,
+    dispatch: F,
+) -> axum::response::Response
+where
+    F: FnOnce(serde_json::Value) -> Fut,
+    Fut: std::future::Future<Output = axum::response::Response>,
+{
+    use axum::response::IntoResponse;
     // Try to parse the body as JSON
     let body_json: serde_json::Value = match serde_json::from_str(&body) {
         Ok(v) => v,
@@ -474,20 +477,10 @@ async fn handle_webhook(
         }
     };
 
-    // Plaintext url_verification challenge — answer before requiring the
-    // event-signature headers, since Lark's setup probe may arrive without
-    // them. Encrypted url_verification (with `encrypt` field) is handled
-    // after signature verification + decryption below. See codex review on
-    // PR #1163.
-    let is_plaintext_url_verification = body_json.get("encrypt").is_none()
-        && body_json.get("type").and_then(|v| v.as_str()) == Some("url_verification");
+    let is_plaintext_url_verification =
+        body_json.get("encrypt").is_none() && url_verification(&body_json);
 
-    // Signature verification: fail-closed when encrypt_key is set (#862).
-    // Skipped for plaintext url_verification (handled above).
-    //
-    // NB: nested `if let` instead of `if let ... && condition` let-chain
-    // — workspace MSRV is 1.85.0 and let-chains stabilized in Rust 1.88.
-    if let Some(ref ek) = state.encrypt_key {
+    if let Some(ek) = encrypt_key {
         if !is_plaintext_url_verification {
             let timestamp = headers
                 .get("X-Lark-Request-Timestamp")
@@ -503,6 +496,25 @@ async fn handle_webhook(
                 .unwrap_or("");
 
             if timestamp.is_empty() || nonce.is_empty() || expected_sig.is_empty() {
+                // Feishu can register a callback before sending signed events.
+                // Only an authenticated challenge can leave this branch with a 200.
+                if let (None, Some(cipher), Some(token)) = (
+                    headers.get("X-Lark-Signature"),
+                    body_json["encrypt"].as_str(),
+                    verification_token.filter(|t| !t.is_empty()),
+                ) {
+                    let setup = decrypt_lark_event(ek, cipher)
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+                    if let Some(event) = setup.filter(|event| {
+                        url_verification(event)
+                            && event["token"].as_str().is_some_and(|actual| {
+                                constant_time_eq(actual.as_bytes(), token.as_bytes())
+                            })
+                    }) {
+                        return challenge_response(&event);
+                    }
+                }
                 warn!(
                     has_timestamp = !timestamp.is_empty(),
                     has_nonce = !nonce.is_empty(),
@@ -560,7 +572,7 @@ async fn handle_webhook(
 
     // Decrypt if encrypted
     let event_json = if let Some(encrypt_str) = body_json.get("encrypt").and_then(|v| v.as_str()) {
-        if let Some(ref ek) = state.encrypt_key {
+        if let Some(ek) = encrypt_key {
             match decrypt_lark_event(ek, encrypt_str) {
                 Ok(decrypted) => match serde_json::from_str(&decrypted) {
                     Ok(v) => v,
@@ -594,23 +606,13 @@ async fn handle_webhook(
         body_json
     };
 
-    // Handle url_verification challenge
-    if event_json.get("type").and_then(|v| v.as_str()) == Some("url_verification") {
-        let challenge = event_json
-            .get("challenge")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        info!("Feishu webhook: url_verification challenge received");
-        return axum::Json(serde_json::json!({"challenge": challenge})).into_response();
-    }
-
     // Verification token check (for non-encrypted plaintext events, and
     // decrypted encrypted events). The token arrives top-level on v1.0
     // shapes and url_verification probes, at `header.token` on v2.0
     // envelopes — accept either. On an armed channel a MISSING or empty
     // token is refused exactly like a wrong one (#2756): absent must not
     // mean verified.
-    if let Some(ref vt) = state.verification_token {
+    if let Some(vt) = verification_token {
         let event_token = event_json
             .get("token")
             .or_else(|| event_json.pointer("/header/token"))
@@ -626,10 +628,10 @@ async fn handle_webhook(
         }
     }
 
-    // Forward event to the channel for processing
-    let _ = state.inbound_tx.send(event_json).await;
-
-    "ok".into_response()
+    if url_verification(&event_json) {
+        return challenge_response(&event_json);
+    }
+    dispatch(event_json).await
 }
 
 pub struct FeishuChannel {
@@ -686,6 +688,67 @@ impl FeishuChannel {
         }
     }
 
+    /// The HTTP client used by a serve-owned bot. Its caller supplies the Open API
+    /// root so the same transport can be exercised against a local Feishu service.
+    pub fn serve_bot(app_id: &str, secret: &str, api: &str) -> Self {
+        let mut channel = Self::new(
+            app_id,
+            secret,
+            Vec::new(),
+            Arc::new(AtomicBool::new(false)),
+            "cn",
+            PathBuf::new(),
+        );
+        channel.base_url = api.to_owned();
+        channel
+    }
+
+    pub async fn bot_open_id(&self) -> Result<String> {
+        let response: serde_json::Value = self
+            .http
+            .get(format!("{}/bot/v3/info", self.base_url))
+            .bearer_auth(self.get_token().await?)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        response["bot"]["open_id"]
+            .as_str()
+            .filter(|id| response["code"] == 0 && provider_id(id, "ou_"))
+            .map(str::to_owned)
+            .ok_or_else(|| eyre::eyre!("Feishu bot identity unavailable"))
+    }
+
+    /// A confirmed message has an id. An explicit refusal returns false and
+    /// an ambiguous response or lost connection returns an error.
+    pub async fn send_text_to_chat(&self, chat_id: &str, text: &str) -> Result<bool> {
+        let content = serde_json::json!({ "text": text }).to_string();
+        let response = self.post_message(chat_id, "text", &content).await?;
+        let received = response["data"]["message_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty());
+        match response["code"].as_i64() {
+            Some(0) if received => Ok(true),
+            Some(code) if code != 0 => Ok(false),
+            _ => eyre::bail!("Feishu did not confirm the message"),
+        }
+    }
+
+    /// A Feishu reply is confirmed only when the platform returns its new message id.
+    pub async fn reply_text(&self, parent: &str, text: &str) -> Result<()> {
+        self.reply_group_text(parent, text, false).await
+    }
+
+    pub async fn reply_group_text(&self, parent: &str, text: &str, in_thread: bool) -> Result<()> {
+        let content = serde_json::json!({ "text": text }).to_string();
+        self.reply_message_returning_id(parent, "text", &content, in_thread)
+            .await?
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| eyre::eyre!("Feishu did not confirm the reply"))?;
+        Ok(())
+    }
+
     /// Set mode: "ws" for WebSocket, "webhook" for HTTP webhook.
     pub fn with_mode(mut self, mode: &str) -> Self {
         self.mode = mode.to_string();
@@ -715,21 +778,6 @@ impl FeishuChannel {
 
     fn check_allowed(&self, sender_id: &str) -> bool {
         self.allowed_senders.is_empty() || self.allowed_senders.contains(sender_id)
-    }
-
-    /// Build a TLS connector for the WebSocket connection.
-    fn make_tls_connector() -> Result<tokio_tungstenite::Connector> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut root_store = rustls::RootCertStore::empty();
-        for cert in rustls_native_certs::load_native_certs().certs {
-            root_store.add(cert).ok();
-        }
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .wrap_err("Feishu: failed to configure TLS")?
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        Ok(tokio_tungstenite::Connector::Rustls(Arc::new(config)))
     }
 
     /// Get or refresh tenant access token.
@@ -869,35 +917,26 @@ impl FeishuChannel {
         .await
     }
 
-    /// Upload an image and return the image_key.
-    async fn upload_image(&self, file_path: &str) -> Result<String> {
+    async fn upload_multipart(
+        &self,
+        endpoint: &str,
+        form: reqwest::multipart::Form,
+        key_field: &str,
+        kind: &str,
+    ) -> Result<String> {
         let token = self.get_token().await?;
-        let data = std::fs::read(file_path).wrap_err("failed to read image file")?;
-        let filename = std::path::Path::new(file_path)
-            .file_name()
-            .map(|f| f.to_string_lossy().to_string())
-            .unwrap_or_else(|| "image.png".to_string());
-
-        let part = reqwest::multipart::Part::bytes(data)
-            .file_name(filename)
-            .mime_str("application/octet-stream")?;
-        let form = reqwest::multipart::Form::new()
-            .text("image_type", "message")
-            .part("image", part);
-
         let resp: serde_json::Value = self
             .http
-            .post(format!("{}/im/v1/images", self.base_url))
+            .post(format!("{}{endpoint}", self.base_url))
             .header("Authorization", format!("Bearer {token}"))
             .multipart(form)
             .send()
             .await
-            .wrap_err("failed to upload image to Feishu")?
+            .wrap_err_with(|| format!("failed to upload {kind} to Feishu"))?
             .json()
             .await?;
-
         resp.get("data")
-            .and_then(|d| d.get("image_key"))
+            .and_then(|d| d.get(key_field))
             .and_then(|v| v.as_str())
             .map(String::from)
             .ok_or_else(|| {
@@ -905,19 +944,34 @@ impl FeishuChannel {
                     .get("msg")
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown");
-                eyre::eyre!("Feishu image upload error: {msg}")
+                eyre::eyre!("Feishu {kind} upload error: {msg}")
             })
+    }
+
+    /// Upload an image and return the image_key.
+    async fn upload_image(&self, file_path: &str) -> Result<String> {
+        let data = std::fs::read(file_path).wrap_err("failed to read image file")?;
+        let filename = std::path::Path::new(file_path)
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_else(|| "image.png".to_string());
+        let part = reqwest::multipart::Part::bytes(data)
+            .file_name(filename)
+            .mime_str("application/octet-stream")?;
+        let form = reqwest::multipart::Form::new()
+            .text("image_type", "message")
+            .part("image", part);
+        self.upload_multipart("/im/v1/images", form, "image_key", "image")
+            .await
     }
 
     /// Upload a file and return the file_key.
     async fn upload_file(&self, file_path: &str) -> Result<String> {
-        let token = self.get_token().await?;
         let data = std::fs::read(file_path).wrap_err("failed to read file")?;
         let filename = std::path::Path::new(file_path)
             .file_name()
             .map(|f| f.to_string_lossy().to_string())
             .unwrap_or_else(|| "file".to_string());
-
         let part = reqwest::multipart::Part::bytes(data)
             .file_name(filename.clone())
             .mime_str("application/octet-stream")?;
@@ -925,45 +979,38 @@ impl FeishuChannel {
             .text("file_type", "stream")
             .text("file_name", filename)
             .part("file", part);
-
-        let resp: serde_json::Value = self
-            .http
-            .post(format!("{}/im/v1/files", self.base_url))
-            .header("Authorization", format!("Bearer {token}"))
-            .multipart(form)
-            .send()
+        self.upload_multipart("/im/v1/files", form, "file_key", "file")
             .await
-            .wrap_err("failed to upload file to Feishu")?
-            .json()
-            .await?;
-
-        resp.get("data")
-            .and_then(|d| d.get("file_key"))
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .ok_or_else(|| {
-                let msg = resp
-                    .get("msg")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                eyre::eyre!("Feishu file upload error: {msg}")
-            })
     }
 
-    /// Send a typed message via Feishu REST API.
-    async fn send_message(&self, chat_id: &str, msg_type: &str, content: &str) -> Result<()> {
-        self.send_message_returning_id(chat_id, msg_type, content)
-            .await?;
-        Ok(())
+    fn check_feishu_ok(resp: &serde_json::Value, action: &str) -> bool {
+        if resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1) != 0 {
+            let err_msg = resp
+                .get("msg")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            warn!("Feishu {action} error: {err_msg}");
+            return false;
+        }
+        true
     }
 
-    /// Send a message and return its message_id from the API response.
-    async fn send_message_returning_id(
+    fn extract_message_id(resp: &serde_json::Value, action: &str) -> Option<String> {
+        Self::check_feishu_ok(resp, action).then(|| {
+            // Extract message_id from response: { "data": { "message_id": "om_..." } }
+            resp.get("data")
+                .and_then(|d| d.get("message_id"))
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        })?
+    }
+
+    async fn post_message(
         &self,
         chat_id: &str,
         msg_type: &str,
         content: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<serde_json::Value> {
         let token = self.get_token().await?;
         let id_type = Self::receive_id_type(chat_id);
 
@@ -988,24 +1035,25 @@ impl FeishuChannel {
             .json()
             .await?;
 
-        let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if code != 0 {
-            let err_msg = resp
-                .get("msg")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            warn!("Feishu send error: {err_msg}");
-            return Ok(None);
-        }
+        Ok(resp)
+    }
 
-        // Extract message_id from response: { "data": { "message_id": "om_..." } }
-        let message_id = resp
-            .get("data")
-            .and_then(|d| d.get("message_id"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+    /// Send a typed message via Feishu REST API.
+    async fn send_message(&self, chat_id: &str, msg_type: &str, content: &str) -> Result<()> {
+        self.send_message_returning_id(chat_id, msg_type, content)
+            .await?;
+        Ok(())
+    }
 
-        Ok(message_id)
+    /// Send a message and return its message_id from the API response.
+    async fn send_message_returning_id(
+        &self,
+        chat_id: &str,
+        msg_type: &str,
+        content: &str,
+    ) -> Result<Option<String>> {
+        let resp = self.post_message(chat_id, msg_type, content).await?;
+        Ok(Self::extract_message_id(&resp, "send"))
     }
 
     /// Reply to a specific message via Feishu's reply API.
@@ -1015,7 +1063,7 @@ impl FeishuChannel {
         msg_type: &str,
         content: &str,
     ) -> Result<()> {
-        self.reply_message_returning_id(parent_message_id, msg_type, content)
+        self.reply_message_returning_id(parent_message_id, msg_type, content, false)
             .await?;
         Ok(())
     }
@@ -1026,13 +1074,17 @@ impl FeishuChannel {
         parent_message_id: &str,
         msg_type: &str,
         content: &str,
+        in_thread: bool,
     ) -> Result<Option<String>> {
         let token = self.get_token().await?;
 
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "msg_type": msg_type,
             "content": content,
         });
+        if in_thread {
+            body["reply_in_thread"] = serde_json::json!(true);
+        }
 
         let resp: serde_json::Value = self
             .http
@@ -1046,26 +1098,11 @@ impl FeishuChannel {
             .send()
             .await
             .wrap_err("failed to reply Feishu message")?
+            .error_for_status()?
             .json()
             .await?;
 
-        let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if code != 0 {
-            let err_msg = resp
-                .get("msg")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            warn!("Feishu reply error: {err_msg}");
-            return Ok(None);
-        }
-
-        let message_id = resp
-            .get("data")
-            .and_then(|d| d.get("message_id"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        Ok(message_id)
+        Ok(Self::extract_message_id(&resp, "reply"))
     }
 
     /// Determine receive_id_type from chat_id prefix.
@@ -1136,102 +1173,42 @@ impl FeishuChannel {
         let mut content = String::new();
         let mut media = Vec::new();
 
-        match msg_type {
+        let json_str = |field: &str| {
+            content_json
+                .as_ref()
+                .and_then(|v| v.get(field))
+                .and_then(|v| v.as_str())
+        };
+        let media_spec: Option<(&str, &str, String, &str)> = match msg_type {
             "text" => {
-                content = content_json
-                    .as_ref()
-                    .and_then(|v| v.get("text"))
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                content = json_str("text").unwrap_or("").to_string();
+                None
             }
-            "image" => {
-                if let Some(key) = content_json
-                    .as_ref()
-                    .and_then(|v| v.get("image_key"))
-                    .and_then(|v| v.as_str())
-                {
-                    match self
-                        .download_feishu_media(message_id, key, "image", ".png")
-                        .await
-                    {
-                        Ok(path) => media.push(path.display().to_string()),
-                        Err(e) => warn!("failed to download Feishu image: {e}"),
-                    }
-                }
-            }
+            "image" => Some(("image_key", "image", ".png".into(), "image")),
             "file" => {
-                let file_key = content_json
-                    .as_ref()
-                    .and_then(|v| v.get("file_key"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let file_name = content_json
-                    .as_ref()
-                    .and_then(|v| v.get("file_name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if !file_key.is_empty() {
-                    let ext = std::path::Path::new(file_name)
-                        .extension()
-                        .map(|e| format!(".{}", e.to_string_lossy()))
-                        .unwrap_or_default();
-                    match self
-                        .download_feishu_media(message_id, file_key, "file", &ext)
-                        .await
-                    {
-                        Ok(path) => media.push(path.display().to_string()),
-                        Err(e) => warn!("failed to download Feishu file: {e}"),
-                    }
-                }
+                let ext = std::path::Path::new(json_str("file_name").unwrap_or(""))
+                    .extension()
+                    .map(|e| format!(".{}", e.to_string_lossy()))
+                    .unwrap_or_default();
+                Some(("file_key", "file", ext, "file"))
             }
-            "audio" => {
-                if let Some(key) = content_json
-                    .as_ref()
-                    .and_then(|v| v.get("file_key"))
-                    .and_then(|v| v.as_str())
-                {
-                    match self
-                        .download_feishu_media(message_id, key, "file", ".ogg")
-                        .await
-                    {
-                        Ok(path) => media.push(path.display().to_string()),
-                        Err(e) => warn!("failed to download Feishu audio: {e}"),
-                    }
-                }
-            }
-            "media" => {
-                if let Some(key) = content_json
-                    .as_ref()
-                    .and_then(|v| v.get("file_key"))
-                    .and_then(|v| v.as_str())
-                {
-                    match self
-                        .download_feishu_media(message_id, key, "file", ".mp4")
-                        .await
-                    {
-                        Ok(path) => media.push(path.display().to_string()),
-                        Err(e) => warn!("failed to download Feishu video: {e}"),
-                    }
-                }
-            }
-            "sticker" => {
-                if let Some(key) = content_json
-                    .as_ref()
-                    .and_then(|v| v.get("file_key"))
-                    .and_then(|v| v.as_str())
-                {
-                    match self
-                        .download_feishu_media(message_id, key, "file", ".png")
-                        .await
-                    {
-                        Ok(path) => media.push(path.display().to_string()),
-                        Err(e) => warn!("failed to download Feishu sticker: {e}"),
-                    }
-                }
-            }
+            "audio" => Some(("file_key", "file", ".ogg".into(), "audio")),
+            "media" => Some(("file_key", "file", ".mp4".into(), "video")),
+            "sticker" => Some(("file_key", "file", ".png".into(), "sticker")),
             _ => {
                 content = format!("[{msg_type} message]");
+                None
+            }
+        };
+        if let Some((key_field, res_type, ext, label)) = media_spec {
+            if let Some(key) = json_str(key_field).filter(|k| !k.is_empty()) {
+                match self
+                    .download_feishu_media(message_id, key, res_type, &ext)
+                    .await
+                {
+                    Ok(path) => media.push(path.display().to_string()),
+                    Err(e) => warn!("failed to download Feishu {label}: {e}"),
+                }
             }
         }
 
@@ -1300,7 +1277,7 @@ impl FeishuChannel {
                 })
                 .unwrap_or(0);
 
-            let connector = match Self::make_tls_connector() {
+            let connector = match crate::channel_shared::make_tls_connector("Feishu") {
                 Ok(c) => c,
                 Err(e) => {
                     error!("Feishu: failed to create TLS connector: {e}");
@@ -1628,7 +1605,7 @@ impl Channel for FeishuChannel {
         });
         let card_str = card.to_string();
         if let Some(parent_id) = msg.reply_to.as_deref() {
-            self.reply_message_returning_id(parent_id, "interactive", &card_str)
+            self.reply_message_returning_id(parent_id, "interactive", &card_str, false)
                 .await
         } else {
             self.send_message_returning_id(&msg.chat_id, "interactive", &card_str)
@@ -1668,14 +1645,7 @@ impl Channel for FeishuChannel {
             .json()
             .await?;
 
-        let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if code != 0 {
-            let err_msg = resp
-                .get("msg")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            warn!("Feishu edit error: {err_msg}");
-        }
+        Self::check_feishu_ok(&resp, "edit");
         Ok(())
     }
 
@@ -1692,427 +1662,7 @@ impl Channel for FeishuChannel {
             .json()
             .await?;
 
-        let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if code != 0 {
-            let err_msg = resp
-                .get("msg")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            warn!("Feishu delete error: {err_msg}");
-        }
+        Self::check_feishu_ok(&resp, "delete");
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct MockFeishuRequest {
-        method: String,
-        path: String,
-        body: String,
-    }
-
-    #[derive(Clone, Default)]
-    struct MockFeishuState {
-        requests: Arc<tokio::sync::Mutex<Vec<MockFeishuRequest>>>,
-    }
-
-    async fn mock_feishu_handler(
-        axum::extract::State(state): axum::extract::State<MockFeishuState>,
-        method: axum::http::Method,
-        uri: axum::http::Uri,
-        body: axum::body::Bytes,
-    ) -> axum::Json<serde_json::Value> {
-        state.requests.lock().await.push(MockFeishuRequest {
-            method: method.to_string(),
-            path: uri.path().to_string(),
-            body: String::from_utf8_lossy(&body).into_owned(),
-        });
-
-        if uri.path() == "/auth/v3/tenant_access_token/internal" {
-            return axum::Json(serde_json::json!({
-                "code": 0,
-                "tenant_access_token": "mock-tenant-token"
-            }));
-        }
-
-        if uri.path().ends_with("/reply") {
-            return axum::Json(serde_json::json!({
-                "code": 0,
-                "data": { "message_id": "om_reply_child" }
-            }));
-        }
-
-        axum::Json(serde_json::json!({
-            "code": 0,
-            "data": { "message_id": "om_unthreaded_child" }
-        }))
-    }
-
-    async fn spawn_mock_feishu_server() -> (String, MockFeishuState) {
-        let state = MockFeishuState::default();
-        let app = axum::Router::new()
-            .fallback(mock_feishu_handler)
-            .with_state(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind mock Feishu server");
-        let addr = listener.local_addr().expect("mock server local address");
-
-        tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("mock Feishu server should run");
-        });
-
-        (format!("http://{addr}"), state)
-    }
-
-    fn make_channel(allowed: Vec<&str>) -> FeishuChannel {
-        make_channel_with_region(allowed, "cn")
-    }
-
-    fn make_channel_with_region(allowed: Vec<&str>, region: &str) -> FeishuChannel {
-        FeishuChannel {
-            app_id: "test_id".into(),
-            app_secret: "test_secret".into(),
-            base_url: base_url_for_region(region),
-            domain: domain_for_region(region),
-            allowed_senders: allowed.into_iter().map(String::from).collect(),
-            shutdown: Arc::new(AtomicBool::new(false)),
-            http: Client::new(),
-            media_dir: PathBuf::from("/tmp/test-feishu-media"),
-            token_cache: Arc::new(tokio::sync::Mutex::new(None)),
-            dedup: MessageDedup::new(),
-            mode: "ws".into(),
-            webhook_port: 9321,
-            encrypt_key: None,
-            verification_token: None,
-        }
-    }
-
-    /// R-14: the token-cache lock must not be held across the HTTP fetch, or a
-    /// stalled/slow token endpoint parks every caller waiting on the cache.
-    /// The mock only answers once TWO requests are concurrently in flight, so
-    /// a lock-holding implementation deadlocks and hits the outer timeout.
-    #[tokio::test]
-    async fn token_fetch_runs_concurrently_without_holding_cache_lock() {
-        let barrier = Arc::new(tokio::sync::Barrier::new(2));
-        let handler_barrier = Arc::clone(&barrier);
-        let app = axum::Router::new().route(
-            "/open-apis/auth/v3/tenant_access_token/internal",
-            axum::routing::post(move || {
-                let barrier = Arc::clone(&handler_barrier);
-                async move {
-                    barrier.wait().await;
-                    axum::Json(serde_json::json!({
-                        "code": 0,
-                        "tenant_access_token": "mock-tenant-token"
-                    }))
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind barrier server");
-        let addr = listener.local_addr().expect("local address");
-        tokio::spawn(async move {
-            axum::serve(listener, app)
-                .await
-                .expect("barrier server should run");
-        });
-
-        let ch = Arc::new(FeishuChannel {
-            base_url: format!("http://{addr}/open-apis"),
-            ..make_channel(vec![])
-        });
-        let ch2 = Arc::clone(&ch);
-
-        let result = tokio::time::timeout(Duration::from_secs(10), async move {
-            tokio::join!(ch.get_token(), ch2.get_token())
-        })
-        .await
-        .expect("concurrent token fetches must complete, not deadlock on the cache lock");
-        assert!(result.0.is_ok(), "first fetch failed: {:?}", result.0);
-        assert!(result.1.is_ok(), "second fetch failed: {:?}", result.1);
-    }
-
-    #[tokio::test]
-    async fn should_use_reply_endpoint_when_reply_to_present() {
-        let (base_url, state) = spawn_mock_feishu_server().await;
-        let mut ch = make_channel(vec![]);
-        ch.base_url = base_url;
-
-        let message_id = ch
-            .send_with_id(&OutboundMessage {
-                channel: "feishu".to_string(),
-                chat_id: "oc_chat1".to_string(),
-                content: "threaded assistant reply".to_string(),
-                reply_to: Some("om_parent_message".to_string()),
-                media: Vec::new(),
-                metadata: serde_json::json!({}),
-            })
-            .await
-            .expect("send threaded Feishu reply");
-
-        assert_eq!(message_id.as_deref(), Some("om_reply_child"));
-
-        let requests = state.requests.lock().await.clone();
-        assert!(
-            requests.iter().any(|req| {
-                req.method == "POST" && req.path == "/auth/v3/tenant_access_token/internal"
-            }),
-            "send_with_id must fetch a tenant token before posting"
-        );
-        let reply_request = requests
-            .iter()
-            .find(|req| {
-                req.method == "POST" && req.path == "/im/v1/messages/om_parent_message/reply"
-            })
-            .expect("reply_to must route through Feishu's reply endpoint");
-        assert!(
-            reply_request.body.contains("threaded assistant reply"),
-            "reply endpoint body should carry the outbound content"
-        );
-        assert!(
-            !requests
-                .iter()
-                .any(|req| req.method == "POST" && req.path == "/im/v1/messages"),
-            "reply_to must not use the unthreaded Feishu send endpoint"
-        );
-    }
-
-    // ---- Fail-closed signature verification regression tests (#862) ----
-    //
-    // Pre-fix, missing any of the three Lark signature headers silently
-    // skipped verification when an encrypt_key was configured. These tests
-    // pin the fail-closed contract: with a secret, ANY missing header
-    // returns 401 Unauthorized.
-
-    // ---- Replay protection: signature-timestamp freshness (#2773) ----
-    //
-    // The signature pins the timestamp but nothing consulted the clock, so
-    // a captured validly-signed event re-verified forever once the 60s
-    // message dedup expired. The contract now: timestamps outside the
-    // tolerance window (either direction — the Stripe norm) are refused
-    // with 403, and unparseable ones fail closed like a non-string token.
-
-    // ---- Verification token check regression tests (#2751, #2756) ----
-    //
-    // The plaintext-event token compare goes through the canonical
-    // constant-time helper. The armed-channel contract (#2756): a MISSING
-    // or empty token is refused exactly like a wrong one — a configured
-    // verification_token means credential-less events never forward. The
-    // unarmed-channel passthrough stays unchanged.
-
-    /// Mount the same one-route Router `start_webhook` serves and drive it
-    /// over a real TCP socket, so the status codes above are observed the
-    /// way Lark's push observes them (real HTTP framing, axum extractors,
-    /// handler, inbound forwarding).
-    async fn spawn_webhook_router(
-        encrypt_key: Option<&str>,
-        verification_token: Option<&str>,
-    ) -> (std::net::SocketAddr, mpsc::Receiver<serde_json::Value>) {
-        let (tx, rx) = mpsc::channel::<serde_json::Value>(8);
-        let state = WebhookState {
-            encrypt_key: encrypt_key.map(String::from),
-            verification_token: verification_token.map(String::from),
-            inbound_tx: tx,
-        };
-        let app = axum::Router::new()
-            .route("/webhook/event", axum::routing::post(handle_webhook))
-            .with_state(state);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.ok() });
-        (addr, rx)
-    }
-
-    async fn post_webhook_event(addr: std::net::SocketAddr, body: &str) -> u16 {
-        post_webhook_event_with_headers(addr, &[], body).await
-    }
-
-    async fn post_webhook_event_with_headers(
-        addr: std::net::SocketAddr,
-        headers: &[(&str, &str)],
-        body: &str,
-    ) -> u16 {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut extra_headers = String::new();
-        for (name, value) in headers {
-            extra_headers.push_str(&format!("{name}: {value}\r\n"));
-        }
-        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let request = format!(
-            "POST /webhook/event HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n\
-             {extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).await.unwrap();
-        let head = String::from_utf8_lossy(&response);
-        head.split_whitespace()
-            .nth(1)
-            .and_then(|code| code.parse().ok())
-            .unwrap_or_else(|| panic!("no status line in response: {head}"))
-    }
-
-    #[tokio::test]
-    async fn feishu_webhook_http_path_enforces_armed_token_over_real_tcp() {
-        let event_without_token = r#"{"type":"event_callback","event":{}}"#;
-
-        // Armed channel: the credential-less push is refused on the wire and
-        // nothing reaches the inbound bus (#2756's fail-open, before/after).
-        let (addr, mut rx) = spawn_webhook_router(None, Some("octos-vt-secret")).await;
-        assert_eq!(post_webhook_event(addr, event_without_token).await, 403);
-        assert!(rx.try_recv().is_err(), "refused push must not forward");
-        let signed = r#"{"type":"event_callback","token":"octos-vt-secret","event":{}}"#;
-        assert_eq!(post_webhook_event(addr, signed).await, 200);
-        assert!(rx.try_recv().is_ok(), "verified push should forward");
-
-        // The v2.0 envelope Lark actually pushes (token at `header.token`)
-        // is accepted over the wire, and a credential-less v2 push is not.
-        let v2_unsigned =
-            r#"{"schema":"2.0","header":{"event_type":"im.message.receive_v1"},"event":{}}"#;
-        assert_eq!(post_webhook_event(addr, v2_unsigned).await, 403);
-        assert!(rx.try_recv().is_err(), "refused push must not forward");
-        let v2_signed = r#"{"schema":"2.0","header":{"event_type":"im.message.receive_v1","token":"octos-vt-secret"},"event":{}}"#;
-        assert_eq!(post_webhook_event(addr, v2_signed).await, 200);
-        assert!(rx.try_recv().is_ok(), "verified v2 push should forward");
-
-        // Unarmed channel: the passthrough contract is unchanged.
-        let (addr, mut rx) = spawn_webhook_router(None, None).await;
-        assert_eq!(post_webhook_event(addr, event_without_token).await, 200);
-        assert!(rx.try_recv().is_ok(), "unarmed channel should forward");
-    }
-
-    // ---- Empty encrypt_key normalization (#2772) ----
-    //
-    // `encrypt_key: ""` used to arm the channel: the signature gate verified
-    // against the publicly-known sha256("") and the AES-256-CBC decrypt path
-    // opened attacker-crafted ciphertext. The builder now treats the empty
-    // string as unconfigured, so the same push lands on the unarmed-channel
-    // refusal and nothing forwards.
-
-    /// Lark's event envelope: base64(IV ‖ AES-256-CBC(sha256(key), PKCS7)).
-    fn lark_encrypt(key: &str, plaintext: &str) -> String {
-        use aes::cipher::{BlockEncryptMut, KeyIvInit};
-        use base64::Engine as _;
-        use base64::engine::general_purpose::STANDARD as BASE64;
-        use cbc::cipher::block_padding::Pkcs7;
-        use sha2::{Digest, Sha256};
-
-        let key_hash: [u8; 32] = Sha256::digest(key.as_bytes()).into();
-        let iv = [0u8; 16]; // fixed test IV — the handler reads it from the payload
-        let encryptor = cbc::Encryptor::<aes::Aes256>::new((&key_hash).into(), (&iv).into());
-        let mut buf = iv.to_vec();
-        buf.extend_from_slice(&encryptor.encrypt_padded_vec_mut::<Pkcs7>(plaintext.as_bytes()));
-        BASE64.encode(buf)
-    }
-
-    #[tokio::test]
-    async fn feishu_webhook_empty_encrypt_key_no_longer_accepts_publicly_keyed_forgeries() {
-        // The exact builder chain the gateway adapter runs for an
-        // `encrypt_key: ""` config — pre-fix this armed the webhook (#2772).
-        let ch = FeishuChannel::new(
-            "id",
-            "secret",
-            vec![],
-            Arc::new(AtomicBool::new(false)),
-            "global",
-            PathBuf::from("/tmp"),
-        )
-        .with_encrypt_key(Some(String::new()));
-        let (addr, mut rx) = spawn_webhook_router(ch.encrypt_key.clone().as_deref(), None).await;
-
-        // A push forged entirely with the publicly-known sha256("") — valid
-        // signature, valid ciphertext. The pre-fix channel verified and
-        // decrypted it; an unarmed channel must refuse instead.
-        let timestamp = "1700000000";
-        let nonce = "nonce-abc";
-        let body = format!(
-            r#"{{"encrypt":"{}"}}"#,
-            lark_encrypt("", r#"{"type":"event_callback","event":{}}"#)
-        );
-        let signature = verify_signature(timestamp, nonce, "", &body);
-        let status = post_webhook_event_with_headers(
-            addr,
-            &[
-                ("X-Lark-Request-Timestamp", timestamp),
-                ("X-Lark-Request-Nonce", nonce),
-                ("X-Lark-Signature", &signature),
-            ],
-            &body,
-        )
-        .await;
-        assert_eq!(
-            status,
-            axum::http::StatusCode::BAD_REQUEST,
-            "empty-key config must not decrypt publicly-keyed ciphertext (#2772)"
-        );
-        assert!(rx.try_recv().is_err(), "refused push must not forward");
-    }
-
-    #[tokio::test]
-    async fn feishu_webhook_replayed_capture_is_refused_on_the_wire() {
-        // The production builder chain with a real encrypt_key, driven over
-        // a real TCP socket: the same capture — identical body and signature
-        // — is refused while stale and accepted re-signed fresh. That status
-        // flip is the replay window closing (#2773).
-        let ch = FeishuChannel::new(
-            "id",
-            "secret",
-            vec![],
-            Arc::new(AtomicBool::new(false)),
-            "global",
-            PathBuf::from("/tmp"),
-        )
-        .with_encrypt_key(Some("real-key".to_string()));
-        let (addr, mut rx) = spawn_webhook_router(ch.encrypt_key.clone().as_deref(), None).await;
-
-        let body = r#"{"type":"event_callback","event":{}}"#;
-
-        // A capture signed one second past the tolerance: pre-fix it
-        // verified and forwarded (200); now refused.
-        let stale = (Utc::now().timestamp() - WEBHOOK_TIMESTAMP_TOLERANCE_SECS - 1).to_string();
-        let stale_sig = verify_signature(&stale, "nonce-abc", "real-key", body);
-        assert_eq!(
-            post_webhook_event_with_headers(
-                addr,
-                &[
-                    ("X-Lark-Request-Timestamp", &stale),
-                    ("X-Lark-Request-Nonce", "nonce-abc"),
-                    ("X-Lark-Signature", &stale_sig),
-                ],
-                body,
-            )
-            .await,
-            403,
-            "replayed capture must be refused on the wire (#2773)"
-        );
-        assert!(rx.try_recv().is_err(), "replay must not forward");
-
-        // The same push re-signed with the current clock arrives fresh.
-        let fresh = Utc::now().timestamp().to_string();
-        let fresh_sig = verify_signature(&fresh, "nonce-abc", "real-key", body);
-        assert_eq!(
-            post_webhook_event_with_headers(
-                addr,
-                &[
-                    ("X-Lark-Request-Timestamp", &fresh),
-                    ("X-Lark-Request-Nonce", "nonce-abc"),
-                    ("X-Lark-Signature", &fresh_sig),
-                ],
-                body,
-            )
-            .await,
-            200,
-            "the same capture re-signed fresh must still be accepted"
-        );
-        assert!(rx.try_recv().is_ok(), "fresh push should forward");
     }
 }

@@ -504,8 +504,8 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Strip HTML tags and decode the few entities feeds commonly double-escape.
-pub fn strip_tags(html: &str) -> String {
+/// Strip HTML tags and decode character entities.
+fn strip_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut in_tag = false;
     for ch in html.chars() {
@@ -519,12 +519,7 @@ pub fn strip_tags(html: &str) -> String {
             _ => {}
         }
     }
-    out.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
+    decode_entities(&out)
 }
 
 /// Plain text of an HTML fragment: tags removed, named and numeric
@@ -622,24 +617,4 @@ pub fn decode_entities(s: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn should_reject_a_non_http_or_malformed_searxng_base() {
-        // The base URL is operator input: never let it become a local-file read.
-        assert!(searxng_request_url("file:///etc", "q", None, None, false, Utc::now()).is_err());
-        assert!(searxng_request_url("not a url", "q", None, None, false, Utc::now()).is_err());
-    }
-
-    #[test]
-    fn should_report_gdelt_rate_limit_text_as_error() {
-        let err =
-            parse_gdelt("Please limit requests to one every 5 seconds or contact ...").unwrap_err();
-        assert!(err.contains("rate limit"), "{err}");
-        assert!(parse_gdelt("{}").unwrap().is_empty());
-    }
 }

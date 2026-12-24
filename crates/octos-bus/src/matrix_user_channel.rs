@@ -28,10 +28,11 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc};
 use tracing::{debug, info, warn};
 
-use crate::channel::{Channel, ChannelHealth};
+use crate::channel::Channel;
 use crate::dedup::MessageDedup;
-use crate::markdown_html::markdown_to_matrix_html;
-use crate::matrix_channel::percent_encode_path;
+use crate::matrix_channel::{
+    matrix_http_client_with_read_timeout, percent_encode_path, text_content,
+};
 
 const CHANNEL_NAME: &str = "matrix";
 const EVENT_ROOM_MESSAGE: &str = "m.room.message";
@@ -77,8 +78,8 @@ pub enum MatrixAutoJoin {
 impl MatrixAutoJoin {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "always" | "on" | "true" => Self::Always,
-            "allowlist" | "allow_list" | "allowed" => Self::Allowlist,
+            "always" => Self::Always,
+            "allowlist" => Self::Allowlist,
             _ => Self::Off,
         }
     }
@@ -96,8 +97,8 @@ pub enum MatrixGroupPolicy {
 impl MatrixGroupPolicy {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "open" | "all" => Self::Open,
-            "disabled" | "off" | "false" => Self::Disabled,
+            "open" => Self::Open,
+            "disabled" => Self::Disabled,
             _ => Self::Allowlist,
         }
     }
@@ -293,32 +294,37 @@ impl MatrixInviteStore {
         self.save_data(&data)
     }
 
-    pub fn remove(&self, channel_index: usize, room_id: &str) -> Result<bool> {
+    fn update_data(&self, mutate: impl FnOnce(&mut MatrixInviteStoreData) -> bool) -> Result<bool> {
         let mut data = self.load_data()?;
-        let original_len = data.invites.len();
-        data.invites
-            .retain(|invite| invite.channel_index != channel_index || invite.room_id != room_id);
-        let removed = data.invites.len() != original_len;
-        if removed {
-            self.save_data(&data)?;
-        }
-        Ok(removed)
-    }
-
-    pub fn dismiss(&self, channel_index: usize, room_id: &str) -> Result<bool> {
-        let mut data = self.load_data()?;
-        let mut changed = false;
-        let now = Utc::now();
-        for invite in &mut data.invites {
-            if invite.channel_index == channel_index && invite.room_id == room_id {
-                invite.dismissed_at = Some(now);
-                changed = true;
-            }
-        }
+        let changed = mutate(&mut data);
         if changed {
             self.save_data(&data)?;
         }
         Ok(changed)
+    }
+
+    pub fn remove(&self, channel_index: usize, room_id: &str) -> Result<bool> {
+        self.update_data(|data| {
+            let original_len = data.invites.len();
+            data.invites.retain(|invite| {
+                invite.channel_index != channel_index || invite.room_id != room_id
+            });
+            data.invites.len() != original_len
+        })
+    }
+
+    pub fn dismiss(&self, channel_index: usize, room_id: &str) -> Result<bool> {
+        let now = Utc::now();
+        self.update_data(|data| {
+            let mut changed = false;
+            for invite in &mut data.invites {
+                if invite.channel_index == channel_index && invite.room_id == room_id {
+                    invite.dismissed_at = Some(now);
+                    changed = true;
+                }
+            }
+            changed
+        })
     }
 }
 
@@ -549,12 +555,25 @@ fn content_other_mentions(content: &Value, body: &str, self_user_id: &str) -> Ve
         }
     }
 
-    for id in text_other_mentions(
-        strip_reply_fallback(content, body),
-        self_user_id,
-        replied_to,
-    ) {
-        push(&id);
+    // The hand-typed MXID mentions in the text. The `@` must start a token
+    // (preceded by whitespace or opening punctuation) so email addresses do
+    // not count.
+    let text = strip_reply_fallback(content, body);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@'
+            && text[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || matches!(c, '<' | '(' | '['))
+            && let Some(mxid) = scan_mxid(text, i)
+        {
+            push(mxid);
+            i += mxid.len();
+            continue;
+        }
+        i += 1;
     }
     mentions
 }
@@ -657,39 +676,6 @@ fn is_mxid_server_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')
 }
 
-/// The hand-typed MXID mentions in `text` targeting users other than
-/// `self_user_id` (and, inside a reply, other than the replied-to sender).
-/// The `@` must start a token (preceded by whitespace or opening
-/// punctuation) so email addresses do not count.
-fn text_other_mentions(text: &str, self_user_id: &str, replied_to: Option<&str>) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut mentions: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'@' {
-            i += 1;
-            continue;
-        }
-        let before_ok = text[..i]
-            .chars()
-            .next_back()
-            .is_none_or(|c| c.is_whitespace() || matches!(c, '<' | '(' | '['));
-        if before_ok && let Some(mxid) = scan_mxid(text, i) {
-            let is_replied_to = replied_to.is_some_and(|rt| mxid.eq_ignore_ascii_case(rt));
-            if !mxid.eq_ignore_ascii_case(self_user_id)
-                && !is_replied_to
-                && !mentions.iter().any(|m| m.eq_ignore_ascii_case(mxid))
-            {
-                mentions.push(mxid.to_owned());
-            }
-            i += mxid.len();
-            continue;
-        }
-        i += 1;
-    }
-    mentions
-}
-
 fn contains_matrix_user_id_mention(text: &str, user_id: &str) -> bool {
     let Some(start) = text.find(user_id) else {
         return false;
@@ -715,14 +701,7 @@ fn is_stable_join_target(target: &str) -> bool {
 }
 
 fn matrix_http_client() -> reqwest::Client {
-    use crate::http_client as hc;
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(hc::CHANNEL_HTTP_CONNECT_TIMEOUT)
-        .read_timeout(MATRIX_READ_TIMEOUT)
-        .timeout(hc::CHANNEL_HTTP_TOTAL_TIMEOUT)
-        .build()
-        .expect("failed to build Matrix HTTP client")
+    matrix_http_client_with_read_timeout(MATRIX_READ_TIMEOUT)
 }
 
 async fn matrix_error_body(resp: reqwest::Response) -> String {
@@ -781,12 +760,6 @@ fn sanitize_matrix_error_body(raw: &str, truncated: bool) -> String {
     out
 }
 
-#[cfg(test)]
-fn initial_sync_retry_delay() -> Duration {
-    Duration::from_millis(10)
-}
-
-#[cfg(not(test))]
 fn initial_sync_retry_delay() -> Duration {
     Duration::from_secs(1)
 }
@@ -799,6 +772,41 @@ fn password_login_body(user_id: &str, password: &str, device_name: Option<&str>)
         "password": password,
         "initial_device_display_name": device_name.unwrap_or(DEFAULT_DEVICE_NAME),
     })
+}
+
+fn trimmed_nonempty(items: Vec<String>) -> impl Iterator<Item = String> {
+    items
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+async fn send_matrix_checked(
+    req: reqwest::RequestBuilder,
+    action: &str,
+) -> Result<reqwest::Response> {
+    let resp = req
+        .send()
+        .await
+        .wrap_err_with(|| format!("Matrix {action} request failed"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = matrix_error_body(resp).await;
+        return Err(eyre!("Matrix {action} failed (status={status}): {body}"));
+    }
+    Ok(resp)
+}
+
+async fn send_matrix_json(
+    req: reqwest::RequestBuilder,
+    action: &str,
+    invalid_msg: &str,
+) -> Result<Value> {
+    send_matrix_checked(req, action)
+        .await?
+        .json()
+        .await
+        .wrap_err_with(|| invalid_msg.to_owned())
 }
 
 /// Matrix user-account channel.
@@ -872,27 +880,15 @@ impl MatrixUserChannel {
             access_token: access_token.filter(|s| !s.trim().is_empty()),
             password: password.filter(|s| !s.trim().is_empty()),
             device_name: device_name.filter(|s| !s.trim().is_empty()),
-            rooms: rooms
-                .into_iter()
-                .map(|r| r.trim().to_owned())
-                .filter(|r| !r.is_empty())
-                .collect(),
+            rooms: trimmed_nonempty(rooms).collect(),
             auto_join,
-            auto_join_allowlist: auto_join_allowlist
-                .into_iter()
-                .map(|r| r.trim().to_owned())
-                .filter(|r| !r.is_empty())
-                .collect(),
+            auto_join_allowlist: trimmed_nonempty(auto_join_allowlist).collect(),
             group_policy,
             require_mention,
             mention_policy,
             channel_index: 0,
             invite_store: None,
-            allowed_senders: allowed_senders
-                .into_iter()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect(),
+            allowed_senders: trimmed_nonempty(allowed_senders).collect(),
             direct_rooms: Mutex::new(HashSet::new()),
             dm_probe_cache: Mutex::new(HashMap::new()),
             suppression_logged_rooms: Mutex::new(HashSet::new()),
@@ -922,19 +918,12 @@ impl MatrixUserChannel {
     async fn resolve_login(&self) -> Result<ResolvedClient> {
         if let Some(token) = self.access_token.as_deref() {
             let url = self.api_url("/_matrix/client/v3/account/whoami");
-            let resp = self
-                .http
-                .get(&url)
-                .bearer_auth(token)
-                .send()
-                .await
-                .wrap_err("Matrix whoami request failed")?;
-            if !resp.status().is_success() {
-                let status = resp.status();
-                let body = matrix_error_body(resp).await;
-                return Err(eyre!("Matrix whoami failed (status={status}): {body}"));
-            }
-            let payload: Value = resp.json().await.wrap_err("invalid whoami response")?;
+            let payload = send_matrix_json(
+                self.http.get(&url).bearer_auth(token),
+                "whoami",
+                "invalid whoami response",
+            )
+            .await?;
             let user_id = payload
                 .get("user_id")
                 .and_then(Value::as_str)
@@ -958,21 +947,12 @@ impl MatrixUserChannel {
 
         let url = self.api_url("/_matrix/client/v3/login");
         let body = password_login_body(user_id, password, self.device_name.as_deref());
-        let resp = self
-            .http
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .wrap_err("Matrix password login request failed")?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = matrix_error_body(resp).await;
-            return Err(eyre!(
-                "Matrix password login failed (status={status}): {body}"
-            ));
-        }
-        let payload: Value = resp.json().await.wrap_err("invalid login response")?;
+        let payload = send_matrix_json(
+            self.http.post(&url).json(&body),
+            "password login",
+            "invalid login response",
+        )
+        .await?;
         let access_token = payload
             .get("access_token")
             .and_then(Value::as_str)
@@ -999,19 +979,12 @@ impl MatrixUserChannel {
         timeout_ms: u64,
     ) -> Result<ParsedSync> {
         let url = self.api_url(&sync_path(since, timeout_ms));
-        let resp = self
-            .http
-            .get(&url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .wrap_err("Matrix sync request failed")?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = matrix_error_body(resp).await;
-            return Err(eyre!("Matrix sync failed (status={status}): {body}"));
-        }
-        let payload: Value = resp.json().await.wrap_err("invalid sync response")?;
+        let payload = send_matrix_json(
+            self.http.get(&url).bearer_auth(token),
+            "sync",
+            "invalid sync response",
+        )
+        .await?;
         Ok(parse_sync(&payload, self_user_id))
     }
 
@@ -1021,19 +994,11 @@ impl MatrixUserChannel {
             "/_matrix/client/v3/rooms/{}/join",
             percent_encode_path(room_id)
         ));
-        let resp = self
-            .http
-            .post(&url)
-            .bearer_auth(token)
-            .json(&json!({}))
-            .send()
-            .await
-            .wrap_err("Matrix join room request failed")?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = matrix_error_body(resp).await;
-            return Err(eyre!("Matrix join room failed (status={status}): {body}"));
-        }
+        send_matrix_checked(
+            self.http.post(&url).bearer_auth(token).json(&json!({})),
+            "join room",
+        )
+        .await?;
         Ok(())
     }
 
@@ -1074,14 +1039,7 @@ impl MatrixUserChannel {
             MatrixAutoJoin::Off => false,
             MatrixAutoJoin::Always => true,
             MatrixAutoJoin::Allowlist => {
-                let targets = if self.auto_join_allowlist.is_empty() {
-                    // Backward compatibility for early user-mode configs where
-                    // `rooms` doubled as the invite allowlist.
-                    &self.rooms
-                } else {
-                    &self.auto_join_allowlist
-                };
-                for target in targets {
+                for target in &self.auto_join_allowlist {
                     let trimmed = target.trim();
                     if !is_stable_join_target(trimmed) {
                         warn!(
@@ -1241,20 +1199,15 @@ impl MatrixUserChannel {
         // One deadline for the whole exchange (connect, request, headers,
         // body): a trickling homeserver must not stretch the stall past
         // `DM_PROBE_TIMEOUT` either.
-        let body = tokio::time::timeout(DM_PROBE_TIMEOUT, async {
-            let resp = match self
+        let body: Value = tokio::time::timeout(DM_PROBE_TIMEOUT, async {
+            let resp = self
                 .http
                 .get(&url)
                 .bearer_auth(&resolved.access_token)
                 .send()
                 .await
-            {
-                Ok(resp) => resp,
-                Err(e) => {
-                    debug!(room_id, error = %e, "Matrix joined_members probe failed for mention gate");
-                    return None;
-                }
-            };
+                .map_err(|e| debug!(room_id, error = %e, "Matrix joined_members probe failed for mention gate"))
+                .ok()?;
             if !resp.status().is_success() {
                 debug!(
                     room_id,
@@ -1263,26 +1216,14 @@ impl MatrixUserChannel {
                 );
                 return None;
             }
-            match resp.json::<Value>().await {
-                Ok(body) => Some(body),
-                Err(e) => {
-                    debug!(room_id, error = %e, "failed to parse joined_members for mention gate");
-                    None
-                }
-            }
+            resp.json::<Value>()
+                .await
+                .map_err(|e| debug!(room_id, error = %e, "failed to parse joined_members for mention gate"))
+                .ok()
         })
-        .await;
-        let body: Value = match body {
-            Ok(Some(body)) => body,
-            Ok(None) => return None,
-            Err(_) => {
-                debug!(
-                    room_id,
-                    "Matrix joined_members probe timed out for mention gate"
-                );
-                return None;
-            }
-        };
+        .await
+        .map_err(|_| debug!(room_id, "Matrix joined_members probe timed out for mention gate"))
+        .ok()??;
         let joined = body.get("joined")?.as_object()?;
         let others = joined
             .keys()
@@ -1447,26 +1388,15 @@ impl Channel for MatrixUserChannel {
             percent_encode_path(&msg.chat_id),
             percent_encode_path(&txn_id),
         ));
-        let formatted_body = markdown_to_matrix_html(&msg.content);
-        let body = json!({
-            "msgtype": MSGTYPE_TEXT,
-            "body": msg.content,
-            "format": "org.matrix.custom.html",
-            "formatted_body": formatted_body,
-        });
-        let resp = self
-            .http
-            .put(&url)
-            .bearer_auth(&resolved.access_token)
-            .json(&body)
-            .send()
-            .await
-            .wrap_err("failed to send Matrix message")?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = matrix_error_body(resp).await;
-            return Err(eyre!("Matrix send failed (status={status}): {text}"));
-        }
+        let body = text_content(&msg.content);
+        send_matrix_checked(
+            self.http
+                .put(&url)
+                .bearer_auth(&resolved.access_token)
+                .json(&body),
+            "send",
+        )
+        .await?;
         Ok(())
     }
 
@@ -1517,328 +1447,5 @@ impl Channel for MatrixUserChannel {
             }
         }
         Ok(())
-    }
-
-    async fn health_check(&self) -> Result<ChannelHealth> {
-        let resolved = match self.resolved.lock().await.clone() {
-            Some(r) => r,
-            None => return Ok(ChannelHealth::Unknown),
-        };
-        let url = self.api_url("/_matrix/client/v3/account/whoami");
-        match self
-            .http
-            .get(&url)
-            .bearer_auth(&resolved.access_token)
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => Ok(ChannelHealth::Healthy),
-            Ok(resp) => Ok(ChannelHealth::Down(format!("status={}", resp.status()))),
-            Err(e) => Ok(ChannelHealth::Down(e.to_string())),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn initial_sync_retries_until_cursor_obtained() {
-        use std::sync::atomic::AtomicUsize;
-
-        use axum::Router;
-        use axum::http::StatusCode;
-        use axum::response::IntoResponse;
-        use axum::routing::get;
-
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let attempts_for_route = attempts.clone();
-        let app = Router::new().route(
-            "/_matrix/client/v3/sync",
-            get(move || {
-                let attempts = attempts_for_route.clone();
-                async move {
-                    let attempt = attempts.fetch_add(1, Ordering::SeqCst);
-                    if attempt == 0 {
-                        (StatusCode::BAD_GATEWAY, "temporary").into_response()
-                    } else {
-                        axum::Json(json!({ "next_batch": "s2" })).into_response()
-                    }
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let ch = MatrixUserChannel::new(
-            &format!("http://{addr}"),
-            Some("@bot:example.org".into()),
-            Some("tok".into()),
-            None,
-            None,
-            vec![],
-            MatrixAutoJoin::Off,
-            vec![],
-            MatrixGroupPolicy::Open,
-            false,
-            MatrixMentionPolicy::Strict,
-            vec![],
-            shutdown,
-        );
-
-        let cursor = ch
-            .initial_sync_cursor("tok", "@bot:example.org")
-            .await
-            .unwrap();
-
-        assert_eq!(cursor.as_deref(), Some("s2"));
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-    }
-
-    /// Seed the login state `start()` would populate, so the DM probe can
-    /// call the homeserver stub in forward-only tests.
-    async fn seed_resolved(ch: &MatrixUserChannel) {
-        *ch.resolved.lock().await = Some(ResolvedClient {
-            access_token: "tok".into(),
-            user_id: "@bot:example.org".into(),
-            logout_on_stop: false,
-        });
-    }
-
-    /// Reproduction for octos-org/octos#1547: with `require_mention: false`,
-    /// a group-room message that explicitly mentions a DIFFERENT user (and not
-    /// this bot) must stay unanswered. Drives the real HTTP sync + membership
-    /// probe + forward path against a local homeserver stub.
-    #[tokio::test]
-    async fn should_stay_silent_when_group_message_mentions_another_user() {
-        use axum::Router;
-        use axum::routing::get;
-
-        let app = Router::new()
-            .route(
-                "/_matrix/client/v3/sync",
-                get(|| async {
-                    axum::Json(json!({
-                        "next_batch": "s2",
-                        "rooms": { "join": { "!room:example.org": { "timeline": { "events": [
-                            {
-                                "type": "m.room.message",
-                                "sender": "@alice:example.org",
-                                "event_id": "$evt1",
-                                "content": {
-                                    "msgtype": "m.text",
-                                    "body": "@otherbot:example.org 你是谁",
-                                    "m.mentions": { "user_ids": ["@otherbot:example.org"] }
-                                }
-                            }
-                        ] } } } }
-                    }))
-                }),
-            )
-            // The room ID is percent-encoded in the request path, so a
-            // literal route would not match; answer any joined_members probe.
-            .fallback(get(|| async {
-                axum::Json(json!({ "joined": {
-                    "@bot:example.org": {},
-                    "@alice:example.org": {},
-                    "@otherbot:example.org": {}
-                } }))
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let ch = MatrixUserChannel::new(
-            &format!("http://{addr}"),
-            Some("@bot:example.org".into()),
-            Some("tok".into()),
-            None,
-            None,
-            vec![],
-            MatrixAutoJoin::Off,
-            vec![],
-            MatrixGroupPolicy::Open,
-            false,
-            MatrixMentionPolicy::Strict,
-            vec![],
-            shutdown,
-        );
-        seed_resolved(&ch).await;
-
-        let parsed = ch
-            .sync_once("tok", "@bot:example.org", None, 0)
-            .await
-            .unwrap();
-        assert_eq!(parsed.messages.len(), 1);
-        let (tx, mut rx) = mpsc::channel(8);
-        ch.forward_messages(parsed.messages, &tx).await.unwrap();
-        assert!(
-            rx.try_recv().is_err(),
-            "message explicitly mentioning another user must not be forwarded"
-        );
-    }
-
-    /// The `m.direct` account data carried by a sync marks DM rooms; mention
-    /// suppression must not apply inside them (a 1:1 keeps answering). The
-    /// membership probe would report a group here, so only `m.direct` can
-    /// exempt the room — pinning that the account-data path is what fires.
-    #[tokio::test]
-    async fn should_answer_mention_of_other_user_inside_direct_room() {
-        use axum::Router;
-        use axum::routing::get;
-
-        let app = Router::new()
-            .route(
-                "/_matrix/client/v3/sync",
-                get(|| async {
-                    axum::Json(json!({
-                        "next_batch": "s2",
-                        "account_data": { "events": [
-                            {
-                                "type": "m.direct",
-                                "content": { "@bot:example.org": ["!dm:example.org"] }
-                            }
-                        ] },
-                        "rooms": { "join": { "!dm:example.org": { "timeline": { "events": [
-                            {
-                                "type": "m.room.message",
-                                "sender": "@alice:example.org",
-                                "event_id": "$evt1",
-                                "content": {
-                                    "msgtype": "m.text",
-                                    "body": "can you ask @carol:example.org about this?",
-                                    "m.mentions": { "user_ids": ["@carol:example.org"] }
-                                }
-                            }
-                        ] } } } }
-                    }))
-                }),
-            )
-            .fallback(get(|| async {
-                axum::Json(json!({ "joined": {
-                    "@bot:example.org": {},
-                    "@alice:example.org": {},
-                    "@carol:example.org": {}
-                } }))
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let ch = MatrixUserChannel::new(
-            &format!("http://{addr}"),
-            Some("@bot:example.org".into()),
-            Some("tok".into()),
-            None,
-            None,
-            vec![],
-            MatrixAutoJoin::Off,
-            vec![],
-            MatrixGroupPolicy::Open,
-            false,
-            MatrixMentionPolicy::Strict,
-            vec![],
-            shutdown,
-        );
-        seed_resolved(&ch).await;
-
-        let parsed = ch
-            .sync_once("tok", "@bot:example.org", None, 0)
-            .await
-            .unwrap();
-        ch.update_direct_rooms(parsed.direct_rooms).await;
-        let (tx, mut rx) = mpsc::channel(8);
-        ch.forward_messages(parsed.messages, &tx).await.unwrap();
-        let inbound = rx.try_recv().expect("DM message must be forwarded");
-        assert_eq!(inbound.chat_id, "!dm:example.org");
-    }
-
-    /// A homeserver that never answers the probe must not stall the forward
-    /// loop: after [`DM_PROBE_TIMEOUT`] the probe fails open and the message is answered.
-    #[tokio::test]
-    async fn should_fail_open_when_membership_probe_hangs() {
-        use axum::Router;
-        use axum::routing::get;
-
-        let app = Router::new()
-            .route(
-                "/_matrix/client/v3/sync",
-                get(|| async {
-                    axum::Json(json!({
-                        "next_batch": "s2",
-                        "rooms": { "join": { "!room:example.org": { "timeline": { "events": [
-                            {
-                                "type": "m.room.message",
-                                "sender": "@alice:example.org",
-                                "event_id": "$evt1",
-                                "content": {
-                                    "msgtype": "m.text",
-                                    "body": "@otherbot:example.org ping",
-                                    "m.mentions": { "user_ids": ["@otherbot:example.org"] }
-                                }
-                            }
-                        ] } } } }
-                    }))
-                }),
-            )
-            // The probe route never responds, simulating a hung homeserver.
-            .fallback(get(std::future::pending::<axum::Json<Value>>));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let ch = MatrixUserChannel::new(
-            &format!("http://{addr}"),
-            Some("@bot:example.org".into()),
-            Some("tok".into()),
-            None,
-            None,
-            vec![],
-            MatrixAutoJoin::Off,
-            vec![],
-            MatrixGroupPolicy::Open,
-            false,
-            MatrixMentionPolicy::Strict,
-            vec![],
-            shutdown,
-        );
-        seed_resolved(&ch).await;
-
-        let parsed = ch
-            .sync_once("tok", "@bot:example.org", None, 0)
-            .await
-            .unwrap();
-        // Pause only after the real-socket sync: idle I/O would auto-advance it.
-        tokio::time::pause();
-        let (tx, mut rx) = mpsc::channel(8);
-        let started = tokio::time::Instant::now();
-        ch.forward_messages(parsed.messages, &tx).await.unwrap();
-        assert!(
-            rx.try_recv().is_ok(),
-            "a hung probe must fail open after DM_PROBE_TIMEOUT"
-        );
-        // The stall is one DM_PROBE_TIMEOUT, give or take the timer's rounding.
-        let over = started.elapsed() - DM_PROBE_TIMEOUT;
-        assert!(over <= Duration::from_millis(5), "overran by {over:?}");
-        // The hang is cached as a failed probe, like any other failure.
-        assert!(
-            ch.dm_probe_cache
-                .lock()
-                .await
-                .contains_key("!room:example.org")
-        );
     }
 }

@@ -75,14 +75,10 @@ impl Tool for CodeStructureTool {
             .await
             .map_err(|e| eyre::eyre!("failed to stat file '{}': {e}", args.path))?;
         if meta.len() > MAX_PARSE_SIZE {
-            return Ok(ToolResult {
-                output: format!(
-                    "file too large for parsing: {} bytes (max 1 MB)",
-                    meta.len()
-                ),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail(format!(
+                "file too large for parsing: {} bytes (max 1 MB)",
+                meta.len()
+            )));
         }
 
         // Read file (O_NOFOLLOW atomically rejects symlinks)
@@ -104,16 +100,8 @@ impl Tool for CodeStructureTool {
             .to_string();
 
         match parse_structure(&content, &lang) {
-            Ok(structure) => Ok(ToolResult {
-                output: serde_json::to_string_pretty(&structure)?,
-                success: true,
-                ..Default::default()
-            }),
-            Err(e) => Ok(ToolResult {
-                output: format!("parse error: {e}"),
-                success: false,
-                ..Default::default()
-            }),
+            Ok(structure) => Ok(ToolResult::ok(serde_json::to_string_pretty(&structure)?)),
+            Err(e) => Ok(ToolResult::fail(format!("parse error: {e}"))),
         }
     }
 }
@@ -128,6 +116,151 @@ fn detect_language(path: &str) -> Option<&str> {
         "ts" => Some("typescript"),
         "tsx" => Some("tsx"),
         _ => None,
+    }
+}
+
+#[derive(Default)]
+struct SymbolBuckets {
+    functions: Vec<serde_json::Value>,
+    structs: Vec<serde_json::Value>,
+    imports: Vec<serde_json::Value>,
+    classes: Vec<serde_json::Value>,
+    constants: Vec<serde_json::Value>,
+}
+
+impl SymbolBuckets {
+    fn push_named(&mut self, bucket: &str, name: String, line: usize, kind: Option<&str>) {
+        let mut obj = serde_json::json!({"name": name, "line": line});
+        if let Some(k) = kind {
+            obj["kind"] = serde_json::json!(k);
+        }
+        match bucket {
+            "struct" => self.structs.push(obj),
+            "class" => self.classes.push(obj),
+            _ => self.constants.push(obj),
+        }
+    }
+
+    fn collect(&mut self, node: tree_sitter::Node, source: &[u8], language: &str) {
+        let kind = node.kind();
+        let line = node.start_position().row + 1;
+
+        match language {
+            "rust" => match kind {
+                "function_item" | "function_signature_item" => {
+                    if let Some(name) = child_text(&node, "name", source) {
+                        let params = child_text(&node, "parameters", source).unwrap_or_default();
+                        let ret = child_by_kind(&node, "type")
+                            .and_then(|n| node_text(&n, source))
+                            .unwrap_or_default();
+                        self.functions.push(serde_json::json!({
+                            "name": name, "line": line, "params": params, "return": ret
+                        }));
+                    }
+                }
+                "struct_item" => {
+                    if let Some(name) = child_text(&node, "name", source) {
+                        let fields = collect_field_names(&node, source);
+                        self.structs.push(serde_json::json!({
+                            "name": name, "line": line, "fields": fields
+                        }));
+                    }
+                }
+                "enum_item" => {
+                    if let Some(name) = child_text(&node, "name", source) {
+                        self.push_named("struct", name, line, Some("enum"));
+                    }
+                }
+                "use_declaration" => {
+                    if let Some(text) = node_text(&node, source) {
+                        self.imports.push(serde_json::json!(text));
+                    }
+                }
+                "const_item" | "static_item" => {
+                    if let Some(name) = child_text(&node, "name", source) {
+                        self.push_named("const", name, line, None);
+                    }
+                }
+                "impl_item" => {
+                    if let Some(name) =
+                        child_by_kind(&node, "type_identifier").and_then(|n| node_text(&n, source))
+                    {
+                        self.push_named("struct", name, line, Some("impl"));
+                    }
+                }
+                _ => {}
+            },
+            "python" => match kind {
+                "function_definition" => {
+                    if let Some(name) = child_text(&node, "name", source) {
+                        let params = child_text(&node, "parameters", source).unwrap_or_default();
+                        self.functions.push(serde_json::json!({
+                            "name": name, "line": line, "params": params
+                        }));
+                    }
+                }
+                "class_definition" => {
+                    if let Some(name) = child_text(&node, "name", source) {
+                        self.push_named("class", name, line, None);
+                    }
+                }
+                "import_statement" | "import_from_statement" => {
+                    if let Some(text) = node_text(&node, source) {
+                        self.imports.push(serde_json::json!(text));
+                    }
+                }
+                _ => {}
+            },
+            "javascript" | "typescript" | "tsx" => match kind {
+                "function_declaration" | "method_definition" | "arrow_function" => {
+                    // Arrow function name extraction: handles `const f = () => {}`
+                    // via variable_declarator parent. Does not cover property
+                    // assignments like `obj.method = () => {}`.
+                    let name = child_text(&node, "name", source)
+                        .or_else(|| {
+                            node.parent()
+                                .filter(|p| p.kind() == "variable_declarator")
+                                .and_then(|p| child_text(&p, "name", source))
+                        })
+                        .unwrap_or_else(|| "<anonymous>".to_string());
+                    let params = child_text(&node, "parameters", source)
+                        .or_else(|| child_text(&node, "formal_parameters", source))
+                        .unwrap_or_default();
+                    self.functions.push(serde_json::json!({
+                        "name": name, "line": line, "params": params
+                    }));
+                }
+                "class_declaration" => {
+                    if let Some(name) = child_text(&node, "name", source) {
+                        self.push_named("class", name, line, None);
+                    }
+                }
+                // TypeScript-specific: interfaces, type aliases, enums
+                "interface_declaration" | "type_alias_declaration" | "enum_declaration" => {
+                    if let Some(name) = child_text(&node, "name", source) {
+                        let tag = match kind {
+                            "interface_declaration" => "interface",
+                            "type_alias_declaration" => "type",
+                            _ => "enum",
+                        };
+                        self.push_named("struct", name, line, Some(tag));
+                    }
+                }
+                "import_statement" => {
+                    if let Some(text) = node_text(&node, source) {
+                        self.imports.push(serde_json::json!(text));
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+
+        // Recurse into children
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.collect(child, source, language);
+        }
     }
 }
 
@@ -152,187 +285,17 @@ fn parse_structure(source: &str, language: &str) -> Result<serde_json::Value> {
         .parse(source, None)
         .ok_or_else(|| eyre::eyre!("failed to parse source"))?;
 
-    let root = tree.root_node();
-    let bytes = source.as_bytes();
-
-    let mut functions = Vec::new();
-    let mut structs = Vec::new();
-    let mut imports = Vec::new();
-    let mut classes = Vec::new();
-    let mut constants = Vec::new();
-
-    collect_symbols(
-        root,
-        bytes,
-        language,
-        &mut functions,
-        &mut structs,
-        &mut imports,
-        &mut classes,
-        &mut constants,
-    );
+    let mut symbols = SymbolBuckets::default();
+    symbols.collect(tree.root_node(), source.as_bytes(), language);
 
     Ok(serde_json::json!({
         "language": language,
-        "functions": functions,
-        "structs": structs,
-        "imports": imports,
-        "classes": classes,
-        "constants": constants,
+        "functions": symbols.functions,
+        "structs": symbols.structs,
+        "imports": symbols.imports,
+        "classes": symbols.classes,
+        "constants": symbols.constants,
     }))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_symbols(
-    node: tree_sitter::Node,
-    source: &[u8],
-    language: &str,
-    functions: &mut Vec<serde_json::Value>,
-    structs: &mut Vec<serde_json::Value>,
-    imports: &mut Vec<serde_json::Value>,
-    classes: &mut Vec<serde_json::Value>,
-    constants: &mut Vec<serde_json::Value>,
-) {
-    let kind = node.kind();
-    let line = node.start_position().row + 1;
-
-    match language {
-        "rust" => match kind {
-            "function_item" | "function_signature_item" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    let params = child_text(&node, "parameters", source).unwrap_or_default();
-                    let ret = child_by_kind(&node, "type")
-                        .and_then(|n| node_text(&n, source))
-                        .unwrap_or_default();
-                    functions.push(serde_json::json!({
-                        "name": name, "line": line, "params": params, "return": ret
-                    }));
-                }
-            }
-            "struct_item" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    let fields = collect_field_names(&node, source);
-                    structs.push(serde_json::json!({
-                        "name": name, "line": line, "fields": fields
-                    }));
-                }
-            }
-            "enum_item" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    structs.push(serde_json::json!({
-                        "name": name, "line": line, "kind": "enum"
-                    }));
-                }
-            }
-            "use_declaration" => {
-                if let Some(text) = node_text(&node, source) {
-                    imports.push(serde_json::json!(text));
-                }
-            }
-            "const_item" | "static_item" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    constants.push(serde_json::json!({"name": name, "line": line}));
-                }
-            }
-            "impl_item" => {
-                if let Some(name) =
-                    child_by_kind(&node, "type_identifier").and_then(|n| node_text(&n, source))
-                {
-                    structs.push(serde_json::json!({
-                        "name": name, "line": line, "kind": "impl"
-                    }));
-                }
-            }
-            _ => {}
-        },
-        "python" => match kind {
-            "function_definition" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    let params = child_text(&node, "parameters", source).unwrap_or_default();
-                    functions.push(serde_json::json!({
-                        "name": name, "line": line, "params": params
-                    }));
-                }
-            }
-            "class_definition" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    classes.push(serde_json::json!({
-                        "name": name, "line": line
-                    }));
-                }
-            }
-            "import_statement" | "import_from_statement" => {
-                if let Some(text) = node_text(&node, source) {
-                    imports.push(serde_json::json!(text));
-                }
-            }
-            _ => {}
-        },
-        "javascript" | "typescript" | "tsx" => match kind {
-            "function_declaration" | "method_definition" | "arrow_function" => {
-                // Arrow function name extraction: handles `const f = () => {}`
-                // via variable_declarator parent. Does not cover property
-                // assignments like `obj.method = () => {}`.
-                let name = child_text(&node, "name", source)
-                    .or_else(|| {
-                        node.parent()
-                            .filter(|p| p.kind() == "variable_declarator")
-                            .and_then(|p| child_text(&p, "name", source))
-                    })
-                    .unwrap_or_else(|| "<anonymous>".to_string());
-                let params = child_text(&node, "parameters", source)
-                    .or_else(|| child_text(&node, "formal_parameters", source))
-                    .unwrap_or_default();
-                functions.push(serde_json::json!({
-                    "name": name, "line": line, "params": params
-                }));
-            }
-            "class_declaration" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    classes.push(serde_json::json!({
-                        "name": name, "line": line
-                    }));
-                }
-            }
-            // TypeScript-specific: interfaces, type aliases, enums
-            "interface_declaration" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    structs.push(serde_json::json!({
-                        "name": name, "line": line, "kind": "interface"
-                    }));
-                }
-            }
-            "type_alias_declaration" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    structs.push(serde_json::json!({
-                        "name": name, "line": line, "kind": "type"
-                    }));
-                }
-            }
-            "enum_declaration" => {
-                if let Some(name) = child_text(&node, "name", source) {
-                    structs.push(serde_json::json!({
-                        "name": name, "line": line, "kind": "enum"
-                    }));
-                }
-            }
-            "import_statement" => {
-                if let Some(text) = node_text(&node, source) {
-                    imports.push(serde_json::json!(text));
-                }
-            }
-            _ => {}
-        },
-        _ => {}
-    }
-
-    // Recurse into children
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_symbols(
-            child, source, language, functions, structs, imports, classes, constants,
-        );
-    }
 }
 
 /// Get text of a named child field.

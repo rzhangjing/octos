@@ -21,12 +21,6 @@ Octos 在**每一轮**都把**完整的已启用工具集**作为可调用的工
 
 | 工具 | 设置项 | 类型 | 默认值 | 说明 |
 |------|---------|------|---------|-------------|
-| `news_digest` | `language` | `"zh"` / `"en"` | `"zh"` | 新闻摘要的输出语言 |
-| `news_digest` | `hn_top_stories` | 5-100 | 30 | Hacker News 抓取的故事数 |
-| `news_digest` | `max_rss_items` | 5-100 | 30 | 每个 RSS 源的条目数 |
-| `news_digest` | `max_deep_fetch_total` | 1-50 | 20 | 深度抓取的文章总数 |
-| `news_digest` | `max_source_chars` | 1000-50000 | 12000 | 每个来源的 HTML 字符上限 |
-| `news_digest` | `max_article_chars` | 1000-50000 | 8000 | 每篇文章的内容字符上限 |
 | `deep_crawl` | `page_settle_ms` | 500-10000 | 3000 | JS 渲染等待时间（毫秒） |
 | `deep_crawl` | `max_output_chars` | 10000-200000 | 50000 | 输出截断上限 |
 | `web_search` | `count` | 1-10 | 5 | 默认搜索结果数量 |
@@ -41,7 +35,6 @@ Octos 在**每一轮**都把**完整的已启用工具集**作为可调用的工
 /config                              # 显示所有工具设置
 /config web_search                   # 显示 web_search 的设置
 /config set web_search.count 10      # 将默认结果数设为 10
-/config set news_digest.language en  # 将新闻摘要切换为英文
 /config reset web_search.count       # 重置为默认值
 ```
 
@@ -127,77 +120,33 @@ Octos 在**每一轮**都把**完整的已启用工具集**作为可调用的工
 - 简单且可预测。
 - 当前请求完成前，用户处于等待状态。
 
-### Collect
+### Latest
 
-将排队的消息批量合并为一个组合提示。
+只保留最新一条排队消息，丢弃较早的排队消息。也接受旧写法 `steer`。
 
-- Agent 正在处理 A。用户发送 B，然后 C。
-- A 完成后，B 和 C 合并为一个提示：`B\n---\nQueued #1: C`
-- 一次 LLM 调用处理整个批次。
-- 适合习惯连续发送多条短消息的用户（在聊天应用中很常见）。
+- Agent 处理 A。用户发送 B，然后发送 C。
+- A 完成后，B 被丢弃，只处理 C。
+- 适合用户在处理过程中更正或细化问题的场景。
 
-### Steer
+### 已退役的模式
 
-只保留最新的排队消息，丢弃较旧的。
-
-- Agent 正在处理 A。用户发送 B，然后 C。
-- A 完成后，B 被丢弃；只处理 C。
-- 适合用户在等待过程中修正或完善问题的场景。
-- 示例："搜索 X" 然后 "还是搜索 Y 吧" -- 只处理 Y。
-
-### Interrupt
-
-只保留最新的排队消息并取消正在运行的 Agent。
-
-- Agent 正在处理 A。用户发送 B，然后 C。
-- A 被**取消**，B 被丢弃，C 立即开始处理。
-- 对方向修正的响应最快。
-- 当响应速度比完成当前任务更重要时使用。
-
-> **注意：** 当前 Interrupt 和 Steer 共享相同的排空并丢弃行为。不存在飞行中的 Agent 取消——正在运行的 Agent 会在处理最新消息之前完成。真正的飞行中取消功能正在计划中。
-
-### Speculative
-
-为每条新消息生成并发的溢出 Agent，同时主 Agent 继续运行。
-
-- Agent 正在处理 A。用户发送 B，然后 C。
-- B 和 C 各自获得独立的并发 Agent 任务（溢出）。
-- 三者并行运行 -- 无阻塞。
-- 最适合 LLM 提供商响应较慢、用户不想等待的场景。
-- 溢出 Agent 使用主 Agent 启动前的会话历史快照。
-
-#### 溢出机制的工作原理
-
-1. 为第一条消息生成主 Agent。
-2. 主 Agent 运行期间，新消息到达收件箱。
-3. 每条新消息触发 `serve_overflow()`，生成一个拥有独立流式输出气泡的完整 Agent 任务。
-4. 溢出 Agent 使用主 Agent 启动前的历史快照，避免重复回答主问题。
-5. 所有 Agent 并发运行，结果保存到会话历史中。
-
-#### 已知限制
-
-- **交互式提示在溢出中无法正常工作**：如果 LLM 提出后续问题并返回 EndTurn，溢出 Agent 会退出。用户的回复会生成一个新的溢出，但没有上下文来理解之前的问题。
-- **短回复可能被误分类**："是"或"2"这样的继续确认可能被当作独立的新查询处理。
+`collect`、`interrupt` 和 `speculative` 已退役。`/queue` 命令和已保存的配置仍接受这些名称：`collect` 与 `speculative` 按 `followup` 处理，`interrupt` 按 `latest` 处理。回合进行中发送的消息会排队，在该回合结束后处理，不再启动并发回合。
 
 ### 自动升级
 
-当检测到持续的延迟恶化时，会话 actor 可以自动从 Followup 升级到 Speculative：
+当检测到持续的延迟恶化时，会话 actor 会启用对冲竞速（Hedge）：
 
 - `ResponsivenessObserver` 从前 5 次请求中学习**中位数**基线（对异常值更鲁棒），然后在 20 样本的滚动窗口中跟踪 LLM 响应时间。基线每 20 个样本通过 80/20 EMA 混合当前窗口中位数进行**自适应调整**，可跟踪渐进漂移。
-- 如果连续 3 次响应超过 **3×基线** 延迟，同时自动激活 Speculative 队列模式和对冲竞速（Hedge）。
-- 发送用户通知："检测到响应缓慢，已启用对冲竞速 + 投机队列。"
-- 当提供商恢复（一次正常延迟的响应）时，两者都恢复为 Followup 和静态路由。
-- API 通道（Web 客户端）也会触发自动升级，因为它始终使用投机处理路径。
+- 如果连续 3 次响应超过 **3×基线** 延迟，启用对冲竞速。
+- 发送用户通知："Detected slow responses. Enabling hedge racing."
+- 当提供商恢复（一次正常延迟的响应）时，恢复为静态路由。
 
 ### 队列命令
 
 ```
 /queue                  -- 显示当前模式
 /queue followup         -- 顺序处理
-/queue collect          -- 批量合并排队消息
-/queue steer            -- 只保留最新消息
-/queue interrupt        -- 取消当前任务 + 保留最新消息
-/queue speculative      -- 并发溢出 Agent
+/queue latest           -- 只保留最新消息
 ```
 
 ---
@@ -488,7 +437,6 @@ Shell 命令在沙箱中运行以实现隔离。支持三种后端：
 |---------|-----------------------|
 | Telegram | 4000 |
 | Discord | 1900 |
-| Slack | 3900 |
 
 拆分优先级：段落分隔 > 换行符 > 句号结尾 > 空格 > 硬截断。超过 50 块的消息会被截断并添加标记。
 
@@ -505,6 +453,10 @@ Shell 命令在沙箱中运行以实现隔离。支持三种后端：
 - 协议：`session/goal/set`、`session/goal/get`、`session/goal/clear`（通知 `session/goal/updated`、`session/goal/cleared`）。特性标志：必须**同时**协商 `coding.autonomy.v1` **和** `coding.goal_runtime.v1`（只声明组标志会得到 `method_not_supported`）。
 - 适用于「一直做到 X 完成」类工作。清除目标会停止**未来**的再次触发，但**不会**中止已在进行中的轮次——要停止正在运行的工作，请调用 `turn/interrupt`。
 
+#### 操作者状态迁移
+
+`octos goal reopen`（允许 `blocked`/`paused`/`budget_limited` → `active`）与 `octos goal archive`（任意状态 → `archived`，终态且不可逆）通过运行中的 `octos serve` 的本地控制 socket 驱动 `session/goal/operator_transition`。CLI 的退出码报告的是**提交**结果：提交前拒绝（非法迁移、未知 goal）非零退出；已提交的迁移退出码为零。提交后 serve 会回读 live 状态、supervisor store 与 goal ledger 三方；当三方对账不一致时（例如 ledger 文件缺失），命令仍以零退出并在 stdout 报告已提交状态，另在 stderr 输出 `warning: transition committed but three-way reconciliation failed: …`——脚本可依赖退出码判断提交结果、grep stderr 区分降级状态。
+
 ### 循环（Loops）
 
 **循环**是周期性的 agent 运行，有三种模式：**固定间隔**（每 N 秒触发）、**自定步调**（模型通过发出 `<<loop-next-in: …>>` 提示自行决定下次节奏；未指定时默认 15 分钟）或**维护**（每次触发时重新解析并运行一段维护提示——若找到 `loop.md` 覆盖文件则用之，否则用内置默认）。循环持续触发，直到被暂停、删除、达到 10,000 次触发上限——**或到期**：每个循环都会被打上 `expires_at_ms = now + 7 天`，一旦过期，即使未达触发上限，到期扫描也会跳过它。
@@ -519,6 +471,8 @@ Shell 命令在沙箱中运行以实现隔离。支持三种后端：
 ### 任务与轮次控制
 
 - **后台任务**（派生工作、深度搜索、流水线）可被列出与取消：`task/list`、`task/cancel`，输出/产物通过 `task/output/read`、`task/artifact/list`。取消也可经 REST 的 `POST /api/tasks/{id}/cancel` 触达。`task/restart_from_node` **已被接受但尚不能真正重新执行**——生产运行时未接入 relaunch 回调，因此它只会登记一个后继任务，而不会重新运行工作。
+
+**交付文件（Outputs）**：`send_file` 或后台 `files_to_send` 结果交付的文件出现在客户端 Outputs 中，可预览与下载，经 `/api/files` 按 profile 作用域提供；副本在重连后仍可用，直到按 profile 的保留策略清理（默认总字节上限 50 GiB；条目数默认不限、可配置）。完整流程见[用户指南](https://github.com/octos-org/octos/blob/main/docs/user-guide-zh.md)。
 - **运行中的轮次**可用 `turn/interrupt` 中途打断（中止进行中的 LLM 调用与工具）。已提交到会话的消息会保留（可通过回放/hydration 恢复）；只有被打断轮次中尚未提交的流式剩余部分会丢失。`turn/start` 与 `turn/interrupt` **不**受能力门控——始终可用。而独立的**子 agent** 控制（`agent/list`、`agent/status/read`、`agent/interrupt`、`agent/close`）与任务产物（`task/artifact/list|read`）需要 `coding.autonomy.v1` + `coding.agent_control.v1`。
 
 ### 能力协商

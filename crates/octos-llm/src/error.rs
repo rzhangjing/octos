@@ -7,6 +7,19 @@ use std::fmt;
 
 use tracing;
 
+const OASP_CODE_PERMISSION_DENIED: i32 = -32003;
+const OASP_CODE_CONTEXT_NOT_FOUND: i32 = -32010;
+const OASP_CODE_TASK_NOT_FOUND: i32 = -32011;
+const OASP_CODE_GROUP_NOT_FOUND: i32 = -32012;
+const OASP_CODE_GROUP_CLOSED: i32 = -32014;
+const OASP_CODE_CONTEXT_LENGTH_EXCEEDED: i32 = -32015;
+const OASP_CODE_DEADLINE_MISSED: i32 = -32020;
+const OASP_CODE_OVERLOADED_SHED: i32 = -32021;
+const OASP_CODE_CONTEXT_WINDOW_EXCEEDED: i32 = -32022;
+const OASP_CODE_UNSUPPORTED_MODALITY: i32 = -32030;
+const OASP_CODE_CONSTRAINT_INVALID: i32 = -32031;
+const OASP_CODE_PREEMPTED_UNRECOVERABLE: i32 = -32040;
+
 /// Categorized LLM error kinds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LlmErrorKind {
@@ -68,6 +81,7 @@ pub struct LlmError {
     /// status-code errors name the concrete lane the same way transport and
     /// operational errors do. `provider` itself is unchanged for consumers.
     pub api_style: Option<crate::provider::ApiStyle>,
+    pub(crate) rate_limit_retries_exhausted: bool,
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -78,6 +92,7 @@ impl LlmError {
             message: message.into(),
             provider: String::new(),
             api_style: None,
+            rate_limit_retries_exhausted: false,
             source: None,
         }
     }
@@ -92,6 +107,46 @@ impl LlmError {
     pub fn with_api_style(mut self, api_style: crate::provider::ApiStyle) -> Self {
         self.api_style = Some(api_style);
         self
+    }
+
+    /// Builder: attach a parsed `Retry-After` delay (seconds) when this error
+    /// represents a rate-limited response.
+    pub fn with_retry_after(mut self, retry_after_secs: Option<u64>) -> Self {
+        if let LlmErrorKind::RateLimited {
+            retry_after_secs: slot,
+        } = &mut self.kind
+        {
+            if retry_after_secs.is_some() {
+                *slot = retry_after_secs;
+            }
+        }
+        self
+    }
+
+    /// Parse an HTTP `Retry-After` header (delta-seconds or RFC 2822 HTTP-date)
+    /// into a non-negative delay in whole seconds.
+    pub fn parse_retry_after_secs(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+        let raw = headers
+            .get(reqwest::header::RETRY_AFTER)?
+            .to_str()
+            .ok()?
+            .trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if let Ok(secs) = raw.parse::<u64>() {
+            return Some(secs);
+        }
+        if let Ok(secs_f) = raw.parse::<f64>() {
+            if secs_f.is_finite() && secs_f >= 0.0 {
+                return Some(secs_f.ceil() as u64);
+            }
+        }
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(raw) {
+            let delta = dt.with_timezone(&chrono::Utc) - chrono::Utc::now();
+            return Some(delta.num_seconds().max(0) as u64);
+        }
+        None
     }
 
     pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
@@ -120,6 +175,13 @@ impl LlmError {
     /// Convenience: create a Network error.
     pub fn network(message: impl Into<String>) -> Self {
         Self::new(LlmErrorKind::Network, message)
+    }
+
+    /// A provider has spent its configured retry budget on this rate limit.
+    pub fn rate_limit_retries_exhausted(report: &eyre::Report) -> bool {
+        report
+            .downcast_ref::<Self>()
+            .is_some_and(|e| e.rate_limit_retries_exhausted)
     }
 
     /// Returns true if this error is retryable (rate limit, server error, network, timeout).
@@ -230,8 +292,18 @@ impl LlmError {
             404 => LlmErrorKind::ModelNotFound {
                 model: String::new(),
             },
+            // 413 Payload Too Large (e.g. DeepSeek `payload_too_large_error` or
+            // gateway body-limit exceeded) is a request-size overflow rather
+            // than an unavailable provider; route to ContextOverflow so callers
+            // can compact context or fail over to a larger lane.
+            413 => LlmErrorKind::ContextOverflow {
+                limit: None,
+                used: None,
+            },
             400 => {
-                if body.contains("context_length") || body.contains("max_tokens") {
+                if Self::is_context_overflow_message(&body_lower)
+                    || body_lower.contains("max_tokens")
+                {
                     LlmErrorKind::ContextOverflow {
                         limit: None,
                         used: None,
@@ -260,8 +332,214 @@ impl LlmError {
             message,
             provider,
             api_style: None,
+            rate_limit_retries_exhausted: false,
             source: None,
         }
+    }
+}
+
+impl LlmError {
+    /// True when an error message or HTTP body unambiguously signals prompt /
+    /// context-window overflow (OpenAI/vLLM/Ascend `context_length_exceeded`,
+    /// DeepSeek `payload_too_large`, Anthropic `prompt is too long`, OASP
+    /// `-32015` / `context_length_exceeded`).
+    pub fn is_context_overflow_message(msg: &str) -> bool {
+        let lower = msg.to_ascii_lowercase();
+        lower.contains("context_length_exceeded")
+            || lower.contains("context_length")
+            || lower.contains("maximum context length")
+            || lower.contains("exceeds max_model_len")
+            || lower.contains("exceeds maximum context")
+            || lower.contains("prompt is too long")
+            || lower.contains("context window exceeded")
+            || lower.contains("context_window_exceeded")
+            || lower.contains("payload_too_large")
+            || lower.contains("request entity too large")
+            || lower.contains("length limit exceeded")
+    }
+
+    /// Classify an OASP terminal task event (`task.failed`, `task.cancelled`,
+    /// `task.deadline_missed`) with the protocol's error-code semantics.
+    pub fn from_oasp_terminal(
+        code: Option<i32>,
+        event_type: &str,
+        overloaded: bool,
+        context_exceeded: bool,
+        message: &str,
+    ) -> Self {
+        let overflow = context_exceeded
+            || Self::is_context_overflow_message(message)
+            || message.to_ascii_lowercase().contains("too large");
+        let overflow_text = || {
+            if Self::is_context_overflow_message(message) {
+                message.to_string()
+            } else {
+                format!("context_length_exceeded: {message}")
+            }
+        };
+        let overflow_kind = LlmErrorKind::ContextOverflow {
+            limit: None,
+            used: None,
+        };
+        let (kind, text) = if event_type == "task.deadline_missed" {
+            (LlmErrorKind::Timeout, message.to_string())
+        } else if let Some(code) = code {
+            match code {
+                OASP_CODE_CONTEXT_WINDOW_EXCEEDED | OASP_CODE_CONTEXT_LENGTH_EXCEEDED => {
+                    (overflow_kind, overflow_text())
+                }
+                OASP_CODE_OVERLOADED_SHED => (
+                    LlmErrorKind::RateLimited {
+                        retry_after_secs: None,
+                    },
+                    message.to_string(),
+                ),
+                OASP_CODE_DEADLINE_MISSED => (LlmErrorKind::Timeout, message.to_string()),
+                OASP_CODE_PREEMPTED_UNRECOVERABLE => (
+                    LlmErrorKind::ServerError { status: 503 },
+                    message.to_string(),
+                ),
+                OASP_CODE_PERMISSION_DENIED => (LlmErrorKind::Authentication, message.to_string()),
+                OASP_CODE_CONTEXT_NOT_FOUND
+                | OASP_CODE_TASK_NOT_FOUND
+                | OASP_CODE_GROUP_NOT_FOUND
+                | OASP_CODE_GROUP_CLOSED
+                | OASP_CODE_UNSUPPORTED_MODALITY
+                | OASP_CODE_CONSTRAINT_INVALID
+                | -32602 => {
+                    if overflow {
+                        (overflow_kind, overflow_text())
+                    } else {
+                        (
+                            LlmErrorKind::InvalidRequest {
+                                detail: message.chars().take(200).collect(),
+                            },
+                            message.to_string(),
+                        )
+                    }
+                }
+                _ if overflow => (overflow_kind, overflow_text()),
+                _ => (
+                    LlmErrorKind::ServerError { status: 502 },
+                    message.to_string(),
+                ),
+            }
+        } else if overloaded {
+            (
+                LlmErrorKind::RateLimited {
+                    retry_after_secs: None,
+                },
+                message.to_string(),
+            )
+        } else if overflow {
+            (overflow_kind, overflow_text())
+        } else if event_type == "task.cancelled" {
+            (
+                LlmErrorKind::InvalidRequest {
+                    detail: message.chars().take(200).collect(),
+                },
+                format!("OASP task cancelled: {message}"),
+            )
+        } else {
+            (
+                LlmErrorKind::ServerError { status: 502 },
+                message.to_string(),
+            )
+        };
+        Self::new(kind, text)
+    }
+
+    /// Render an OASP terminal event as an in-band `StreamEvent::Error` string
+    /// that [`Self::from_oasp_stream_message`] can recover with the same kind.
+    pub fn format_oasp_terminal(
+        code: Option<i32>,
+        event_type: &str,
+        overloaded: bool,
+        context_exceeded: bool,
+        message: &str,
+    ) -> String {
+        if event_type == "task.deadline_missed" {
+            return format!("OASP deadline missed: {message}");
+        }
+        if let Some(code) = code {
+            let text = if matches!(
+                code,
+                OASP_CODE_CONTEXT_WINDOW_EXCEEDED | OASP_CODE_CONTEXT_LENGTH_EXCEEDED
+            ) {
+                Self::from_oasp_terminal(Some(code), event_type, false, false, message).message
+            } else {
+                message.to_string()
+            };
+            return format!("OASP error {code}: {text}");
+        }
+        if overloaded {
+            return format!("OASP error {OASP_CODE_OVERLOADED_SHED}: {message}");
+        }
+        if context_exceeded
+            || Self::is_context_overflow_message(message)
+            || message.to_ascii_lowercase().contains("too large")
+        {
+            return Self::from_oasp_terminal(None, event_type, false, true, message).message;
+        }
+        if event_type == "task.cancelled" {
+            return format!("OASP task cancelled: {message}");
+        }
+        format!("OASP server error: {message}")
+    }
+
+    /// Parse an in-band stream error produced by [`Self::format_oasp_terminal`]
+    /// (or an overflow message) back into a typed `LlmError`.
+    pub fn from_oasp_stream_message(message: &str) -> Option<Self> {
+        if let Some(rest) = message.strip_prefix("OASP deadline missed: ") {
+            return Some(Self::from_oasp_terminal(
+                None,
+                "task.deadline_missed",
+                false,
+                false,
+                rest,
+            ));
+        }
+        if let Some(rest) = message.strip_prefix("OASP task cancelled: ") {
+            return Some(Self::from_oasp_terminal(
+                None,
+                "task.cancelled",
+                false,
+                false,
+                rest,
+            ));
+        }
+        if let Some(rest) = message.strip_prefix("OASP error ") {
+            let (code, rest) = rest.split_once(": ")?;
+            let code = code.parse::<i32>().ok()?;
+            return Some(Self::from_oasp_terminal(
+                Some(code),
+                "task.failed",
+                false,
+                false,
+                rest,
+            ));
+        }
+        if let Some(rest) = message.strip_prefix("OASP server error: ") {
+            return Some(Self::from_oasp_terminal(
+                None,
+                "task.failed",
+                false,
+                false,
+                rest,
+            ));
+        }
+        if Self::is_context_overflow_message(message)
+            || message.to_ascii_lowercase().contains("too large")
+        {
+            return Some(Self::from_oasp_terminal(
+                None,
+                "task.failed",
+                false,
+                true,
+                message,
+            ));
+        }
+        None
     }
 }
 
@@ -451,19 +729,4 @@ impl From<StreamError> for LlmError {
         };
         LlmError::new(kind, message).with_source(err)
     }
-}
-
-#[cfg(test)]
-mod tests {
-
-    // ──────────────────────────────────────────────────────────────────────
-    // Codex round-2 MAJOR 1: 429 quota disambiguation. 429 is overloaded
-    // — providers use it for both throttling and exhausted billing. The
-    // body markers tell them apart.
-    // ──────────────────────────────────────────────────────────────────────
-
-    // ──────────────────────────────────────────────────────────────────────
-    // StreamError — typed boundary for the streaming layer. See ADR
-    // docs/STREAMING-TRANSACTIONAL-BOUNDARY-ADR.md.
-    // ──────────────────────────────────────────────────────────────────────
 }

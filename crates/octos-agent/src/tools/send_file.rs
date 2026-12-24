@@ -8,13 +8,17 @@ use octos_core::OutboundMessage;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 
+use super::message::ChannelContext;
 use super::{Tool, ToolResult};
+
+fn canon_or_self(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
 
 /// Tool that sends a file to the current chat channel as a document attachment.
 pub struct SendFileTool {
     out_tx: mpsc::Sender<OutboundMessage>,
-    default_channel: std::sync::Mutex<String>,
-    default_chat_id: std::sync::Mutex<String>,
+    ctx: ChannelContext,
     default_topic: std::sync::Mutex<Option<String>>,
     /// Base directory for path resolution and validation. Relative paths are
     /// resolved against this directory. File paths must resolve under this
@@ -31,10 +35,12 @@ pub struct SendFileTool {
     base_dir_only: Option<PathBuf>,
     /// Folders nothing is delivered from, wherever else they lie (e.g. the
     /// chat folders, for any session that is not a chat).
-    hidden: octos_core::HiddenFolders,
+    hidden: octos_runtime_support::HiddenFolders,
     /// Only the gateway API consumer rejects messages without a turn thread.
     /// Serve's API consumers retain their existing thread-optional behavior.
     require_turn_scope: bool,
+    #[cfg(unix)]
+    stamp_workspace_deliveries: bool,
 }
 
 fn is_stale_slides_backup(path: &Path) -> bool {
@@ -57,17 +63,7 @@ fn is_stale_slides_backup(path: &Path) -> bool {
 
 impl SendFileTool {
     pub fn new(out_tx: mpsc::Sender<OutboundMessage>) -> Self {
-        Self {
-            out_tx,
-            default_channel: std::sync::Mutex::new(String::new()),
-            default_chat_id: std::sync::Mutex::new(String::new()),
-            default_topic: std::sync::Mutex::new(None),
-            base_dir: None,
-            extra_allowed_dirs: Vec::new(),
-            base_dir_only: None,
-            hidden: Default::default(),
-            require_turn_scope: false,
-        }
+        Self::with_context(out_tx, String::new(), String::new())
     }
 
     /// Create a new SendFileTool with context pre-set (for per-session instances).
@@ -78,15 +74,23 @@ impl SendFileTool {
     ) -> Self {
         Self {
             out_tx,
-            default_channel: std::sync::Mutex::new(channel.into()),
-            default_chat_id: std::sync::Mutex::new(chat_id.into()),
+            ctx: ChannelContext::with_context(channel, chat_id),
             default_topic: std::sync::Mutex::new(None),
             base_dir: None,
             extra_allowed_dirs: Vec::new(),
             base_dir_only: None,
             hidden: Default::default(),
             require_turn_scope: false,
+            #[cfg(unix)]
+            stamp_workspace_deliveries: false,
         }
+    }
+
+    /// Attach original-file identity to the private OUP delivery channel.
+    #[cfg(unix)]
+    pub fn with_workspace_delivery_stamp(mut self) -> Self {
+        self.stamp_workspace_deliveries = true;
+        self
     }
 
     /// Require a real turn thread for API delivery by the gateway consumer.
@@ -118,7 +122,7 @@ impl SendFileTool {
     /// Deliver nothing from the folders of `hidden`, as they are when a file
     /// is sent, even where `base_dir` or an extra allowed directory holds
     /// them.
-    pub fn with_hidden_folders(mut self, hidden: octos_core::HiddenFolders) -> Self {
+    pub fn with_hidden_folders(mut self, hidden: octos_runtime_support::HiddenFolders) -> Self {
         self.hidden = hidden;
         self
     }
@@ -132,14 +136,7 @@ impl SendFileTool {
     /// Update the default channel/chat_id context (called per inbound message).
     /// WARNING: This mutates shared state. See MessageTool::set_context() for details.
     pub fn set_context(&self, channel: &str, chat_id: &str) {
-        *self
-            .default_channel
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = channel.to_string();
-        *self
-            .default_chat_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = chat_id.to_string();
+        self.ctx.set(channel, chat_id);
     }
 }
 
@@ -212,7 +209,9 @@ impl Tool for SendFileTool {
     fn description(&self) -> &str {
         "Send a file to the user as a document attachment. Use this to deliver files \
          (reports, code, data, etc.) directly to the chat. The file is sent as-is, \
-         not rendered as text."
+         not rendered as text. Create the requested file inside the current workspace and use its \
+         workspace-relative path. If generation or delivery fails, explain the error and ask before \
+         substituting another format. A script or base64 text is not the requested attachment."
     }
 
     fn tags(&self) -> &[&str] {
@@ -225,7 +224,7 @@ impl Tool for SendFileTool {
             "properties": {
                 "file_path": {
                     "type": "string",
-                    "description": "Absolute path to the file to send"
+                    "description": "Path to the existing attachment, preferably relative to the current workspace"
                 },
                 "caption": {
                     "type": "string",
@@ -245,6 +244,30 @@ impl Tool for SendFileTool {
     }
 
     async fn execute(&self, args: &serde_json::Value) -> Result<ToolResult> {
+        let ctx = super::TOOL_CTX
+            .try_with(Clone::clone)
+            .unwrap_or_else(|_| super::ToolContext::zero());
+        self.execute_inner(&ctx, args).await
+    }
+
+    async fn execute_with_context(
+        &self,
+        ctx: &super::ToolContext,
+        args: &serde_json::Value,
+    ) -> Result<ToolResult> {
+        let thread_id = ctx.reporter.thread_id().map(str::to_string);
+        SEND_FILE_THREAD_ID
+            .scope(thread_id, self.execute_inner(ctx, args))
+            .await
+    }
+}
+
+impl SendFileTool {
+    async fn execute_inner(
+        &self,
+        ctx: &super::ToolContext,
+        args: &serde_json::Value,
+    ) -> Result<ToolResult> {
         let input: Input =
             serde_json::from_value(args.clone()).wrap_err("invalid send_file tool input")?;
 
@@ -272,7 +295,7 @@ impl Tool for SendFileTool {
                 // hint. Subsequent extras still get covered by the
                 // legacy allowlist below.
                 let profile_hint = self.extra_allowed_dirs.first().map(PathBuf::as_path);
-                match octos_core::file_handle::resolve_tool_path(
+                match octos_runtime_support::file_handle::resolve_tool_path(
                     base_dir,
                     profile_hint,
                     &input.file_path,
@@ -305,36 +328,50 @@ impl Tool for SendFileTool {
         // agent-owned managed uploads root (private per #2835); pipeline
         // outputs ride extra_allowed_dirs.
         if let Some(ref base_dir) = self.base_dir {
-            let canonical_base =
-                std::fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.clone());
+            let canonical_base = canon_or_self(base_dir);
             if self
                 .base_dir_only
                 .as_ref()
                 .is_some_and(|pinned| *pinned != canonical_base)
             {
-                return Ok(ToolResult {
-                    output: "Error: the workspace folder is no longer available".into(),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(
+                    "Error: the workspace folder is no longer available",
+                ));
             }
-            let upload_root = std::fs::canonicalize(octos_core::file_handle::temp_upload_root())
-                .unwrap_or_else(|_| octos_core::file_handle::temp_upload_root());
+            let upload_root =
+                canon_or_self(&octos_runtime_support::file_handle::temp_upload_root());
             let extra_canonical: Vec<PathBuf> = self
                 .extra_allowed_dirs
                 .iter()
-                .map(|d| std::fs::canonicalize(d).unwrap_or_else(|_| d.clone()))
+                .map(|d| canon_or_self(d))
                 .collect();
             match std::fs::canonicalize(&path) {
                 Ok(canonical_path) => {
-                    let hidden = self.hidden.folders().iter().any(|d| {
-                        canonical_path
-                            .starts_with(std::fs::canonicalize(d).unwrap_or_else(|_| d.clone()))
-                    });
+                    let hidden = self
+                        .hidden
+                        .folders()
+                        .iter()
+                        .any(|d| canonical_path.starts_with(canon_or_self(d)));
+                    let multi_tenant = ctx
+                        .session_scope
+                        .as_ref()
+                        .is_some_and(|scope| scope.tenant_id().is_some());
+                    let is_turn_attachment = ctx
+                        .attachment_paths
+                        .iter()
+                        .chain(ctx.file_attachment_paths.iter())
+                        .chain(ctx.audio_attachment_paths.iter())
+                        .any(|att| {
+                            std::fs::canonicalize(att)
+                                .ok()
+                                .is_some_and(|canon| canon == canonical_path)
+                        });
+                    let upload_allowed = canonical_path.starts_with(&upload_root)
+                        && (!multi_tenant || is_turn_attachment);
                     let allowed = !hidden
                         && (canonical_path.starts_with(&canonical_base)
                             || (self.base_dir_only.is_none()
-                                && (canonical_path.starts_with(&upload_root)
+                                && (upload_allowed
                                     || extra_canonical
                                         .iter()
                                         .any(|d| canonical_path.starts_with(d)))));
@@ -343,134 +380,99 @@ impl Tool for SendFileTool {
                             "Error: File path is outside the allowed directory: {}",
                             input.file_path
                         );
-                        if canonical_path.starts_with("/tmp") {
+                        if self.base_dir_only.is_some() {
+                            output.push_str(
+                                " (only files inside this chat workspace can be delivered)",
+                            );
+                        } else if canonical_path.starts_with("/tmp") {
                             output.push_str(
                                 " (plain /tmp is not deliverable — write outputs to the \
                                  workspace or the managed uploads directory)",
                             );
+                        } else {
+                            output.push_str(
+                                " (deliver the requested file from the current workspace)",
+                            );
                         }
-                        return Ok(ToolResult {
-                            output,
-                            success: false,
-                            ..Default::default()
-                        });
+                        return Ok(ToolResult::fail(output));
                     }
                 }
                 Err(_) => {
                     // Path can't be canonicalized (broken symlink, non-existent, etc.).
                     // Reject rather than silently skip the check — prevents TOCTOU bypass.
-                    return Ok(ToolResult {
-                        output: format!("Error: Cannot resolve file path: {}", input.file_path),
-                        success: false,
-                        ..Default::default()
-                    });
+                    return Ok(ToolResult::fail(format!(
+                        "Error: Cannot resolve file path: {}. Use the existing file in the current workspace",
+                        input.file_path
+                    )));
                 }
             }
         }
 
         // Validate file exists
         if !path.exists() {
-            return Ok(ToolResult {
-                output: format!("Error: File not found: {}", input.file_path),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail(format!(
+                "Error: File not found: {}",
+                input.file_path
+            )));
         }
         if !path.is_file() {
-            return Ok(ToolResult {
-                output: format!("Error: Not a file: {}", input.file_path),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail(format!(
+                "Error: Not a file: {}",
+                input.file_path
+            )));
         }
 
         if is_stale_slides_backup(&path) {
-            return Ok(ToolResult {
-                output: format!(
-                    "Error: Refusing to send stale slides backup artifact: {}",
-                    input.file_path
-                ),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail(format!(
+                "Error: Refusing to send stale slides backup artifact: {}",
+                input.file_path
+            )));
         }
 
-        let explicit_channel = input.channel.clone();
-        let explicit_topic = input.topic.clone();
-        let channel = input.channel.unwrap_or_else(|| {
-            self.default_channel
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        });
-        let explicit_chat_id = input.chat_id;
-        let chat_id = explicit_chat_id.clone().unwrap_or_else(|| {
-            self.default_chat_id
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        });
+        let (bound_channel, bound_chat_id) = self.ctx.snapshot();
+        let bound_topic = self
+            .default_topic
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (explicit_channel, explicit_chat_id, explicit_topic) =
+            (input.channel, input.chat_id, input.topic);
+        let channel = explicit_channel
+            .clone()
+            .unwrap_or_else(|| bound_channel.clone());
+        let chat_id = explicit_chat_id
+            .clone()
+            .unwrap_or_else(|| bound_chat_id.clone());
 
         if channel.is_empty() || chat_id.is_empty() {
-            return Ok(ToolResult {
-                output: "Error: No target channel/chat specified.".into(),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail("Error: No target channel/chat specified."));
         }
-
-        if channel == "api" && explicit_chat_id.is_some() {
-            let bound_chat_id = self
-                .default_chat_id
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            if chat_id != bound_chat_id {
-                return Ok(ToolResult {
-                    output: format!(
-                        "Error: send_file chat_id must match the current API turn ({bound_chat_id})"
-                    ),
-                    success: false,
-                    ..Default::default()
-                });
-            }
+        if let Some(ref requested_chat) = explicit_chat_id
+            && !bound_chat_id.is_empty()
+            && *requested_chat != bound_chat_id
+        {
+            return Ok(ToolResult::fail(format!(
+                "Error: send_file chat_id must match the current conversation ({bound_chat_id}), not {requested_chat}"
+            )));
         }
 
         // T-0247 P2: model-supplied routing must not redirect the attachment
         // away from the current turn. When a turn context is bound, an explicit
         // `channel` / `topic` that disagrees with it fails explicitly instead
         // of reporting "File sent" while delivering elsewhere (or nowhere).
-        let bound_channel = self
-            .default_channel
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let bound_topic = self
-            .default_topic
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let context_bound = !bound_channel.is_empty() || !chat_id.is_empty();
-        if context_bound {
+        if !bound_channel.is_empty() || !chat_id.is_empty() {
             if let Some(ref requested) = explicit_channel
                 && !bound_channel.is_empty()
                 && *requested != bound_channel
             {
-                return Ok(ToolResult {
-                    output: format!(
-                        "Error: send_file channel must match the current turn ({bound_channel}), not {requested}"
-                    ),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(format!(
+                    "Error: send_file channel must match the current turn ({bound_channel}), not {requested}"
+                )));
             }
             if explicit_topic.is_some() && explicit_topic != bound_topic {
-                return Ok(ToolResult {
-                    output: "Error: send_file topic must match the current turn's topic;                              refusing to deliver the attachment to a different topic/session"
-                        .into(),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(
+                    "Error: send_file topic must match the current turn's topic;                              refusing to deliver the attachment to a different topic/session",
+                ));
             }
         }
 
@@ -483,14 +485,30 @@ impl Tool for SendFileTool {
             && thread_id.is_none()
             && !current_spawn_complete_companion()
         {
-            return Ok(ToolResult {
-                output: "Error: send_file requires a turn thread_id for API delivery".into(),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail(
+                "Error: send_file requires a turn thread_id for API delivery",
+            ));
         }
 
         let mut metadata = serde_json::Map::new();
+        #[cfg(unix)]
+        if self.stamp_workspace_deliveries
+            && !looks_like_handle
+            && let Some(base) = &self.base_dir
+            && path.starts_with(base)
+            && let (Ok(root), Ok(file)) = (
+                std::fs::symlink_metadata(base),
+                std::fs::symlink_metadata(&path),
+            )
+            && root.is_dir()
+            && file.is_file()
+        {
+            use octos_core::gateway::DeliveryFileStamp;
+            metadata.insert(
+                DeliveryFileStamp::METADATA_KEY.into(),
+                serde_json::to_value(DeliveryFileStamp::from_metadata(&root, &file))?,
+            );
+        }
         if let Some(thread_id) = thread_id {
             metadata.insert(
                 "thread_id".to_string(),
@@ -503,13 +521,7 @@ impl Tool for SendFileTool {
                 serde_json::Value::String(tc_id.clone()),
             );
         }
-        let topic = input.topic.or_else(|| {
-            self.default_topic
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        });
-        if let Some(topic) = topic {
+        if let Some(topic) = explicit_topic.or(bound_topic) {
             metadata.insert("topic".to_string(), serde_json::Value::String(topic));
         }
         // M10 Phase 5a: read the task-local scope (NOT the args) to
@@ -543,21 +555,14 @@ impl Tool for SendFileTool {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| input.file_path.clone());
 
-        Ok(ToolResult {
-            output: format!("File '{filename}' sent to {channel}:{chat_id}"),
-            success: true,
-            ..Default::default()
-        })
-    }
-
-    async fn execute_with_context(
-        &self,
-        ctx: &super::ToolContext,
-        args: &serde_json::Value,
-    ) -> Result<ToolResult> {
-        let thread_id = ctx.reporter.thread_id().map(str::to_string);
-        SEND_FILE_THREAD_ID
-            .scope(thread_id, self.execute(args))
-            .await
+        let mut output = format!("File '{filename}' sent to {channel}:{chat_id}");
+        if self.base_dir_only.is_some() {
+            output.push_str(
+                "\nFor a text table, read the saved file with read_file before reporting counts or \
+                 totals unless you already checked this final version. If you cannot verify a figure, \
+                 refer to the attachment.",
+            );
+        }
+        Ok(ToolResult::ok(output))
     }
 }

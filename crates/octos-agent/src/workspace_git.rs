@@ -145,7 +145,7 @@ pub struct WorkspaceArtifactStatus {
     pub matches: Vec<String>,
 }
 
-pub fn detect_workspace_repo(base_dir: &Path, changed_path: &Path) -> Option<WorkspaceRepo> {
+pub(crate) fn detect_workspace_repo(base_dir: &Path, changed_path: &Path) -> Option<WorkspaceRepo> {
     let relative = changed_path.strip_prefix(base_dir).ok()?;
     let mut components = relative.components();
     let category = components.next()?.as_os_str().to_str()?;
@@ -160,12 +160,6 @@ pub fn detect_workspace_repo(base_dir: &Path, changed_path: &Path) -> Option<Wor
         kind,
         root: base_dir.join(category).join(&slug),
         slug,
-    })
-}
-
-pub fn init_workspace_repo(project_root: &Path, kind: WorkspaceProjectKind) -> Result<()> {
-    with_repo_git_lock(project_root, || {
-        init_workspace_repo_unlocked(project_root, kind)
     })
 }
 
@@ -185,7 +179,7 @@ fn init_workspace_repo_unlocked(project_root: &Path, kind: WorkspaceProjectKind)
     Ok(())
 }
 
-pub fn commit_all_if_dirty(project_root: &Path, message: &str) -> Result<bool> {
+pub(crate) fn commit_all_if_dirty(project_root: &Path, message: &str) -> Result<bool> {
     commit_all_if_dirty_with_options(
         project_root,
         infer_kind_from_root(project_root)?,
@@ -205,7 +199,7 @@ pub fn initialize_and_commit(
     })
 }
 
-pub fn snapshot_workspace_change(
+pub(crate) fn snapshot_workspace_change(
     base_dir: &Path,
     changed_path: &Path,
     operation: &str,
@@ -474,26 +468,6 @@ pub fn inspect_workspace_contracts(base_dir: &Path) -> Result<Vec<WorkspaceContr
     Ok(repos.iter().map(inspect_workspace_contract).collect())
 }
 
-pub fn inspect_workspace_contract_at_root(project_root: &Path) -> Result<WorkspaceContractStatus> {
-    let kind = infer_kind_from_root(project_root)?;
-    let slug = project_root
-        .file_name()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| {
-            eyre!(
-                "cannot infer workspace slug from {}",
-                project_root.display()
-            )
-        })?
-        .to_string();
-    let repo = WorkspaceRepo {
-        kind,
-        root: project_root.to_path_buf(),
-        slug,
-    };
-    Ok(inspect_workspace_contract(&repo))
-}
-
 pub(crate) fn resolve_workspace_contract_artifact_paths(
     project_root: &Path,
     artifact_name: &str,
@@ -512,19 +486,31 @@ pub(crate) fn resolve_workspace_contract_artifact_paths(
         .collect())
 }
 
-pub(crate) fn resolve_preferred_workspace_contract_artifact_path(
-    project_root: &Path,
-    artifact_name: &str,
-) -> Result<Option<PathBuf>> {
-    Ok(
-        resolve_workspace_contract_artifact_paths(project_root, artifact_name)?
-            .into_iter()
-            .max_by_key(|path| {
-                std::fs::metadata(path)
-                    .and_then(|meta| meta.modified())
-                    .ok()
-            }),
-    )
+impl WorkspaceContractStatus {
+    fn unready(
+        repo: &WorkspaceRepo,
+        repo_label: String,
+        policy_managed: bool,
+        revision: Option<String>,
+        dirty: bool,
+        error: Option<String>,
+    ) -> Self {
+        Self {
+            repo_label,
+            kind: repo.kind.display_name().to_string(),
+            slug: repo.slug.clone(),
+            policy_managed,
+            revision,
+            dirty,
+            ready: false,
+            error,
+            turn_end_checks: Vec::new(),
+            completion_checks: Vec::new(),
+            artifacts: Vec::new(),
+            validator_outcomes: Vec::new(),
+            optional_validator_warnings: 0,
+        }
+    }
 }
 
 pub fn inspect_workspace_contract(repo: &WorkspaceRepo) -> WorkspaceContractStatus {
@@ -535,61 +521,35 @@ pub fn inspect_workspace_contract(repo: &WorkspaceRepo) -> WorkspaceContractStat
     let policy = match read_workspace_policy(&repo.root) {
         Ok(Some(policy)) => policy,
         Ok(None) => {
-            return WorkspaceContractStatus {
-                repo_label,
-                kind: repo.kind.display_name().to_string(),
-                slug: repo.slug.clone(),
-                policy_managed: false,
-                revision,
-                dirty,
-                ready: false,
-                error: None,
-                turn_end_checks: Vec::new(),
-                completion_checks: Vec::new(),
-                artifacts: Vec::new(),
-                validator_outcomes: Vec::new(),
-                optional_validator_warnings: 0,
-            };
+            return WorkspaceContractStatus::unready(
+                repo, repo_label, false, revision, dirty, None,
+            );
         }
         Err(error) => {
-            return WorkspaceContractStatus {
+            return WorkspaceContractStatus::unready(
+                repo,
                 repo_label,
-                kind: repo.kind.display_name().to_string(),
-                slug: repo.slug.clone(),
-                policy_managed: true,
+                true,
                 revision,
                 dirty,
-                ready: false,
-                error: Some(error.to_string()),
-                turn_end_checks: Vec::new(),
-                completion_checks: Vec::new(),
-                artifacts: Vec::new(),
-                validator_outcomes: Vec::new(),
-                optional_validator_warnings: 0,
-            };
+                Some(error.to_string()),
+            );
         }
     };
 
     if !policy.workspace.kind.matches_project_kind(repo.kind) {
-        return WorkspaceContractStatus {
+        return WorkspaceContractStatus::unready(
+            repo,
             repo_label,
-            kind: repo.kind.display_name().to_string(),
-            slug: repo.slug.clone(),
-            policy_managed: true,
+            true,
             revision,
             dirty,
-            ready: false,
-            error: Some(format!(
+            Some(format!(
                 "workspace policy kind mismatch: expected {}, found {}",
                 WorkspacePolicyKind::from(repo.kind).as_str(),
                 policy.workspace.kind.as_str()
             )),
-            turn_end_checks: Vec::new(),
-            completion_checks: Vec::new(),
-            artifacts: Vec::new(),
-            validator_outcomes: Vec::new(),
-            optional_validator_warnings: 0,
-        };
+        );
     }
 
     inspect_managed_workspace_contract(repo, revision, dirty, &policy)
@@ -656,12 +616,12 @@ fn inspect_managed_workspace_contract(
 }
 
 /// Path of the validator ledger scoped to a workspace repo.
-pub fn workspace_validator_ledger_path(project_root: &Path) -> PathBuf {
+pub(crate) fn workspace_validator_ledger_path(project_root: &Path) -> PathBuf {
     project_root.join(".octos").join("validator_outcomes.jsonl")
 }
 
 /// Open (or create) the validator ledger for `project_root`.
-pub fn open_workspace_validator_ledger(project_root: &Path) -> Result<ValidatorLedger> {
+pub(crate) fn open_workspace_validator_ledger(project_root: &Path) -> Result<ValidatorLedger> {
     ValidatorLedger::open(workspace_validator_ledger_path(project_root))
 }
 
@@ -908,19 +868,7 @@ fn normalize_turn_summary(summary: &str) -> String {
         compact
     };
 
-    truncate_utf8_boundary(&fallback, 72)
-}
-
-fn truncate_utf8_boundary(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
-        return s.to_string();
-    }
-
-    let mut end = max_len;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...", &s[..end])
+    octos_core::truncated_utf8(&fallback, 72, "...")
 }
 
 /// Stage everything and commit it when the index differs from `HEAD`, all

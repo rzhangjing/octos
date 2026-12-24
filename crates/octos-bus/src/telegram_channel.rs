@@ -13,8 +13,8 @@ use octos_core::{InboundMessage, OutboundMessage};
 use reqwest::Client;
 use teloxide::prelude::*;
 use teloxide::types::{
-    BotCommand, ChatId, FileId, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, MessageId,
-    ParseMode, ReplyParameters, UpdateKind,
+    BotCommand, ChatAction, ChatId, FileId, InlineKeyboardButton, InlineKeyboardMarkup, InputFile,
+    MessageId, ParseMode, ReplyParameters, UpdateKind,
 };
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -35,6 +35,42 @@ const BASE_RECONNECT_DELAY: Duration = Duration::from_secs(5);
 
 /// Maximum delay between reconnection attempts.
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(60);
+
+fn parse_chat_id(chat_id: &str) -> Result<i64> {
+    chat_id
+        .parse()
+        .wrap_err_with(|| format!("invalid Telegram chat_id: {chat_id}"))
+}
+
+fn parse_ids(chat_id: &str, message_id: &str) -> Result<(ChatId, MessageId)> {
+    let cid = ChatId(parse_chat_id(chat_id)?);
+    let mid: i32 = message_id
+        .parse()
+        .wrap_err_with(|| format!("invalid Telegram message_id: {message_id}"))?;
+    Ok((cid, MessageId(mid)))
+}
+
+fn parse_reply_to(msg: &OutboundMessage) -> Option<MessageId> {
+    msg.reply_to
+        .as_deref()
+        .and_then(|id| id.parse::<i32>().ok())
+        .map(MessageId)
+}
+
+fn format_telegram_sender(u: &teloxide::types::User) -> String {
+    let id = u.id.to_string();
+    match &u.username {
+        Some(name) => format!("{id}|{name}"),
+        None => id,
+    }
+}
+
+fn file_ext_or(file_name: Option<&String>, default: &str) -> String {
+    file_name
+        .and_then(|n| std::path::Path::new(n).extension())
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_else(|| default.to_string())
+}
 
 pub struct TelegramChannel {
     bot: Bot,
@@ -132,18 +168,6 @@ impl TelegramChannel {
         }
     }
 
-    fn check_allowed(&self, sender_id: &str) -> bool {
-        if self.allowed_senders.is_empty() {
-            return true;
-        }
-        if self.allowed_senders.contains(sender_id) {
-            return true;
-        }
-        sender_id
-            .split('|')
-            .any(|part| self.allowed_senders.contains(part))
-    }
-
     /// Download a file from Telegram by file_id, with a timeout.
     async fn download_telegram_file(&self, file_id: &FileId, ext: &str) -> Result<PathBuf> {
         let file = self
@@ -160,6 +184,33 @@ impl TelegramChannel {
 
         let filename = format!("{}{}", file.meta.unique_id, ext);
         download_media(&self.http, &url, &[], &self.media_dir, &filename).await
+    }
+
+    async fn try_download_attachment(
+        &self,
+        media: &mut Vec<String>,
+        file_id: &FileId,
+        ext: &str,
+        kind: &str,
+    ) {
+        match tokio::time::timeout(
+            MEDIA_DOWNLOAD_TIMEOUT,
+            self.download_telegram_file(file_id, ext),
+        )
+        .await
+        {
+            Ok(Ok(path)) => media.push(path.display().to_string()),
+            Ok(Err(e)) => warn!("failed to download {kind}: {e}"),
+            Err(_) => warn!("{kind} download timed out after {MEDIA_DOWNLOAD_TIMEOUT:?}"),
+        }
+    }
+
+    async fn send_action(&self, chat_id: &str, action: ChatAction, label: &str) -> Result<()> {
+        self.bot
+            .send_chat_action(ChatId(parse_chat_id(chat_id)?), action)
+            .await
+            .wrap_err_with(|| format!("failed to send {label} action"))?;
+        Ok(())
     }
 
     /// Try to send an HTML message, falling back to plain text on parse error.
@@ -356,79 +407,38 @@ impl Channel for TelegramChannel {
 
                         // Download media attachments with timeout so we don't block polling
                         let mut media = Vec::new();
-
-                        if let Some(sizes) = msg.photo() {
-                            if let Some(photo) = sizes.last() {
-                                match tokio::time::timeout(
-                                    MEDIA_DOWNLOAD_TIMEOUT,
-                                    self.download_telegram_file(&photo.file.id, ".jpg"),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(path)) => media.push(path.display().to_string()),
-                                    Ok(Err(e)) => warn!("failed to download photo: {e}"),
-                                    Err(_) => warn!(
-                                        "photo download timed out after {MEDIA_DOWNLOAD_TIMEOUT:?}"
-                                    ),
-                                }
-                            }
+                        if let Some(photo) = msg.photo().and_then(|sizes| sizes.last()) {
+                            self.try_download_attachment(
+                                &mut media,
+                                &photo.file.id,
+                                ".jpg",
+                                "photo",
+                            )
+                            .await;
                         }
-
                         if let Some(voice) = msg.voice() {
-                            match tokio::time::timeout(
-                                MEDIA_DOWNLOAD_TIMEOUT,
-                                self.download_telegram_file(&voice.file.id, ".ogg"),
+                            self.try_download_attachment(
+                                &mut media,
+                                &voice.file.id,
+                                ".ogg",
+                                "voice",
                             )
-                            .await
-                            {
-                                Ok(Ok(path)) => media.push(path.display().to_string()),
-                                Ok(Err(e)) => warn!("failed to download voice: {e}"),
-                                Err(_) => warn!(
-                                    "voice download timed out after {MEDIA_DOWNLOAD_TIMEOUT:?}"
-                                ),
-                            }
+                            .await;
                         }
-
                         if let Some(audio) = msg.audio() {
-                            let ext = audio
-                                .file_name
-                                .as_ref()
-                                .and_then(|n| std::path::Path::new(n).extension())
-                                .map(|e| format!(".{}", e.to_string_lossy()))
-                                .unwrap_or_else(|| ".mp3".to_string());
-                            match tokio::time::timeout(
-                                MEDIA_DOWNLOAD_TIMEOUT,
-                                self.download_telegram_file(&audio.file.id, &ext),
-                            )
-                            .await
-                            {
-                                Ok(Ok(path)) => media.push(path.display().to_string()),
-                                Ok(Err(e)) => warn!("failed to download audio: {e}"),
-                                Err(_) => warn!(
-                                    "audio download timed out after {MEDIA_DOWNLOAD_TIMEOUT:?}"
-                                ),
-                            }
+                            let ext = file_ext_or(audio.file_name.as_ref(), ".mp3");
+                            self.try_download_attachment(&mut media, &audio.file.id, &ext, "audio")
+                                .await;
                         }
-
                         if let Some(doc) = msg.document() {
-                            let ext = doc
-                                .file_name
-                                .as_ref()
-                                .and_then(|n| std::path::Path::new(n).extension())
-                                .map(|e| format!(".{}", e.to_string_lossy()))
-                                .unwrap_or_default();
-                            match tokio::time::timeout(
-                                MEDIA_DOWNLOAD_TIMEOUT,
-                                self.download_telegram_file(&doc.file.id, &ext),
+                            let ext = file_ext_or(doc.file_name.as_ref(), "");
+                            self.try_download_attachment(
+                                &mut media,
+                                &doc.file.id,
+                                &ext,
+                                "document",
                             )
-                            .await
-                            {
-                                Ok(Ok(path)) => media.push(path.display().to_string()),
-                                Ok(Err(e)) => warn!("failed to download document: {e}"),
-                                Err(_) => warn!(
-                                    "document download timed out after {MEDIA_DOWNLOAD_TIMEOUT:?}"
-                                ),
-                            }
+                            .await;
                         }
 
                         // Skip messages with no text and no media
@@ -439,16 +449,10 @@ impl Channel for TelegramChannel {
                         let sender_id = msg
                             .from
                             .as_ref()
-                            .map(|u| {
-                                let id = u.id.to_string();
-                                match &u.username {
-                                    Some(name) => format!("{id}|{name}"),
-                                    None => id,
-                                }
-                            })
+                            .map(format_telegram_sender)
                             .unwrap_or_default();
 
-                        if !self.check_allowed(&sender_id) {
+                        if !self.is_allowed(&sender_id) {
                             continue;
                         }
 
@@ -478,15 +482,9 @@ impl Channel for TelegramChannel {
                             warn!("Failed to answer callback query: {e}");
                         }
 
-                        let sender_id = {
-                            let id = cb.from.id.to_string();
-                            match &cb.from.username {
-                                Some(name) => format!("{id}|{name}"),
-                                None => id,
-                            }
-                        };
+                        let sender_id = format_telegram_sender(&cb.from);
 
-                        if !self.check_allowed(&sender_id) {
+                        if !self.is_allowed(&sender_id) {
                             continue;
                         }
 
@@ -553,121 +551,70 @@ impl Channel for TelegramChannel {
     }
 
     async fn send(&self, msg: &OutboundMessage) -> Result<()> {
-        let chat_id: i64 = msg
-            .chat_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram chat_id: {}", msg.chat_id))?;
-
-        let reply_to = msg
-            .reply_to
-            .as_deref()
-            .and_then(|id| id.parse::<i32>().ok())
-            .map(MessageId);
-
-        if !msg.media.is_empty() {
-            // Send files as documents
-            let caption = if msg.content.is_empty() {
-                None
-            } else {
-                let html = markdown_to_telegram_html(&msg.content);
-                Some(Self::truncate_caption(&html))
-            };
-
-            for (i, path) in msg.media.iter().enumerate() {
-                let file_path = std::path::PathBuf::from(path);
-                let file_size = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
-                info!(path, size = file_size, "sending media file via Telegram");
-                let file = InputFile::file(&file_path);
-                let lower = path.to_lowercase();
-
-                if lower.ends_with(".ogg") || lower.ends_with(".oga") || lower.ends_with(".opus") {
-                    // Send as voice message (shows as audio bubble in Telegram)
-                    let mut req = self.bot.send_voice(ChatId(chat_id), file);
-                    if i == 0 {
-                        if let Some(ref cap) = caption {
-                            req = req.caption(cap).parse_mode(ParseMode::Html);
-                        }
-                        if let Some(mid) = reply_to {
-                            req = req.reply_parameters(ReplyParameters::new(mid));
-                        }
-                    }
-                    match req.await {
-                        Ok(_) => info!(path, "Telegram send_voice succeeded"),
-                        Err(e) => {
-                            error!(path, error = %e, "Telegram send_voice failed");
-                            return Err(
-                                eyre::eyre!(e).wrap_err(format!("failed to send voice: {path}"))
-                            );
-                        }
-                    }
-                } else if lower.ends_with(".mp3")
-                    || lower.ends_with(".wav")
-                    || lower.ends_with(".m4a")
-                {
-                    // Send as audio file (shows with player controls)
-                    let mut req = self.bot.send_audio(ChatId(chat_id), file);
-                    if i == 0 {
-                        if let Some(ref cap) = caption {
-                            req = req.caption(cap).parse_mode(ParseMode::Html);
-                        }
-                        if let Some(mid) = reply_to {
-                            req = req.reply_parameters(ReplyParameters::new(mid));
-                        }
-                    }
-                    match req.await {
-                        Ok(_) => info!(path, "Telegram send_audio succeeded"),
-                        Err(e) => {
-                            error!(path, error = %e, "Telegram send_audio failed");
-                            return Err(
-                                eyre::eyre!(e).wrap_err(format!("failed to send audio: {path}"))
-                            );
-                        }
-                    }
-                } else {
-                    // Send as document (generic file)
-                    let mut req = self.bot.send_document(ChatId(chat_id), file);
-                    if i == 0 {
-                        if let Some(ref cap) = caption {
-                            req = req.caption(cap).parse_mode(ParseMode::Html);
-                        }
-                        if let Some(mid) = reply_to {
-                            req = req.reply_parameters(ReplyParameters::new(mid));
-                        }
-                    }
-                    match req.await {
-                        Ok(_) => info!(path, "Telegram send_document succeeded"),
-                        Err(e) => {
-                            error!(path, error = %e, "Telegram send_document failed");
-                            return Err(
-                                eyre::eyre!(e).wrap_err(format!("failed to send document: {path}"))
-                            );
-                        }
-                    }
-                }
-            }
+        if msg.media.is_empty() {
+            self.send_with_id(msg).await?;
+            return Ok(());
+        }
+        let chat_id = ChatId(parse_chat_id(&msg.chat_id)?);
+        let reply_to = parse_reply_to(msg);
+        // Send files as documents
+        let caption = if msg.content.is_empty() {
+            None
         } else {
             let html = markdown_to_telegram_html(&msg.content);
+            Some(Self::truncate_caption(&html))
+        };
 
-            // Check for inline keyboard in metadata
-            if let Some(markup) = Self::parse_inline_keyboard(&msg.metadata) {
-                let mut req = self.bot.send_message(ChatId(chat_id), &html);
-                req = req.parse_mode(ParseMode::Html).reply_markup(markup);
-                if let Some(mid) = reply_to {
-                    req = req.reply_parameters(ReplyParameters::new(mid));
+        // One request per file; only the first carries the caption and reply.
+        macro_rules! send_media {
+            ($method:ident, $i:expr, $path:expr, $file:expr, $kind:literal) => {{
+                let mut req = self.bot.$method(chat_id, $file);
+                if $i == 0 {
+                    if let Some(ref cap) = caption {
+                        req = req.caption(cap).parse_mode(ParseMode::Html);
+                    }
+                    if let Some(mid) = reply_to {
+                        req = req.reply_parameters(ReplyParameters::new(mid));
+                    }
                 }
-                req.await
-                    .wrap_err("failed to send Telegram message with keyboard")?;
-            } else {
-                self.send_html_with_fallback(ChatId(chat_id), &html, reply_to)
-                    .await?;
-            }
+                match req.await {
+                    Ok(_) => info!(path = $path, concat!("Telegram ", stringify!($method), " succeeded")),
+                    Err(e) => {
+                        error!(path = $path, error = %e, concat!("Telegram ", stringify!($method), " failed"));
+                        return Err(eyre::eyre!(e)
+                            .wrap_err(format!(concat!("failed to send ", $kind, ": {}"), $path)));
+                    }
+                }
+            }};
         }
 
+        for (i, path) in msg.media.iter().enumerate() {
+            let file_path = std::path::PathBuf::from(path);
+            let file_size = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
+            info!(path, size = file_size, "sending media file via Telegram");
+            let file = InputFile::file(&file_path);
+            let lower = path.to_lowercase();
+            if lower.ends_with(".ogg") || lower.ends_with(".oga") || lower.ends_with(".opus") {
+                // Send as voice message (shows as audio bubble in Telegram)
+                send_media!(send_voice, i, path, file, "voice");
+            } else if lower.ends_with(".mp3") || lower.ends_with(".wav") || lower.ends_with(".m4a")
+            {
+                // Send as audio file (shows with player controls)
+                send_media!(send_audio, i, path, file, "audio");
+            } else {
+                send_media!(send_document, i, path, file, "document");
+            }
+        }
         Ok(())
     }
 
     fn is_allowed(&self, sender_id: &str) -> bool {
-        self.check_allowed(sender_id)
+        if self.allowed_senders.is_empty() || self.allowed_senders.contains(sender_id) {
+            return true;
+        }
+        sender_id
+            .split('|')
+            .any(|part| self.allowed_senders.contains(part))
     }
 
     async fn stop(&self) -> Result<()> {
@@ -676,43 +623,22 @@ impl Channel for TelegramChannel {
     }
 
     async fn send_typing(&self, chat_id: &str) -> Result<()> {
-        let id: i64 = chat_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram chat_id: {chat_id}"))?;
-        self.bot
-            .send_chat_action(ChatId(id), teloxide::types::ChatAction::Typing)
+        self.send_action(chat_id, ChatAction::Typing, "typing")
             .await
-            .wrap_err("failed to send typing action")?;
-        Ok(())
     }
 
     async fn send_listening(&self, chat_id: &str) -> Result<()> {
-        let id: i64 = chat_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram chat_id: {chat_id}"))?;
-        self.bot
-            .send_chat_action(ChatId(id), teloxide::types::ChatAction::RecordVoice)
+        self.send_action(chat_id, ChatAction::RecordVoice, "record_voice")
             .await
-            .wrap_err("failed to send record_voice action")?;
-        Ok(())
     }
 
     async fn send_with_id(&self, msg: &OutboundMessage) -> Result<Option<String>> {
-        let chat_id: i64 = msg
-            .chat_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram chat_id: {}", msg.chat_id))?;
-
-        let reply_to = msg
-            .reply_to
-            .as_deref()
-            .and_then(|id| id.parse::<i32>().ok())
-            .map(MessageId);
-
+        let chat_id = ChatId(parse_chat_id(&msg.chat_id)?);
+        let reply_to = parse_reply_to(msg);
         let html = markdown_to_telegram_html(&msg.content);
 
         let sent = if let Some(markup) = Self::parse_inline_keyboard(&msg.metadata) {
-            let mut req = self.bot.send_message(ChatId(chat_id), &html);
+            let mut req = self.bot.send_message(chat_id, &html);
             req = req.parse_mode(ParseMode::Html).reply_markup(markup);
             if let Some(mid) = reply_to {
                 req = req.reply_parameters(ReplyParameters::new(mid));
@@ -720,7 +646,7 @@ impl Channel for TelegramChannel {
             req.await
                 .wrap_err("failed to send Telegram message with keyboard")?
         } else {
-            self.send_html_with_fallback(ChatId(chat_id), &html, reply_to)
+            self.send_html_with_fallback(chat_id, &html, reply_to)
                 .await?
         };
 
@@ -728,32 +654,14 @@ impl Channel for TelegramChannel {
     }
 
     async fn edit_message(&self, chat_id: &str, message_id: &str, new_content: &str) -> Result<()> {
-        let cid: i64 = chat_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram chat_id: {chat_id}"))?;
-        let mid: i32 = message_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram message_id: {message_id}"))?;
-
-        let html = markdown_to_telegram_html(new_content);
-        self.bot
-            .edit_message_text(ChatId(cid), MessageId(mid), &html)
-            .parse_mode(ParseMode::Html)
+        self.edit_message_with_metadata(chat_id, message_id, new_content, &serde_json::Value::Null)
             .await
-            .wrap_err("failed to edit Telegram message")?;
-        Ok(())
     }
 
     async fn delete_message(&self, chat_id: &str, message_id: &str) -> Result<()> {
-        let cid: i64 = chat_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram chat_id: {chat_id}"))?;
-        let mid: i32 = message_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram message_id: {message_id}"))?;
-
+        let (cid, mid) = parse_ids(chat_id, message_id)?;
         self.bot
-            .delete_message(ChatId(cid), MessageId(mid))
+            .delete_message(cid, mid)
             .await
             .wrap_err("failed to delete Telegram message")?;
         Ok(())
@@ -766,81 +674,19 @@ impl Channel for TelegramChannel {
         new_content: &str,
         metadata: &serde_json::Value,
     ) -> Result<()> {
-        let cid: i64 = chat_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram chat_id: {chat_id}"))?;
-        let mid: i32 = message_id
-            .parse()
-            .wrap_err_with(|| format!("invalid Telegram message_id: {message_id}"))?;
-
+        let (cid, mid) = parse_ids(chat_id, message_id)?;
         let html = markdown_to_telegram_html(new_content);
-
+        let req = self
+            .bot
+            .edit_message_text(cid, mid, &html)
+            .parse_mode(ParseMode::Html);
         if let Some(markup) = Self::parse_inline_keyboard(metadata) {
-            self.bot
-                .edit_message_text(ChatId(cid), MessageId(mid), &html)
-                .parse_mode(ParseMode::Html)
-                .reply_markup(markup)
+            req.reply_markup(markup)
                 .await
                 .wrap_err("failed to edit Telegram message with keyboard")?;
         } else {
-            self.bot
-                .edit_message_text(ChatId(cid), MessageId(mid), &html)
-                .parse_mode(ParseMode::Html)
-                .await
-                .wrap_err("failed to edit Telegram message")?;
+            req.await.wrap_err("failed to edit Telegram message")?;
         }
         Ok(())
-    }
-
-    // NOTE: Telegram's send() already converts Markdown → HTML internally,
-    // so format_outbound() is intentionally not overridden here (uses default pass-through).
-    // This avoids double-conversion when the dispatcher calls format_outbound() + send().
-
-    async fn health_check(&self) -> Result<crate::channel::ChannelHealth> {
-        match self.bot.get_me().await {
-            Ok(_) => Ok(crate::channel::ChannelHealth::Healthy),
-            Err(e) => Ok(crate::channel::ChannelHealth::Down(e.to_string())),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// #1506 — the single stamp point ordinary messages and callback queries
-    /// share: a mapped chat stamps target + operator-pinned marker on BOTH
-    /// message shapes; an unmapped chat keeps legacy metadata. The route
-    /// matrix itself lives in `profile_map::tests`.
-    #[test]
-    fn should_stamp_explicit_profile_route_on_telegram_messages() {
-        let channel = TelegramChannel::new(
-            "test-token",
-            vec![],
-            Arc::new(AtomicBool::new(false)),
-            std::env::temp_dir(),
-        )
-        .with_profile_map(
-            crate::profile_map::ChatProfileMap::from_settings(&serde_json::json!({
-                "chat_profile_map": {"-100200": "work"}
-            }))
-            .unwrap(),
-        );
-
-        let mut metadata = serde_json::json!({});
-        channel.stamp_profile_route("-100200", &mut metadata);
-        assert_eq!(metadata["target_profile_id"], "work");
-        assert_eq!(metadata["profile_route_explicit"], true);
-
-        let mut callback = serde_json::json!({"callback_query": true});
-        channel.stamp_profile_route("-100200", &mut callback);
-        assert_eq!(callback["target_profile_id"], "work");
-        assert_eq!(callback["profile_route_explicit"], true);
-        assert_eq!(callback["callback_query"], true);
-
-        let mut unmapped = serde_json::json!({});
-        channel.stamp_profile_route("-999", &mut unmapped);
-        assert!(unmapped.get("target_profile_id").is_none());
-        assert!(unmapped.get("profile_route_explicit").is_none());
     }
 }

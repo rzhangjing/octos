@@ -1,70 +1,178 @@
-//! Middleware/interceptor pipeline for LLM requests and responses.
-//!
-//! Wraps `LlmProvider` with composable layers that can inspect, modify,
-//! or short-circuit requests and responses (logging, cost tracking,
-//! rate limiting, caching, etc.).
+//! Billing / spend-limit enforcement wrapper for LLM providers.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use eyre::Result;
+use futures::StreamExt;
 use octos_core::Message;
+use serde_json::{Value, json};
 
 use crate::config::ChatConfig;
-use crate::provider::LlmProvider;
-use crate::types::{ChatResponse, ChatStream, ToolSpec};
+use crate::openai::OpenAiBilling;
+use crate::provider::{ApiStyle, LlmProvider};
+use crate::types::{ChatResponse, ChatStream, StreamEvent, ToolSpec};
 
-/// A middleware that wraps an LLM provider call.
+type StartUnmetered = Box<dyn FnOnce() -> Result<std::fs::File> + Send>;
+type SpendPolicy =
+    dyn Fn(Option<(String, String)>, bool) -> Result<Option<StartUnmetered>> + Send + Sync;
 
-#[async_trait]
-pub trait LlmMiddleware: Send + Sync {
-    /// Called before the LLM request. Can modify messages/config or short-circuit.
-    /// Return `None` to proceed to the next middleware/provider.
-    /// Return `Some(response)` to short-circuit and skip the actual LLM call.
-    async fn before(
-        &self,
-        _messages: &[Message],
-        _tools: &[ToolSpec],
-        _config: &ChatConfig,
-    ) -> Result<Option<ChatResponse>> {
-        Ok(None)
-    }
-
-    /// Called after a successful LLM response. Can inspect or transform.
-    async fn after(&self, _messages: &[Message], response: ChatResponse) -> Result<ChatResponse> {
-        Ok(response)
-    }
-
-    /// Called when the LLM request fails. Can inspect the error.
-    /// Default: propagates the error unchanged.
-    fn on_error(&self, _error: &eyre::Report) {}
-}
-
-/// An LLM provider wrapped with a middleware stack.
+/// An LLM provider wrapped with turn/profile spend-limit enforcement.
 pub struct MiddlewareStack {
     inner: Arc<dyn LlmProvider>,
-    layers: Vec<Arc<dyn LlmMiddleware>>,
+    requires_billing: bool,
+    spend_policy: Option<Arc<SpendPolicy>>,
 }
 
 impl MiddlewareStack {
-    /// Create a stack wrapping the given provider.
+    /// Create a wrapper around the given provider.
     pub fn new(provider: Arc<dyn LlmProvider>) -> Self {
         Self {
             inner: provider,
-            layers: Vec::new(),
+            requires_billing: false,
+            spend_policy: None,
         }
     }
 
-    /// Add a middleware layer. Layers execute in insertion order.
-    pub fn with(mut self, layer: Arc<dyn LlmMiddleware>) -> Self {
-        self.layers.push(layer);
+    /// Require a priced physical send even if another runtime uses this provider.
+    pub fn require_turn_billing(mut self) -> Self {
+        self.requires_billing = true;
         self
     }
 
-    /// Number of middleware layers.
-    pub fn layer_count(&self) -> usize {
-        self.layers.len()
+    pub fn with_profile_billing(
+        mut self,
+        policy: impl Fn(Option<(String, String)>, bool) -> Result<Option<StartUnmetered>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.spend_policy = Some(Arc::new(policy));
+        self
     }
+
+    fn prepare_team_request(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        config: &ChatConfig,
+    ) -> Result<(ChatConfig, reqwest::Url, Vec<u8>)> {
+        let mut bounded = config.clone();
+        if bounded.max_tokens.is_none() {
+            bounded.max_tokens =
+                self.inner
+                    .resolved_output_limits()
+                    .map(|(_, o)| o)
+                    .or_else(|| {
+                        let m = self.inner.max_output_tokens();
+                        (m > 0).then_some(m)
+                    });
+        }
+        let wire_messages: Vec<Value> = messages
+            .iter()
+            .map(|m| {
+                if m.media.is_empty() {
+                    json!({ "role": format!("{:?}", m.role), "content": m.content })
+                } else {
+                    json!({
+                        "role": format!("{:?}", m.role),
+                        "content": [
+                            { "type": "text", "text": m.content },
+                            { "type": "media" }
+                        ]
+                    })
+                }
+            })
+            .collect();
+        let mut payload = serde_json::Map::new();
+        payload.insert("model".into(), json!(self.inner.model_id()));
+        payload.insert("provider".into(), json!(self.inner.provider_name()));
+        payload.insert("messages".into(), Value::Array(wire_messages));
+        if !tools.is_empty() {
+            payload.insert("tools".into(), serde_json::to_value(tools)?);
+        }
+        if let Some(max_tokens) = bounded.max_tokens {
+            payload.insert("max_tokens".into(), json!(u64::from(max_tokens)));
+        }
+        let body = serde_json::to_vec(&Value::Object(payload))?;
+        let provider_slug: String = self
+            .inner
+            .provider_name()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        let endpoint = reqwest::Url::parse(&format!(
+            "https://provider.local/{}",
+            if provider_slug.is_empty() {
+                "custom"
+            } else {
+                &provider_slug
+            }
+        ))?;
+        Ok((bounded, endpoint, body))
+    }
+
+    async fn check_billing(&self, messages: &[Message]) -> Result<Option<std::fs::File>> {
+        if let Some(policy) = self.spend_policy.clone() {
+            let origin = crate::openai::billing_origin();
+            let text_only = messages.iter().all(|message| message.media.is_empty());
+            if let Some(start) =
+                tokio::task::spawn_blocking(move || policy(origin, text_only)).await??
+            {
+                return start().map(Some);
+            }
+        }
+        if self.requires_billing || self.spend_policy.is_some() {
+            eyre::ensure!(
+                crate::openai::has_turn_billing(),
+                "Spend limit active: this model call has no attributed turn"
+            );
+            eyre::ensure!(
+                self.inner.api_style() == Some(ApiStyle::OpenAiChatCompletions),
+                "Spend limit active: this adapter cannot reserve priced requests; configure an OpenAI-compatible route with input and output prices"
+            );
+        }
+        Ok(None)
+    }
+}
+
+fn usage_to_billing_json(u: &crate::types::TokenUsage) -> Value {
+    let prompt = u64::from(u.input_tokens)
+        .saturating_add(u64::from(u.cache_read_tokens))
+        .saturating_add(u64::from(u.cache_write_tokens));
+    let completion = u64::from(u.output_tokens).saturating_add(u64::from(u.reasoning_tokens));
+    json!({ "prompt_tokens": prompt, "completion_tokens": completion })
+}
+
+fn settle_team_stream(
+    stream: ChatStream,
+    billing: Arc<dyn OpenAiBilling>,
+    attempt: String,
+) -> ChatStream {
+    let state = (stream, billing, Some(attempt), None::<Value>);
+    Box::pin(futures::stream::unfold(Some(state), |state| async move {
+        let (mut stream, billing, mut attempt, mut usage) = state?;
+        let event = stream.next().await?;
+        match event {
+            StreamEvent::Usage(u) => {
+                usage = Some(usage_to_billing_json(&u));
+                Some((
+                    StreamEvent::Usage(u),
+                    Some((stream, billing, attempt, usage)),
+                ))
+            }
+            StreamEvent::Done(reason) => {
+                if let (Some(att), Some(u)) = (attempt.take(), usage.as_ref())
+                    && let Err(error) = billing.settle(&att, u).await
+                {
+                    return Some((StreamEvent::Error(error.to_string()), None));
+                }
+                Some((StreamEvent::Done(reason), None))
+            }
+            StreamEvent::Error(e) => Some((StreamEvent::Error(e), None)),
+            other => Some((other, Some((stream, billing, attempt, usage)))),
+        }
+    }))
 }
 
 #[async_trait]
@@ -75,32 +183,26 @@ impl LlmProvider for MiddlewareStack {
         tools: &[ToolSpec],
         config: &ChatConfig,
     ) -> Result<ChatResponse> {
-        // Run before hooks — any can short-circuit
-        for layer in &self.layers {
-            if let Some(cached) = layer.before(messages, tools, config).await? {
-                return Ok(cached);
+        if let Some(team_billing) = crate::openai::current_team_billing() {
+            if self.inner.api_style() == Some(ApiStyle::OpenAiChatCompletions) {
+                return self.inner.chat(messages, tools, config).await;
             }
+            let (bounded, endpoint, body) = self.prepare_team_request(messages, tools, config)?;
+            let attempt = team_billing.reserve(&endpoint, &body).await?;
+            let response = self.inner.chat(messages, tools, &bounded).await?;
+            let usage = usage_to_billing_json(&response.usage);
+            team_billing.settle(&attempt, &usage).await?;
+            return Ok(response);
         }
-
-        // Call the actual provider
-        let result = self.inner.chat(messages, tools, config).await;
-
-        match result {
-            Ok(response) => {
-                // Run after hooks in order
-                let mut response = response;
-                for layer in &self.layers {
-                    response = layer.after(messages, response).await?;
-                }
-                Ok(response)
-            }
-            Err(e) => {
-                for layer in &self.layers {
-                    layer.on_error(&e);
-                }
-                Err(e)
-            }
-        }
+        let unmetered = self.check_billing(messages).await?;
+        let call = self.inner.chat(messages, tools, config);
+        let result = if unmetered.is_some() {
+            crate::openai::without_turn_billing(call).await
+        } else {
+            call.await
+        };
+        drop(unmetered);
+        result
     }
 
     async fn chat_stream(
@@ -109,142 +211,41 @@ impl LlmProvider for MiddlewareStack {
         tools: &[ToolSpec],
         config: &ChatConfig,
     ) -> Result<ChatStream> {
-        if !self.layers.is_empty() {
-            tracing::debug!(
-                layer_count = self.layers.len(),
-                "streaming call bypasses {} middleware layer(s)",
-                self.layers.len()
-            );
+        if let Some(team_billing) = crate::openai::current_team_billing() {
+            if self.inner.api_style() == Some(ApiStyle::OpenAiChatCompletions) {
+                return self.inner.chat_stream(messages, tools, config).await;
+            }
+            let (bounded, endpoint, body) = self.prepare_team_request(messages, tools, config)?;
+            let attempt = team_billing.reserve(&endpoint, &body).await?;
+            let stream = self.inner.chat_stream(messages, tools, &bounded).await?;
+            return Ok(settle_team_stream(stream, team_billing, attempt));
         }
-        self.inner.chat_stream(messages, tools, config).await
-    }
-
-    fn accepts_image_input(&self) -> bool {
-        self.inner.accepts_image_input()
-    }
-
-    fn model_id(&self) -> &str {
-        self.inner.model_id()
-    }
-
-    fn provider_name(&self) -> &str {
-        self.inner.provider_name()
-    }
-
-    fn provider_metadata(&self) -> crate::ProviderMetadata {
-        // #2194 R4: transparent wrapper — carry the inner slot's cache lane
-        // (and identity) through, or pricing sees the default Residual lane.
-        self.inner.provider_metadata()
-    }
-
-    fn provider_metadata_for_index(
-        &self,
-        provider_index: Option<usize>,
-    ) -> crate::types::ProviderMetadata {
-        self.inner.provider_metadata_for_index(provider_index)
-    }
-
-    fn provider_lane_count(&self) -> usize {
-        self.inner.provider_lane_count()
-    }
-
-    fn api_style(&self) -> Option<crate::provider::ApiStyle> {
-        self.inner.api_style()
-    }
-
-    fn context_window(&self) -> u32 {
-        self.inner.context_window()
-    }
-
-    fn supports_semantic_checkpoint_hints(&self) -> bool {
-        self.inner.supports_semantic_checkpoint_hints()
-    }
-
-    fn report_late_failure(&self) {
-        self.inner.report_late_failure();
-    }
-}
-
-/// Middleware that logs request/response metadata via `tracing`.
-pub struct LoggingMiddleware;
-
-#[async_trait]
-impl LlmMiddleware for LoggingMiddleware {
-    async fn before(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSpec],
-        _config: &ChatConfig,
-    ) -> Result<Option<ChatResponse>> {
-        tracing::debug!(
-            message_count = messages.len(),
-            tool_count = tools.len(),
-            "LLM request"
-        );
-        Ok(None)
-    }
-
-    async fn after(&self, _messages: &[Message], response: ChatResponse) -> Result<ChatResponse> {
-        tracing::debug!(
-            input_tokens = response.usage.input_tokens,
-            output_tokens = response.usage.output_tokens,
-            tool_calls = response.tool_calls.len(),
-            stop = ?response.stop_reason,
-            "LLM response"
-        );
-        Ok(response)
-    }
-
-    fn on_error(&self, error: &eyre::Report) {
-        tracing::warn!("LLM error: {error}");
-    }
-}
-
-/// Middleware that tracks cumulative token usage.
-pub struct CostTracker {
-    total_input: std::sync::atomic::AtomicU64,
-    total_output: std::sync::atomic::AtomicU64,
-    request_count: std::sync::atomic::AtomicU64,
-}
-
-impl CostTracker {
-    pub fn new() -> Self {
-        Self {
-            total_input: std::sync::atomic::AtomicU64::new(0),
-            total_output: std::sync::atomic::AtomicU64::new(0),
-            request_count: std::sync::atomic::AtomicU64::new(0),
+        let unmetered = self.check_billing(messages).await?;
+        let call = self.inner.chat_stream(messages, tools, config);
+        if let Some(activity) = unmetered {
+            let stream = crate::openai::without_turn_billing(call).await?;
+            return Ok(Box::pin(futures::stream::unfold(
+                (stream, activity),
+                |(mut stream, activity)| async move {
+                    let event = stream.next().await?;
+                    Some((event, (stream, activity)))
+                },
+            )));
         }
+        call.await
     }
 
-    pub fn total_input_tokens(&self) -> u64 {
-        self.total_input.load(std::sync::atomic::Ordering::Relaxed)
+    async fn ensure_ready(&self) {
+        self.inner.ensure_ready().await
     }
 
-    pub fn total_output_tokens(&self) -> u64 {
-        self.total_output.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    pub fn request_count(&self) -> u64 {
-        self.request_count
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-impl Default for CostTracker {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait]
-impl LlmMiddleware for CostTracker {
-    async fn after(&self, _messages: &[Message], response: ChatResponse) -> Result<ChatResponse> {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.total_input
-            .fetch_add(u64::from(response.usage.input_tokens), Relaxed);
-        self.total_output
-            .fetch_add(u64::from(response.usage.output_tokens), Relaxed);
-        self.request_count.fetch_add(1, Relaxed);
-        Ok(response)
-    }
+    // #2194 R4: transparent wrapper — carry the inner slot's cache lane
+    // (and identity) through, or pricing sees the default Residual lane.
+    crate::provider::delegate_llm_methods!(self => self.inner;
+        max_output_tokens, estimate_request_tokens, accepts_image_input,
+        model_id, provider_name, provider_metadata, provider_metadata_for_index,
+        provider_lane_count, api_style, context_window,
+        supports_semantic_checkpoint_hints, hint_context_prefetch,
+        drop_context_anchors, oasp_session, report_late_failure
+    );
 }

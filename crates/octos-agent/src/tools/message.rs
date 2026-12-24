@@ -8,19 +8,54 @@ use tokio::sync::mpsc;
 
 use super::{Tool, ToolResult};
 
+/// Shared mutable `(channel, chat_id)` target context used by outbound gateway tools.
+pub(super) struct ChannelContext {
+    channel: std::sync::Mutex<String>,
+    chat_id: std::sync::Mutex<String>,
+}
+
+impl ChannelContext {
+    pub(super) fn new() -> Self {
+        Self::with_context(String::new(), String::new())
+    }
+
+    pub(super) fn with_context(channel: impl Into<String>, chat_id: impl Into<String>) -> Self {
+        Self {
+            channel: std::sync::Mutex::new(channel.into()),
+            chat_id: std::sync::Mutex::new(chat_id.into()),
+        }
+    }
+
+    pub(super) fn set(&self, channel: &str, chat_id: &str) {
+        *self.channel.lock().unwrap_or_else(|e| e.into_inner()) = channel.to_string();
+        *self.chat_id.lock().unwrap_or_else(|e| e.into_inner()) = chat_id.to_string();
+    }
+
+    pub(super) fn snapshot(&self) -> (String, String) {
+        (
+            self.channel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            self.chat_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        )
+    }
+}
+
 /// Tool that sends messages to channels from the agent.
 pub struct MessageTool {
     out_tx: mpsc::Sender<OutboundMessage>,
-    default_channel: std::sync::Mutex<String>,
-    default_chat_id: std::sync::Mutex<String>,
+    ctx: ChannelContext,
 }
 
 impl MessageTool {
     pub fn new(out_tx: mpsc::Sender<OutboundMessage>) -> Self {
         Self {
             out_tx,
-            default_channel: std::sync::Mutex::new(String::new()),
-            default_chat_id: std::sync::Mutex::new(String::new()),
+            ctx: ChannelContext::new(),
         }
     }
 
@@ -32,8 +67,7 @@ impl MessageTool {
     ) -> Self {
         Self {
             out_tx,
-            default_channel: std::sync::Mutex::new(channel.into()),
-            default_chat_id: std::sync::Mutex::new(chat_id.into()),
+            ctx: ChannelContext::with_context(channel, chat_id),
         }
     }
 
@@ -42,14 +76,7 @@ impl MessageTool {
     /// concurrent sessions, a race condition exists between set_context() and tool
     /// execution. Prefer with_context() for per-session instances when possible.
     pub fn set_context(&self, channel: &str, chat_id: &str) {
-        *self
-            .default_channel
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = channel.to_string();
-        *self
-            .default_chat_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = chat_id.to_string();
+        self.ctx.set(channel, chat_id);
     }
 }
 
@@ -107,35 +134,39 @@ impl Tool for MessageTool {
         let input: Input =
             serde_json::from_value(args.clone()).wrap_err("invalid message tool input")?;
 
-        let channel = input.channel.unwrap_or_else(|| {
-            self.default_channel
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        });
-        let chat_id = input.chat_id.unwrap_or_else(|| {
-            self.default_chat_id
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        });
+        let (bound_channel, bound_chat_id) = self.ctx.snapshot();
+        let (explicit_channel, explicit_chat_id) = (input.channel, input.chat_id);
+        let channel = explicit_channel
+            .clone()
+            .unwrap_or_else(|| bound_channel.clone());
+        let chat_id = explicit_chat_id
+            .clone()
+            .unwrap_or_else(|| bound_chat_id.clone());
 
         if channel.is_empty() || chat_id.is_empty() {
-            return Ok(ToolResult {
-                output: "Error: No target channel/chat specified.".into(),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail("Error: No target channel/chat specified."));
+        }
+
+        for (field, requested, bound) in [
+            ("channel", &explicit_channel, &bound_channel),
+            ("chat_id", &explicit_chat_id, &bound_chat_id),
+        ] {
+            if let Some(req) = requested
+                && !bound.is_empty()
+                && req != bound
+            {
+                return Ok(ToolResult::fail(format!(
+                    "Error: message {field} must match the current conversation ({bound}), not {req}"
+                )));
+            }
         }
 
         // Suppress low-value "thinking/processing" acknowledgment messages
         let normalized = input.content.trim().to_lowercase();
         if is_thinking_filler(&normalized) {
-            return Ok(ToolResult {
-                output: "Skipped: don't send thinking/processing messages.".into(),
-                success: true,
-                ..Default::default()
-            });
+            return Ok(ToolResult::ok(
+                "Skipped: don't send thinking/processing messages.",
+            ));
         }
 
         let msg = OutboundMessage {
@@ -152,11 +183,9 @@ impl Tool for MessageTool {
             .await
             .map_err(|e| eyre::eyre!("failed to send message: {e}"))?;
 
-        Ok(ToolResult {
-            output: format!("Message sent to {channel}:{chat_id}"),
-            success: true,
-            ..Default::default()
-        })
+        Ok(ToolResult::ok(format!(
+            "Message sent to {channel}:{chat_id}"
+        )))
     }
 }
 

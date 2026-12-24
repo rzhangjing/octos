@@ -18,10 +18,10 @@
 //!   `BackgroundTask::tool_call_id`; the LLM never supplies a path.
 //! - For `file` mode the LLM-supplied path is resolved against
 //!   `workspace_root` through
-//!   [`octos_core::file_handle::resolve_tool_path`]. Workspace-relative
+//!   [`octos_runtime_support::file_handle::resolve_tool_path`]. Workspace-relative
 //!   paths reject traversal, absolute paths must lie inside the
 //!   workspace root, and any resolution outside the
-//!   [`octos_core::file_handle::ToolPathScope::Workspace`] scope is
+//!   [`octos_runtime_support::file_handle::ToolPathScope::Workspace`] scope is
 //!   refused — this tool does not surface uploads or profile files.
 //!   The file is also restricted to one of the task's `output_files`,
 //!   which the supervisor records once the task has completed.
@@ -46,22 +46,22 @@ use super::{Tool, ToolResult};
 
 /// Hard cap on the bytes any single `read_task_output` call returns. Keeps
 /// the LLM context from being re-polluted by large research reports.
-pub const MAX_OUTPUT_BYTES: usize = 4 * 1024;
+pub(crate) const MAX_OUTPUT_BYTES: usize = 4 * 1024;
 
 /// Hard cap on the bytes the tool will read off disk before applying the
 /// requested mode. Larger than `MAX_OUTPUT_BYTES` so head/tail/grep can scan
 /// a meaningful slice of a multi-megabyte log without blowing the heap.
-pub const MAX_READ_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_READ_BYTES: usize = 1024 * 1024;
 
 /// Default line cap for head/tail when the LLM omits one.
-pub const DEFAULT_LINE_LIMIT: usize = 50;
+pub(crate) const DEFAULT_LINE_LIMIT: usize = 50;
 
 /// Hard cap on lines in head/tail/grep/line_range — bounds per-call latency
 /// and prevents adversarial line counts from triggering large allocations.
-pub const MAX_LINE_LIMIT: usize = 500;
+pub(crate) const MAX_LINE_LIMIT: usize = 500;
 
 /// Hard cap on grep matches per call.
-pub const MAX_GREP_MATCHES: usize = 100;
+pub(crate) const MAX_GREP_MATCHES: usize = 100;
 
 /// `read_task_output` tool.
 pub struct ReadTaskOutputTool {
@@ -203,11 +203,10 @@ impl Tool for ReadTaskOutputTool {
         let task = match self.supervisor.get_task(&input.task_handle) {
             Some(t) => t,
             None => {
-                return Ok(ToolResult {
-                    output: format!("task_handle '{}' not found", input.task_handle),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(format!(
+                    "task_handle '{}' not found",
+                    input.task_handle
+                )));
             }
         };
 
@@ -215,14 +214,10 @@ impl Tool for ReadTaskOutputTool {
         // session's task output even if it guesses a `task_handle`.
         if let Some(ref owner) = task.session_key {
             if owner != &self.session_key {
-                return Ok(ToolResult {
-                    output: format!(
-                        "task_handle '{}' belongs to a different session",
-                        input.task_handle
-                    ),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(format!(
+                    "task_handle '{}' belongs to a different session",
+                    input.task_handle
+                )));
             }
         }
 
@@ -232,7 +227,11 @@ impl Tool for ReadTaskOutputTool {
             // sample the END of the file, not the first 1 MiB. Pass the
             // mode hint into the read helper so it can seek-from-end.
             inline_mode => {
-                let mut text = self.read_router_text(&task, mode_hint(&inline_mode))?;
+                let mut text = self
+                    .router_path_for(&task)
+                    .map(|p| read_capped_file(&p, mode_hint(&inline_mode), false))
+                    .transpose()?
+                    .unwrap_or_default();
                 // Black-hole fix: a background `spawn` child's transcript
                 // never flows through the SubAgentOutputRouter (only
                 // spawn_only tools append to it), so for such tasks the
@@ -241,10 +240,10 @@ impl Tool for ReadTaskOutputTool {
                 // lost" and re-did (or overwrote) its work. Fall back to the
                 // supervisor-recorded final output so head/tail/grep operate
                 // on the child's actual result.
-                if text.is_empty() {
-                    if let Some(final_output) = task.final_output.as_deref() {
-                        text = final_output.to_string();
-                    }
+                if text.is_empty()
+                    && let Some(final_output) = task.final_output.as_deref()
+                {
+                    text = final_output.to_string();
                 }
                 if text.is_empty() {
                     // Say WHY there is nothing rather than returning "".
@@ -260,12 +259,10 @@ impl Tool for ReadTaskOutputTool {
             }
         };
 
-        let trimmed = truncate_to_cap(body);
-        Ok(ToolResult {
-            output: trimmed,
-            success: true,
-            ..Default::default()
-        })
+        // Cap the final tool output at `MAX_OUTPUT_BYTES`, byte-safe (UTF-8 boundary).
+        let mut trimmed = body;
+        octos_core::truncate_utf8(&mut trimmed, MAX_OUTPUT_BYTES, "\n…[truncated]");
+        Ok(ToolResult::ok(trimmed))
     }
 }
 
@@ -276,18 +273,6 @@ impl ReadTaskOutputTool {
         // for spawn_only background tasks: `agent:<tool_call_id>`.
         let session_id = format!("agent:{}", task.tool_call_id);
         Some(router.path_for(&session_id, &task.id))
-    }
-
-    fn read_router_text(
-        &self,
-        task: &crate::task_supervisor::BackgroundTask,
-        hint: ReadDirection,
-    ) -> Result<String> {
-        let path = match self.router_path_for(task) {
-            Some(p) => p,
-            None => return Ok(String::new()),
-        };
-        read_capped(&path, hint)
     }
 
     fn read_file(
@@ -366,7 +351,7 @@ impl ReadTaskOutputTool {
         // reader must seek to the END of multi-megabyte files; otherwise
         // tail returns the last lines of the first 1 MiB. Mirror the
         // router-side hint logic.
-        let text = read_capped_no_follow(&resolved, mode_hint(&mode))?;
+        let text = read_capped_file(&resolved, mode_hint(&mode), true)?;
         apply_mode(&text, mode)
     }
 }
@@ -380,7 +365,7 @@ impl ReadTaskOutputTool {
 /// `output_files` field (which are often absolute under the workspace).
 ///
 /// Routed through the unified
-/// [`octos_core::file_handle::resolve_tool_path`] resolver since the
+/// [`octos_runtime_support::file_handle::resolve_tool_path`] resolver since the
 /// unified table already encodes "absolute inside workspace OR
 /// workspace-relative" semantics. Only the [`ToolPathScope::Workspace`]
 /// scope is permitted here — upload-tmpdir / profile-root scopes would
@@ -388,7 +373,7 @@ impl ReadTaskOutputTool {
 /// `output_files` whitelist, which is the whole point of this tool's
 /// gating.
 fn resolve_handle_path(workspace_root: &Path, user_path: &str) -> Result<PathBuf> {
-    use octos_core::file_handle::{ToolPathError, ToolPathScope, resolve_tool_path};
+    use octos_runtime_support::file_handle::{ToolPathError, ToolPathScope, resolve_tool_path};
     match resolve_tool_path(workspace_root, None, user_path) {
         Ok(resolved) => {
             if resolved.scope == ToolPathScope::Workspace {
@@ -494,7 +479,7 @@ fn reject_symlinked_ancestors(workspace_root: &Path, resolved: &Path) -> Result<
 }
 
 // Note: the previous `normalize_inside_workspace` helper retired with
-// the migration to `octos_core::file_handle::resolve_tool_path`. The
+// the migration to `octos_runtime_support::file_handle::resolve_tool_path`. The
 // unified resolver does the absolute-vs-workspace containment check
 // (with macOS firmlink collapsing) so this duplicate is no longer
 // needed.
@@ -588,45 +573,32 @@ fn mode_hint(mode: &ReadMode) -> ReadDirection {
 /// output yet). When `direction` is `FromEnd`, seeks to the end of the
 /// file and reads the trailing window — required for `tail` mode against
 /// multi-megabyte logs.
-fn read_capped(path: &Path, direction: ReadDirection) -> Result<String> {
-    let file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(e) => return Err(eyre::eyre!("failed to open {}: {e}", path.display())),
-    };
-    read_capped_with_direction(file, direction, path)
-}
-
-/// O_NOFOLLOW variant for `file` mode: a symlink inside the workspace must
-/// not redirect the read to a file outside the workspace boundary.
-/// Mirrors the safety the built-in `read_file` tool gets.
-fn read_capped_no_follow(path: &Path, direction: ReadDirection) -> Result<String> {
+///
+/// `no_follow` is the O_NOFOLLOW variant for `file` mode: a symlink inside
+/// the workspace must not redirect the read to a file outside the workspace
+/// boundary. Mirrors the safety the built-in `read_file` tool gets. The
+/// router-side read (`no_follow = false`) follows symlinks, as before.
+fn read_capped_file(path: &Path, direction: ReadDirection, no_follow: bool) -> Result<String> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(not(unix))]
-    {
-        if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-            eyre::bail!("symlink rejected: {}", path.display());
+    if no_follow {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        #[cfg(not(unix))]
+        {
+            if path.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+                eyre::bail!("symlink rejected: {}", path.display());
+            }
         }
     }
-    let file = match opts.open(path) {
+    let mut file = match opts.open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
         Err(e) => return Err(eyre::eyre!("failed to open {}: {e}", path.display())),
     };
-    read_capped_with_direction(file, direction, path)
-}
-
-fn read_capped_with_direction(
-    mut file: std::fs::File,
-    direction: ReadDirection,
-    path: &Path,
-) -> Result<String> {
     let len = file
         .metadata()
         .map(|m| m.len())
@@ -636,23 +608,9 @@ fn read_capped_with_direction(
             .wrap_err_with(|| format!("seek {}", path.display()))?;
     }
     let mut buf = Vec::with_capacity(MAX_READ_BYTES.min(64 * 1024));
-    let mut limited = file.by_ref().take(MAX_READ_BYTES as u64);
-    limited
+    file.by_ref()
+        .take(MAX_READ_BYTES as u64)
         .read_to_end(&mut buf)
         .wrap_err_with(|| format!("read {}", path.display()))?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
-}
-
-/// Cap the final tool output at `MAX_OUTPUT_BYTES`, byte-safe (UTF-8 boundary).
-fn truncate_to_cap(mut s: String) -> String {
-    if s.len() <= MAX_OUTPUT_BYTES {
-        return s;
-    }
-    let mut cut = MAX_OUTPUT_BYTES;
-    while cut > 0 && !s.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    s.truncate(cut);
-    s.push_str("\n…[truncated]");
-    s
 }

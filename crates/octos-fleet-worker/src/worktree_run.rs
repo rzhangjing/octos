@@ -48,7 +48,7 @@
 //! criterion is answered from the commit too.
 //!
 //! That checkout is a repository of its own
-//! ([`octos_core::clean_checkout_command`]): it borrows the task repository's
+//! ([`octos_runtime_support::clean_checkout_command`]): it borrows the task repository's
 //! objects and reads none of its configuration, attribute files or hooks —
 //! all of which a worker can write. A filter planted there to rewrite a file
 //! as it is checked out therefore changes nothing: the files tested are the
@@ -101,13 +101,15 @@ use octos_agent::policy::{CommandPolicy, Decision, SafePolicy};
 use octos_agent::sandbox::Sandbox;
 use octos_fleet::{
     AcceptanceVerdict, BeginVerification, BindWorktreeOutcome, CompleteOutcome, EvidenceRef,
-    FailingTest, FleetKernelStore, TaskView, VerificationPhase, VerificationRecord,
-    VerificationRequest, Verifier, WorktreeBindRequest, WorktreeBinding,
+    FleetKernelStore, TaskView, VerificationPhase, VerificationRecord, VerificationRequest,
+    Verifier, WorktreeBindRequest, WorktreeBinding,
 };
 use sha2::{Digest, Sha256};
 
 use crate::worker::{
-    AttemptOutcome, WorktreeContext, populate_worktree, run_sandboxed_git, sandboxed_git_command,
+    AttemptDisposition, WorktreeContext, populate_worktree, rejected_verdict,
+    remove_checkout_async, run_sandboxed_git, sandboxed_git_command, terminated_verdict,
+    wait_with_kill,
 };
 use crate::{AgentFactory, SandboxGrant};
 
@@ -123,108 +125,10 @@ const MAX_VERIFICATION_RUNS: usize = 2;
 const EXIT_CANNOT_EXECUTE: i32 = 126;
 const EXIT_NOT_FOUND: i32 = 127;
 
-/// A point at which a test can stop an attempt dead, as if the host had been
-/// killed there: nothing after the point runs, and only what was already
-/// committed to the store or the repository survives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum KillPoint {
-    /// The admitted test has exited on the base revision; its outcome is not
-    /// committed yet.
-    AdmissionCommandExited,
-    /// An acceptance command has exited on the candidate commit; its outcome
-    /// is not committed yet.
-    AcceptanceCommandExited,
-    /// The attempt's verdict is computed; the completion is not committed yet.
-    BeforeCompletion,
-    /// Recovered work is committed and this attempt's directory is recorded as
-    /// holding it; the interrupted attempt's directory is not retired yet.
-    BeforeRetiringDead,
-}
-
-/// Stop here forever if a test armed `point` for `store`. Compiles to nothing
-/// outside tests.
-#[cfg(not(test))]
-pub(crate) async fn kill_point(_store: &Arc<FleetKernelStore>, _point: KillPoint) {}
-
-#[cfg(test)]
-pub(crate) use kill_points::hit as kill_point;
-
-#[cfg(test)]
-pub(crate) mod kill_points {
-    use std::collections::HashMap;
-    use std::sync::{Arc, LazyLock, Mutex};
-
-    use octos_fleet::FleetKernelStore;
-    use tokio::sync::oneshot;
-
-    use super::KillPoint;
-
-    /// A store instance and a point in an attempt running against it.
-    type Key = (usize, KillPoint);
-
-    /// An armed point: how many more arrivals go through before one is stopped,
-    /// and whom to tell when it is.
-    struct Armed {
-        passes: usize,
-        reached: oneshot::Sender<()>,
-    }
-
-    /// Armed kill points, keyed by the store INSTANCE so concurrently running
-    /// tests (each with its own store) never trip one another's.
-    static ARMED: LazyLock<Mutex<HashMap<Key, Armed>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-
-    fn key(store: &Arc<FleetKernelStore>, point: KillPoint) -> Key {
-        (Arc::as_ptr(store) as usize, point)
-    }
-
-    /// Arm `point` once for `store`. The receiver resolves when an attempt
-    /// reaches the point — and that attempt never proceeds past it.
-    #[allow(dead_code)]
-    pub(crate) fn arm(store: &Arc<FleetKernelStore>, point: KillPoint) -> oneshot::Receiver<()> {
-        arm_after(store, point, 0)
-    }
-
-    /// Like [`arm`], but the first `passes` arrivals at `point` go through and
-    /// the one after them is stopped.
-    #[allow(dead_code)]
-    pub(crate) fn arm_after(
-        store: &Arc<FleetKernelStore>,
-        point: KillPoint,
-        passes: usize,
-    ) -> oneshot::Receiver<()> {
-        let (reached, rx) = oneshot::channel();
-        ARMED
-            .lock()
-            .unwrap()
-            .insert(key(store, point), Armed { passes, reached });
-        rx
-    }
-
-    pub(crate) async fn hit(store: &Arc<FleetKernelStore>, point: KillPoint) {
-        let reached = {
-            let mut armed = ARMED.lock().unwrap();
-            let key = key(store, point);
-            match armed.get_mut(&key) {
-                Some(point) if point.passes > 0 => {
-                    point.passes -= 1;
-                    None
-                }
-                Some(_) => armed.remove(&key).map(|point| point.reached),
-                None => None,
-            }
-        };
-        if let Some(reached) = reached {
-            let _ = reached.send(());
-            std::future::pending::<()>().await;
-        }
-    }
-}
-
 /// The attempt cannot continue and its outcome is already decided: a store
 /// fence was lost (the attempt is not ours any more) or the store itself failed.
 /// [`crate::run_attempt`] returns the outcome unchanged.
-pub(crate) struct Stop(pub(crate) AttemptOutcome);
+pub(crate) struct Stop(pub(crate) AttemptDisposition);
 
 /// What admission decided.
 pub(crate) enum Admission {
@@ -243,24 +147,20 @@ pub(crate) enum Admission {
 }
 
 impl Admission {
-    fn terminated(reason: String) -> Self {
-        Admission::Settled {
-            verdict: AcceptanceVerdict::Terminated {
-                reason: reason.clone(),
-            },
-            error: Some(reason),
+    fn settled(pair: (AcceptanceVerdict, Option<String>)) -> Self {
+        Self::Settled {
+            verdict: pair.0,
+            error: pair.1,
             output: String::new(),
         }
     }
 
+    fn terminated(reason: String) -> Self {
+        Self::settled(terminated_verdict(reason))
+    }
+
     fn rejected(reason: String) -> Self {
-        Admission::Settled {
-            verdict: AcceptanceVerdict::Rejected {
-                reason: reason.clone(),
-            },
-            error: Some(reason),
-            output: String::new(),
-        }
+        Self::settled(rejected_verdict(reason))
     }
 }
 
@@ -297,8 +197,6 @@ pub(crate) struct WorktreeRun<'a, C: Fn() -> u64> {
     pub(crate) attempt_id: &'a str,
     pub(crate) owner_epoch: u64,
     pub(crate) task_view: &'a TaskView,
-    /// The failing test the task was admitted on, when it names one.
-    pub(crate) admitted_test: Option<&'a FailingTest>,
     pub(crate) worktree: &'a WorktreeContext,
     /// The sandbox confined to the attempt's own checkout: populate and commit
     /// run here. No check does.
@@ -345,7 +243,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             .await
         {
             Ok(BindWorktreeOutcome::Bound(binding)) => binding,
-            Ok(BindWorktreeOutcome::Superseded) => return Err(Stop(AttemptOutcome::Superseded)),
+            Ok(BindWorktreeOutcome::Superseded) => return Err(Stop(AttemptDisposition::Settled)),
             Err(err) => return Err(self.record_error("bind_worktree", &err)),
         };
 
@@ -387,13 +285,12 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             .await
         {
             Ok(CompleteOutcome::Completed) => {}
-            Ok(CompleteOutcome::Superseded) => return Err(Stop(AttemptOutcome::Superseded)),
+            Ok(CompleteOutcome::Superseded) => return Err(Stop(AttemptDisposition::Settled)),
             Err(err) => return Err(self.record_error("mark_worktree_populated", &err)),
         }
         if let Some(dead) = dead {
             // The record names this attempt's directory now, so the dead one
             // is no longer where the work is: it can go.
-            kill_point(self.store, KillPoint::BeforeRetiringDead).await;
             self.retire(dead).await;
         }
 
@@ -419,7 +316,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             )
         };
 
-        if self.admitted_test.is_none() {
+        if self.task_view.failing_test.is_none() {
             // Without an admitted failing test the acceptance criteria do not
             // by themselves say the work is FINISHED (a task may have none at
             // all), and the interrupted attempt never said so either. Recovered
@@ -478,7 +375,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
     ///
     /// The commit is strict (a snapshot that did not commit leaves the work
     /// only in `dead`), and it does not depend on where `dead`'s `HEAD` points:
-    /// see [`octos_core::deliverable_commit_command`].
+    /// see [`octos_runtime_support::deliverable_commit_command`].
     async fn snapshot_dead(
         &self,
         dead: &Path,
@@ -499,11 +396,13 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             Err(reason) => return failed(reason),
         };
         let message = format!("fleet {} recovered work", self.task_id);
-        let command = match octos_core::recovery_snapshot_command(&self.worktree.branch, &message) {
-            Ok(command) => command,
-            Err(err) => return failed(format!("{err:#}")),
-        };
-        match run_sandboxed_git(&sandbox, dead, &command, budget, true).await {
+        let command =
+            match octos_runtime_support::recovery_snapshot_command(&self.worktree.branch, &message)
+            {
+                Ok(command) => command,
+                Err(err) => return failed(format!("{err:#}")),
+            };
+        match run_sandboxed_git(&sandbox, dead, &command, budget).await {
             Ok(()) => None,
             Err(err) => failed(err),
         }
@@ -516,13 +415,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
     /// repository. From here on that process and this attempt share no working
     /// directory.
     async fn retire(&self, dead: &Path) {
-        let repo_root = self.worktree.repo_root.clone();
-        let work_root = self.worktree.work_root.clone();
-        let retired = dead.to_path_buf();
-        let _ = tokio::task::spawn_blocking(move || {
-            octos_core::remove_checkout_keep_branch(&repo_root, &work_root, &retired);
-        })
-        .await;
+        self.remove_clean(dead.to_path_buf()).await;
         if dead.exists() {
             // Something is still creating files there. The directory is
             // unregistered (git does not work in it) and nothing reads it
@@ -604,7 +497,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
                     }
                 };
                 let checked = self.run_recorded(&clean, &request, budget).await;
-                self.close_clean(clean).await;
+                self.remove_clean(clean.dir).await;
                 match checked? {
                     Checked::Receipt(receipt) => receipt,
                     Checked::DeadlineExceeded => {
@@ -657,33 +550,35 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
         mut budget: Duration,
     ) -> Result<(AcceptanceVerdict, Option<String>), Stop> {
         let message = format!("fleet {} deliverable", self.task_id);
-        let snapshot = match octos_core::recovery_snapshot_command(&self.worktree.branch, &message)
-        {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                return Ok(terminated(format!(
-                    "could not commit the worktree for verification: {err:#}"
-                )));
-            }
-        };
+        let snapshot =
+            match octos_runtime_support::recovery_snapshot_command(&self.worktree.branch, &message)
+            {
+                Ok(snapshot) => snapshot,
+                Err(err) => {
+                    return Ok(terminated_verdict(format!(
+                        "could not commit the worktree for verification: {err:#}"
+                    )));
+                }
+            };
         let mut verified: Option<(String, Vec<EvidenceRef>)> = None;
 
         for run in 0..=MAX_VERIFICATION_RUNS {
             if budget.is_zero() {
-                return Ok(terminated("acceptance deadline exceeded".to_string()));
+                return Ok(terminated_verdict(
+                    "acceptance deadline exceeded".to_string(),
+                ));
             }
             let started = Instant::now();
-            let committed =
-                run_sandboxed_git(self.sandbox, self.checkout, &snapshot, budget, true).await;
+            let committed = run_sandboxed_git(self.sandbox, self.checkout, &snapshot, budget).await;
             budget = budget.saturating_sub(started.elapsed());
             if let Err(err) = committed {
-                return Ok(terminated(format!(
+                return Ok(terminated_verdict(format!(
                     "could not commit the worktree for verification: {err}"
                 )));
             }
             let (commit, tree) = match self.head().await {
                 Ok(head) => head,
-                Err(reason) => return Ok(terminated(reason)),
+                Err(reason) => return Ok(terminated_verdict(reason)),
             };
 
             if let Some((tested_tree, evidence)) = &verified {
@@ -700,7 +595,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
                 break;
             }
             if tree == base.base_tree {
-                return Ok(rejected(format!(
+                return Ok(rejected_verdict(format!(
                     "no changes relative to base revision {} for task {} — there is no patch to \
                      verify or deliver",
                     base.base_commit, self.task_id
@@ -709,12 +604,12 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
 
             match self.check_criteria(&commit, &tree, &mut budget).await? {
                 Criteria::Passed(evidence) => verified = Some((tree, evidence)),
-                Criteria::Rejected(reason) => return Ok(rejected(reason)),
-                Criteria::Terminated(reason) => return Ok(terminated(reason)),
+                Criteria::Rejected(reason) => return Ok(rejected_verdict(reason)),
+                Criteria::Terminated(reason) => return Ok(terminated_verdict(reason)),
             }
         }
 
-        Ok(rejected(format!(
+        Ok(rejected_verdict(format!(
             "the worktree kept changing while it was being verified; no receipt can be bound to \
              the commit that would be delivered for task {}",
             self.task_id
@@ -811,7 +706,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             }
         };
         let outcome = self.run_commands(&clean, &commands, budget).await;
-        self.close_clean(clean).await;
+        self.remove_clean(clean.dir).await;
         Ok(match outcome? {
             Criteria::Passed(receipts) => {
                 evidence.extend(receipts);
@@ -888,7 +783,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
                 }
                 op_id
             }
-            Ok(BeginVerification::Superseded) => return Err(Stop(AttemptOutcome::Superseded)),
+            Ok(BeginVerification::Superseded) => return Err(Stop(AttemptDisposition::Settled)),
             Err(err) => return Err(self.record_error("begin_verification", &err)),
         };
 
@@ -900,12 +795,6 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             Err(CommandFailure::TimedOut) => return Ok(Checked::DeadlineExceeded),
             Err(CommandFailure::CannotRun(reason)) => return Ok(Checked::CannotRun(reason)),
         };
-
-        let exited = match request.phase {
-            VerificationPhase::Admission => KillPoint::AdmissionCommandExited,
-            VerificationPhase::Acceptance => KillPoint::AcceptanceCommandExited,
-        };
-        kill_point(self.store, exited).await;
 
         match self
             .store
@@ -922,7 +811,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             .await
         {
             Ok(Some(receipt)) => Ok(Checked::Receipt(receipt)),
-            Ok(None) => Err(Stop(AttemptOutcome::Superseded)),
+            Ok(None) => Err(Stop(AttemptDisposition::Settled)),
             Err(err) => Err(self.record_error("commit_verification", &err)),
         }
     }
@@ -945,7 +834,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
     /// nothing an earlier run wrote can be in it, and a process that outlived
     /// an earlier attempt does not know its name. It is filled as a repository
     /// of its own that borrows the task repository's objects and reads none of
-    /// its configuration ([`octos_core::clean_checkout_command`]), so its files
+    /// its configuration ([`octos_runtime_support::clean_checkout_command`]), so its files
     /// are the commit's own whatever a worker wrote into the shared `.git`. The
     /// sandbox is made by the same factory, from the same grant, as the
     /// attempt's own; one that does not isolate, or cannot run the worktree
@@ -957,9 +846,9 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
     ) -> Result<CleanCheckout, String> {
         let number = self.clean_checkouts.fetch_add(1, Ordering::Relaxed);
         let label = format!("{}-{number}", octos_core::safe_filename(self.attempt_id));
-        let dir = octos_core::clean_checkout_path(&self.worktree.stem, &label)
+        let dir = octos_runtime_support::clean_checkout_path(&self.worktree.stem, &label)
             .map_err(|err| format!("{err:#}"))?;
-        let fill = octos_core::clean_checkout_command(&self.worktree.git_dir, commit)
+        let fill = octos_runtime_support::clean_checkout_command(&self.worktree.git_dir, commit)
             .map_err(|err| format!("{err:#}"))?;
 
         let started = Instant::now();
@@ -967,7 +856,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             let work_root = self.worktree.work_root.clone();
             let dir = dir.clone();
             tokio::task::spawn_blocking(move || {
-                octos_core::prepare_clean_checkout_dir(&work_root, &dir)
+                octos_runtime_support::prepare_clean_checkout_dir(&work_root, &dir)
             })
             .await
         };
@@ -986,7 +875,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             }
         };
         let started = Instant::now();
-        let filled = run_sandboxed_git(&sandbox, &dir, &fill, *budget, true).await;
+        let filled = run_sandboxed_git(&sandbox, &dir, &fill, *budget).await;
         *budget = budget.saturating_sub(started.elapsed());
         if let Err(reason) = filled {
             self.remove_clean(dir).await;
@@ -995,19 +884,14 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
         Ok(CleanCheckout { dir, sandbox })
     }
 
-    /// Remove a clean checkout once its commands have run.
-    async fn close_clean(&self, clean: CleanCheckout) {
-        self.remove_clean(clean.dir).await;
-    }
-
     /// Remove a clean checkout directory. Best-effort: one that is left behind
     /// is removed when the task is next dispatched.
     async fn remove_clean(&self, dir: PathBuf) {
-        let repo_root = self.worktree.repo_root.clone();
-        let work_root = self.worktree.work_root.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            octos_core::remove_checkout_keep_branch(&repo_root, &work_root, &dir);
-        })
+        remove_checkout_async(
+            self.worktree.repo_root.clone(),
+            self.worktree.work_root.clone(),
+            dir,
+        )
         .await;
     }
 
@@ -1016,7 +900,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
         let repo_root = self.worktree.repo_root.clone();
         let (commit, path) = (commit.to_string(), path.to_string());
         tokio::task::spawn_blocking(move || {
-            octos_core::commit_has_regular_file(&repo_root, &commit, &path)
+            octos_runtime_support::commit_has_regular_file(&repo_root, &commit, &path)
         })
         .await
         .map_err(|err| format!("reading the commit failed: {err}"))?
@@ -1028,7 +912,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
     /// runnable `CommandExit(0)` (plan validation refuses such a plan, so this
     /// is a stored plan that predates or bypassed it).
     fn admitted_test_command(&self) -> Result<Option<(&str, &str)>, String> {
-        let Some(named) = self.admitted_test else {
+        let Some(named) = &self.task_view.failing_test else {
             return Ok(None);
         };
         self.task_view
@@ -1055,10 +939,12 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
     async fn head(&self) -> Result<(String, String), String> {
         let repo_root = self.worktree.repo_root.clone();
         let branch = self.worktree.branch.clone();
-        tokio::task::spawn_blocking(move || octos_core::branch_commit_and_tree(&repo_root, &branch))
-            .await
-            .map_err(|err| format!("reading the task branch failed: {err}"))?
-            .map_err(|err| format!("reading the task branch failed: {err:#}"))
+        tokio::task::spawn_blocking(move || {
+            octos_runtime_support::branch_commit_and_tree(&repo_root, &branch)
+        })
+        .await
+        .map_err(|err| format!("reading the task branch failed: {err}"))?
+        .map_err(|err| format!("reading the task branch failed: {err:#}"))
     }
 
     fn record_error(&self, op: &str, err: &eyre::Report) -> Stop {
@@ -1067,9 +953,7 @@ impl<C: Fn() -> u64> WorktreeRun<'_, C> {
             error = %err,
             "fleet worker: {op} errored",
         );
-        Stop(AttemptOutcome::RecordError {
-            reason: format!("{op} errored: {err}"),
-        })
+        Stop(AttemptDisposition::RecordError)
     }
 }
 
@@ -1102,24 +986,6 @@ fn failure(request: &VerificationRequest, receipt: &VerificationRecord) -> Strin
     format!(
         "acceptance failed — {}: `{}` ended with {status} in a clean checkout of commit {}",
         request.criterion_id, request.command, request.commit
-    )
-}
-
-fn rejected(reason: String) -> (AcceptanceVerdict, Option<String>) {
-    (
-        AcceptanceVerdict::Rejected {
-            reason: reason.clone(),
-        },
-        Some(reason),
-    )
-}
-
-fn terminated(reason: String) -> (AcceptanceVerdict, Option<String>) {
-    (
-        AcceptanceVerdict::Terminated {
-            reason: reason.clone(),
-        },
-        Some(reason),
     )
 }
 
@@ -1162,7 +1028,7 @@ async fn run_command(
     }
     let quoted = cmd
         .split_whitespace()
-        .map(posix_quote)
+        .map(octos_runtime_support::sh_single_quote)
         .collect::<Vec<_>>()
         .join(" ");
     if quoted.is_empty() {
@@ -1183,18 +1049,13 @@ async fn run_command(
         .spawn()
         .map_err(|err| CommandFailure::CannotRun(format!("failed to spawn: {err}")))?;
     let pid = child.id();
-    match tokio::time::timeout(budget, child.wait_with_output()).await {
-        Ok(Ok(output)) => Ok(CommandOutput {
+    match wait_with_kill(pid, budget, child.wait_with_output()).await {
+        Some(Ok(output)) => Ok(CommandOutput {
             exit_status: output.status.code(),
             sha256: output_digest(&output.stdout, &output.stderr),
         }),
-        Ok(Err(err)) => Err(CommandFailure::CannotRun(format!("wait failed: {err}"))),
-        Err(_elapsed) => {
-            if let Some(pid) = pid {
-                octos_agent::kill_child_process(pid).await;
-            }
-            Err(CommandFailure::TimedOut)
-        }
+        Some(Err(err)) => Err(CommandFailure::CannotRun(format!("wait failed: {err}"))),
+        None => Err(CommandFailure::TimedOut),
     }
 }
 
@@ -1207,48 +1068,4 @@ fn output_digest(stdout: &[u8], stderr: &[u8]) -> String {
     hasher.update(stdout);
     hasher.update(stderr);
     format!("{:x}", hasher.finalize())
-}
-
-/// Single-quote `token` for a POSIX `sh -c` command line, so no character in
-/// it is interpreted by the shell.
-fn posix_quote(token: &str) -> String {
-    let mut out = String::with_capacity(token.len() + 2);
-    out.push('\'');
-    for ch in token.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn should_frame_output_digest_so_the_stream_boundary_matters() {
-        // The same bytes split differently between the streams must not
-        // collide, and the digest is plain lower-case hex of SHA-256.
-        let a = output_digest(b"ab", b"c");
-        let b = output_digest(b"a", b"bc");
-        assert_ne!(a, b);
-        assert_eq!(a.len(), 64);
-        assert!(
-            a.chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        );
-        assert_eq!(a, output_digest(b"ab", b"c"), "deterministic");
-    }
-
-    #[test]
-    fn should_quote_every_token_so_the_shell_interprets_nothing() {
-        assert_eq!(posix_quote("plain"), "'plain'");
-        assert_eq!(posix_quote("$(id)"), "'$(id)'");
-        assert_eq!(posix_quote("it's"), "'it'\\''s'");
-        assert_eq!(posix_quote("a;b"), "'a;b'");
-    }
 }

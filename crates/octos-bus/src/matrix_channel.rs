@@ -25,7 +25,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{Mutex, RwLock, mpsc};
 use tracing::{debug, info, warn};
 
-use crate::channel::{Channel, ChannelHealth};
+use crate::channel::Channel;
 use crate::dedup::MessageDedup;
 use crate::markdown_html::markdown_to_matrix_html;
 
@@ -55,16 +55,12 @@ const CONTENT_ACTION_RESPONSE: &str = "org.octos.action_response";
 const CONTENT_APPROVAL_REQUEST: &str = "org.octos.approval_request";
 const CONTENT_APPROVAL_RESPONSE: &str = "org.octos.approval_response";
 const CONTENT_TARGET_USER_ID: &str = "org.octos.target_user_id";
-const CONTENT_TARGET_USER_ID_LEGACY: &str = "target_user_id";
 /// Marker set by capable clients (Robrix) on messages the user explicitly
 /// addressed to the room rather than to a bot. Such messages go through the
 /// mention gate even when `mention_only` is disabled.
 const CONTENT_EXPLICIT_ROOM: &str = "org.octos.explicit_room";
 const CONTENT_BROADCAST_TARGETS: &str = "org.octos.broadcast_targets";
-#[cfg(not(test))]
 const MAX_EVENT_SENDER_CACHE: usize = 2048;
-#[cfg(test)]
-const MAX_EVENT_SENDER_CACHE: usize = 4;
 /// Upper bound on child bots a single `/allbots` broadcast may fan out to.
 const MAX_ALLBOTS_TARGETS: usize = 8;
 
@@ -175,39 +171,65 @@ impl BotRouter {
             .await
     }
 
-    pub async fn register_entry(
+    async fn mutate_routes(
+        &self,
+        mutate: impl FnOnce(&mut HashMap<String, BotEntry>),
+    ) -> Result<()> {
+        let _guard = self.update_lock.lock().await;
+        let mut next = self.routes.read().await.clone();
+        mutate(&mut next);
+        if let Some(ref path) = self.persist_path {
+            write_json_atomic(path, &next, "bot routes")?;
+        }
+        *self.routes.write().await = next;
+        Ok(())
+    }
+
+    /// Apply `mutate` to the room-bot mappings and persist them to disk.
+    async fn mutate_room_bots(
+        &self,
+        mutate: impl FnOnce(&mut HashMap<String, HashSet<String>>),
+    ) -> Result<()> {
+        let _guard = self.update_lock.lock().await;
+        let mut next = self.room_bots.read().await.clone();
+        mutate(&mut next);
+        if let Some(ref path) = self.room_persist_path {
+            // Serialize HashSet as Vec for JSON compatibility.
+            let serializable: HashMap<&String, Vec<&String>> =
+                next.iter().map(|(k, v)| (k, v.iter().collect())).collect();
+            write_json_atomic(path, &serializable, "room-bot map")?;
+        }
+        *self.room_bots.write().await = next;
+        Ok(())
+    }
+
+    pub(crate) async fn register_entry(
         &self,
         matrix_user_id: &str,
         profile_id: &str,
         owner: &str,
         visibility: BotVisibility,
     ) -> Result<()> {
-        let _guard = self.update_lock.lock().await;
-        let mut next_routes = self.routes.read().await.clone();
-        next_routes.insert(
-            matrix_user_id.to_string(),
-            BotEntry {
-                profile_id: profile_id.to_string(),
-                owner: owner.to_string(),
-                visibility,
-            },
-        );
-        self.persist(&next_routes)?;
-        let mut routes = self.routes.write().await;
-        *routes = next_routes;
-        Ok(())
+        self.mutate_routes(|routes| {
+            routes.insert(
+                matrix_user_id.to_string(),
+                BotEntry {
+                    profile_id: profile_id.to_string(),
+                    owner: owner.to_string(),
+                    visibility,
+                },
+            );
+        })
+        .await
     }
 
     /// Remove the mapping for a Matrix user ID.
     /// Persists the updated mapping to disk if a persist path is configured.
     pub async fn unregister(&self, matrix_user_id: &str) -> Result<()> {
-        let _guard = self.update_lock.lock().await;
-        let mut next_routes = self.routes.read().await.clone();
-        next_routes.remove(matrix_user_id);
-        self.persist(&next_routes)?;
-        let mut routes = self.routes.write().await;
-        *routes = next_routes;
-        Ok(())
+        self.mutate_routes(|routes| {
+            routes.remove(matrix_user_id);
+        })
+        .await
     }
 
     /// Look up the profile ID for a given Matrix user ID.
@@ -263,7 +285,7 @@ impl BotRouter {
     }
 
     /// Find a profile ID by scanning message text for any registered bot mention.
-    pub async fn route_by_mention(&self, text: &str) -> Option<String> {
+    pub(crate) async fn route_by_mention(&self, text: &str) -> Option<String> {
         let routes = self.routes.read().await;
         for (bot_user_id, entry) in routes.iter() {
             if contains_exact_matrix_user_id_mention(text, bot_user_id) {
@@ -275,7 +297,7 @@ impl BotRouter {
 
     /// Route by room: returns the profile ID if exactly one bot is in this room.
     /// Used for DM routing where the user messages a bot directly without @mention.
-    pub async fn route_by_room(&self, room_id: &str) -> Option<String> {
+    pub(crate) async fn route_by_room(&self, room_id: &str) -> Option<String> {
         let room_bots = self.room_bots.read().await;
         let profiles = room_bots.get(room_id)?;
         if profiles.len() == 1 {
@@ -283,17 +305,6 @@ impl BotRouter {
         } else {
             None
         }
-    }
-
-    /// Number of managed bots mapped to `room_id` in the room map.
-    ///
-    /// The homeserver's `joined_members` response may omit appservice virtual
-    /// users entirely (Palpo does), so the mention gate cannot count bots from
-    /// membership alone — this map is the appservice's own authority on which
-    /// of its bots are in the room.
-    pub async fn bot_count_for_room(&self, room_id: &str) -> usize {
-        let room_bots = self.room_bots.read().await;
-        room_bots.get(room_id).map_or(0, |profiles| profiles.len())
     }
 
     /// Managed-bot composition of `room_id` from the appservice's own room
@@ -306,7 +317,7 @@ impl BotRouter {
     /// a child bot (over-counting fails safe: it can only demand a mention,
     /// never grant a DM exemption). Returns `None` when the room map failed
     /// to load at startup, so the caller fails closed.
-    pub async fn room_bot_composition(
+    pub(crate) async fn room_bot_composition(
         &self,
         room_id: &str,
         bot_user_id: &str,
@@ -339,16 +350,14 @@ impl BotRouter {
 
     /// Record that a bot (by profile_id) is in a room.
     /// Called when a bot virtual user is invited to and joins a room.
-    pub async fn add_room_bot(&self, room_id: &str, profile_id: &str) -> Result<()> {
-        let _guard = self.update_lock.lock().await;
-        let mut next = self.room_bots.read().await.clone();
-        next.entry(room_id.to_string())
-            .or_default()
-            .insert(profile_id.to_string());
-        self.persist_rooms(&next)?;
-        let mut room_bots = self.room_bots.write().await;
-        *room_bots = next;
-        Ok(())
+    pub(crate) async fn add_room_bot(&self, room_id: &str, profile_id: &str) -> Result<()> {
+        self.mutate_room_bots(|room_bots| {
+            room_bots
+                .entry(room_id.to_string())
+                .or_default()
+                .insert(profile_id.to_string());
+        })
+        .await
     }
 
     /// Whether the given profile (child bot) is bound to the given room.
@@ -356,7 +365,7 @@ impl BotRouter {
     /// Server-side authority for `/allbots`: a broadcast may only reach bots
     /// actually bound to the originating room, regardless of what
     /// `org.octos.broadcast_targets` a (possibly forged) event claims.
-    pub async fn is_profile_in_room(&self, room_id: &str, profile_id: &str) -> bool {
+    pub(crate) async fn is_profile_in_room(&self, room_id: &str, profile_id: &str) -> bool {
         let room_bots = self.room_bots.read().await;
         room_bots
             .get(room_id)
@@ -364,7 +373,7 @@ impl BotRouter {
     }
 
     /// Return all room IDs that a given profile is in.
-    pub async fn rooms_for_profile(&self, profile_id: &str) -> Vec<String> {
+    pub(crate) async fn rooms_for_profile(&self, profile_id: &str) -> Vec<String> {
         let room_bots = self.room_bots.read().await;
         room_bots
             .iter()
@@ -374,17 +383,14 @@ impl BotRouter {
     }
 
     /// Remove a bot from all rooms. Called when a bot is unregistered.
-    pub async fn remove_bot_from_rooms(&self, profile_id: &str) -> Result<()> {
-        let _guard = self.update_lock.lock().await;
-        let mut next = self.room_bots.read().await.clone();
-        next.values_mut().for_each(|set| {
-            set.remove(profile_id);
-        });
-        next.retain(|_, set| !set.is_empty());
-        self.persist_rooms(&next)?;
-        let mut room_bots = self.room_bots.write().await;
-        *room_bots = next;
-        Ok(())
+    pub(crate) async fn remove_bot_from_rooms(&self, profile_id: &str) -> Result<()> {
+        self.mutate_room_bots(|room_bots| {
+            room_bots.values_mut().for_each(|set| {
+                set.remove(profile_id);
+            });
+            room_bots.retain(|_, set| !set.is_empty());
+        })
+        .await
     }
 
     /// Reload routes and room-bot mappings from disk, replacing in-memory state.
@@ -410,7 +416,7 @@ impl BotRouter {
     }
 
     /// Return all user_id → profile_id mappings.
-    pub async fn list_routes(&self) -> Vec<(String, String)> {
+    pub(crate) async fn list_routes(&self) -> Vec<(String, String)> {
         let routes = self.routes.read().await;
         routes
             .iter()
@@ -421,60 +427,6 @@ impl BotRouter {
     pub async fn list_entries(&self) -> Vec<(String, BotEntry)> {
         let routes = self.routes.read().await;
         routes.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-    }
-
-    /// Atomically persist routes to disk (write to temp file, then rename).
-    /// Serializes under lock, then releases before file I/O.
-    fn persist(&self, routes: &HashMap<String, BotEntry>) -> Result<()> {
-        let Some(ref path) = self.persist_path else {
-            return Ok(());
-        };
-        let data =
-            serde_json::to_string_pretty(routes).wrap_err("failed to serialize bot routes")?;
-        let tmp_path = path.with_extension("json.tmp");
-        std::fs::write(&tmp_path, &data).wrap_err_with(|| {
-            format!(
-                "failed to write bot routes temp file '{}'",
-                tmp_path.display()
-            )
-        })?;
-        std::fs::rename(&tmp_path, path).wrap_err_with(|| {
-            format!(
-                "failed to rename bot routes temp file '{}' to '{}'",
-                tmp_path.display(),
-                path.display()
-            )
-        })?;
-        Ok(())
-    }
-
-    /// Persist room-bot mappings to disk.
-    fn persist_rooms(&self, room_bots: &HashMap<String, HashSet<String>>) -> Result<()> {
-        let Some(ref path) = self.room_persist_path else {
-            return Ok(());
-        };
-        // Serialize HashSet as Vec for JSON compatibility.
-        let serializable: HashMap<&String, Vec<&String>> = room_bots
-            .iter()
-            .map(|(k, v)| (k, v.iter().collect()))
-            .collect();
-        let data = serde_json::to_string_pretty(&serializable)
-            .wrap_err("failed to serialize room-bot map")?;
-        let tmp_path = path.with_extension("json.tmp");
-        std::fs::write(&tmp_path, &data).wrap_err_with(|| {
-            format!(
-                "failed to write room-bot map temp file '{}'",
-                tmp_path.display()
-            )
-        })?;
-        std::fs::rename(&tmp_path, path).wrap_err_with(|| {
-            format!(
-                "failed to rename room-bot map temp file '{}' to '{}'",
-                tmp_path.display(),
-                path.display()
-            )
-        })?;
-        Ok(())
     }
 
     /// Load room-bot mappings from a JSON file.
@@ -506,6 +458,22 @@ impl BotRouter {
     }
 }
 
+/// Atomically persist `value` to disk (write to temp file, then rename).
+fn write_json_atomic<T: Serialize>(path: &std::path::Path, value: &T, label: &str) -> Result<()> {
+    let data = serde_json::to_string_pretty(value)
+        .wrap_err_with(|| format!("failed to serialize {label}"))?;
+    let tmp_path = path.with_extension("json.tmp");
+    std::fs::write(&tmp_path, &data)
+        .wrap_err_with(|| format!("failed to write {label} temp file '{}'", tmp_path.display()))?;
+    std::fs::rename(&tmp_path, path).wrap_err_with(|| {
+        format!(
+            "failed to rename {label} temp file '{}' to '{}'",
+            tmp_path.display(),
+            path.display()
+        )
+    })
+}
+
 // `/` is deliberately NOT a user-id char: it is not valid in an MXID, and in a
 // standard matrix.to pill (`https://matrix.to/#/@bot:server`) the MXID is
 // immediately preceded by `/` — treating `/` as part of a user ID would make
@@ -514,7 +482,7 @@ fn is_matrix_user_id_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '=' | '-' | ':' | '@')
 }
 
-fn contains_exact_matrix_user_id_mention(text: &str, user_id: &str) -> bool {
+pub(crate) fn contains_exact_matrix_user_id_mention(text: &str, user_id: &str) -> bool {
     for (idx, _) in text.match_indices(user_id) {
         let start_ok = text[..idx]
             .chars()
@@ -535,7 +503,6 @@ fn contains_exact_matrix_user_id_mention(text: &str, user_id: &str) -> bool {
 async fn route_by_explicit_target(bot_router: &BotRouter, content: &Value) -> Option<String> {
     let target_user_id = content
         .get(CONTENT_TARGET_USER_ID)
-        .or_else(|| content.get(CONTENT_TARGET_USER_ID_LEGACY))
         .and_then(|v| v.as_str())
         .filter(|value| !value.is_empty())?;
     bot_router.route(target_user_id).await
@@ -663,7 +630,7 @@ struct MembershipCounts {
 /// Managed-bot composition of a room from the appservice's room map
 /// (see [`BotRouter::room_bot_composition`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RoomBotComposition {
+pub(crate) struct RoomBotComposition {
     pub child_bots: usize,
     pub botfather_mapped: bool,
 }
@@ -885,6 +852,12 @@ struct AppserviceState {
     admin_allowed_senders: HashSet<String>,
 }
 
+const PRIVATE_BOT_REJECTION: &str = "This is a private bot. Only its owner can chat with it.";
+
+fn json_str<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
 fn error_json_response(
     status: StatusCode,
     message: impl std::fmt::Display,
@@ -895,6 +868,63 @@ fn error_json_response(
             "error": message.to_string(),
         })),
     )
+}
+
+/// `/rooms/{room}/send/m.room.message/{fresh txn}?user_id={sender}`.
+fn room_send_path(room_id: &str, sender: &str) -> String {
+    format!(
+        "/_matrix/client/v3/rooms/{}/send/m.room.message/{}?user_id={}",
+        percent_encode_path(room_id),
+        percent_encode_path(&uuid::Uuid::now_v7().to_string()),
+        percent_encode_path(sender),
+    )
+}
+
+/// `m.text` content with an HTML rendering of the markdown body.
+pub(crate) fn text_content(text: &str) -> Value {
+    json!({
+        "msgtype": MSGTYPE_TEXT,
+        "body": text,
+        "format": HTML_FORMAT,
+        "formatted_body": markdown_to_matrix_html(text),
+    })
+}
+
+async fn put_matrix_json(
+    http: &reqwest::Client,
+    url: &str,
+    token: &str,
+    body: &Value,
+    err_ctx: &str,
+) -> Result<reqwest::Response> {
+    http.put(url)
+        .bearer_auth(token)
+        .json(body)
+        .send()
+        .await
+        .wrap_err_with(|| err_ctx.to_string())
+}
+
+/// Parse a Matrix JSON response; non-2xx statuses become an error carrying
+/// the `errcode`/`error` fields.
+async fn matrix_json(resp: reqwest::Response, parse_what: &str, fail_what: &str) -> Result<Value> {
+    let status = resp.status();
+    let body: Value = resp
+        .json()
+        .await
+        .wrap_err_with(|| format!("failed to parse Matrix {parse_what} response"))?;
+    if !status.is_success() {
+        return Err(eyre::eyre!(
+            "Matrix {fail_what} failed: status={status} errcode={} error={}",
+            json_str(&body, "errcode"),
+            json_str(&body, "error"),
+        ));
+    }
+    Ok(body)
+}
+
+fn event_id_of(body: &Value) -> String {
+    json_str(body, "event_id").to_string()
 }
 
 /// Query parameters for Matrix Appservice endpoints. The `access_token`
@@ -932,9 +962,6 @@ pub struct MatrixChannel {
     /// Bounded FIFO of event_id → sender_user_id so edit_message can reuse the correct identity
     /// without growing unbounded over a long-lived gateway process.
     event_senders: Arc<RwLock<VecDeque<(String, String)>>>,
-    /// M7.3 swarm supervisor state. `None` means the supervisor contract is
-    /// disabled and the channel behaves exactly like pre-M7.3 (invariant 5).
-    swarm_supervisor: Option<Arc<SwarmSupervisorState>>,
     /// Directory for downloaded media files (inbound images, files, audio,
     /// video). See the `AppserviceState` field of the same name.
     media_dir: Option<PathBuf>,
@@ -947,19 +974,23 @@ pub struct MatrixChannel {
     dm_member_cache_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
-/// HTTP client for appservice-to-homeserver requests. Redirects are not
-/// followed: a 30x must surface as a failed request instead of silently
-/// re-issuing it at another origin, mirroring the user-channel client
-/// (`matrix_http_client` in `matrix_user_channel.rs`).
-fn appservice_http_client() -> reqwest::Client {
+pub(crate) fn matrix_http_client_with_read_timeout(read_timeout: Duration) -> reqwest::Client {
     use crate::http_client as hc;
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(hc::CHANNEL_HTTP_CONNECT_TIMEOUT)
-        .read_timeout(hc::CHANNEL_HTTP_READ_TIMEOUT)
+        .read_timeout(read_timeout)
         .timeout(hc::CHANNEL_HTTP_TOTAL_TIMEOUT)
         .build()
-        .expect("failed to build Matrix appservice HTTP client")
+        .expect("failed to build Matrix HTTP client")
+}
+
+/// HTTP client for appservice-to-homeserver requests. Redirects are not
+/// followed: a 30x must surface as a failed request instead of silently
+/// re-issuing it at another origin, mirroring the user-channel client
+/// (`matrix_http_client` in `matrix_user_channel.rs`).
+pub(crate) fn appservice_http_client() -> reqwest::Client {
+    matrix_http_client_with_read_timeout(crate::http_client::CHANNEL_HTTP_READ_TIMEOUT)
 }
 
 impl MatrixChannel {
@@ -994,7 +1025,6 @@ impl MatrixChannel {
             admin_allowed_senders: HashSet::new(),
             ignored_senders: HashSet::new(),
             event_senders: Arc::new(RwLock::new(VecDeque::new())),
-            swarm_supervisor: None,
             media_dir: None,
             mention_only: true,
             dm_member_cache: Arc::new(RwLock::new(HashMap::new())),
@@ -1059,12 +1089,6 @@ impl MatrixChannel {
         &self.bot_router
     }
 
-    /// Register a bot mapping and provision the Matrix virtual user on the homeserver.
-    pub async fn register_bot(&self, matrix_user_id: &str, profile_id: &str) -> Result<()> {
-        self.register_bot_owned(matrix_user_id, profile_id, "", BotVisibility::Public)
-            .await
-    }
-
     pub async fn register_bot_owned(
         &self,
         matrix_user_id: &str,
@@ -1125,88 +1149,6 @@ impl MatrixChannel {
     /// If the user is already registered (M_USER_IN_USE), we treat it as success.
     async fn register_user(&self, localpart: &str) -> Result<()> {
         register_user_via_appservice(&self.http, &self.homeserver, &self.as_token, localpart).await
-    }
-
-    /// Generate a Matrix Appservice registration YAML file at `{data_dir}/matrix-appservice-registration.yaml`.
-    /// Returns the file path. Does NOT overwrite existing files. The file
-    /// carries both tokens in plaintext, so it is written owner-only (0600) on Unix.
-    pub fn generate_registration(&self, data_dir: &std::path::Path) -> Result<PathBuf> {
-        use std::io::Write;
-        let path = data_dir.join("matrix-appservice-registration.yaml");
-
-        #[derive(Serialize)]
-        struct RegistrationNamespace {
-            exclusive: bool,
-            regex: String,
-        }
-
-        #[derive(Serialize)]
-        struct RegistrationNamespaces {
-            users: Vec<RegistrationNamespace>,
-            aliases: Vec<RegistrationNamespace>,
-            rooms: Vec<RegistrationNamespace>,
-        }
-
-        #[derive(Serialize)]
-        struct RegistrationYaml {
-            id: String,
-            url: String,
-            as_token: String,
-            hs_token: String,
-            sender_localpart: String,
-            rate_limited: bool,
-            namespaces: RegistrationNamespaces,
-        }
-
-        let registration = RegistrationYaml {
-            id: "octos-matrix-appservice".to_string(),
-            url: format!("http://localhost:{}", self.port),
-            as_token: self.as_token.clone(),
-            hs_token: self.hs_token.clone(),
-            sender_localpart: self.sender_localpart.clone(),
-            rate_limited: false,
-            namespaces: RegistrationNamespaces {
-                users: vec![RegistrationNamespace {
-                    exclusive: true,
-                    regex: format!("@{}.*:{}", self.user_prefix, self.server_name),
-                }],
-                aliases: vec![],
-                rooms: vec![],
-            },
-        };
-        let yaml = serde_norway::to_string(&registration)
-            .wrap_err("failed to serialize registration YAML")?;
-
-        // Atomic: create_new(true) fails if file already exists (no TOCTOU race)
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // Applied at creation, so there is no looser-perm window.
-            opts.mode(0o600);
-        }
-        match opts.open(&path) {
-            Ok(mut f) => {
-                f.write_all(yaml.as_bytes()).wrap_err_with(|| {
-                    format!("failed to write registration YAML to {}", path.display())
-                })?;
-                info!(?path, "generated Matrix appservice registration YAML");
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                info!(
-                    ?path,
-                    "registration YAML already exists, skipping generation"
-                );
-            }
-            Err(e) => {
-                return Err(eyre::eyre!(e).wrap_err(format!(
-                    "failed to create registration YAML at {}",
-                    path.display()
-                )));
-            }
-        }
-        Ok(path)
     }
 }
 
@@ -1447,6 +1389,27 @@ async fn register_user_via_appservice(
     }
 }
 
+async fn post_room_membership(
+    http: &reqwest::Client,
+    homeserver: &str,
+    as_token: &str,
+    room_id: &str,
+    user_id: &str,
+    action: &str,
+) -> Result<reqwest::Response> {
+    let url = format!(
+        "{homeserver}/_matrix/client/v3/rooms/{}/{action}?user_id={}",
+        percent_encode_path(room_id),
+        percent_encode_path(user_id),
+    );
+    http.post(&url)
+        .bearer_auth(as_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .wrap_err_with(|| format!("failed to send {action} request to homeserver"))
+}
+
 async fn join_room_via_appservice(
     http: &reqwest::Client,
     homeserver: &str,
@@ -1454,23 +1417,10 @@ async fn join_room_via_appservice(
     room_id: &str,
     user_id: &str,
 ) -> Result<()> {
-    let url = format!(
-        "{homeserver}/_matrix/client/v3/rooms/{}/join?user_id={}",
-        percent_encode_path(room_id),
-        percent_encode_path(user_id),
-    );
-    let resp = http
-        .post(&url)
-        .bearer_auth(as_token)
-        .json(&json!({}))
-        .send()
-        .await
-        .wrap_err("failed to send join request to homeserver")?;
-
+    let resp = post_room_membership(http, homeserver, as_token, room_id, user_id, "join").await?;
     if resp.status().is_success() {
         return Ok(());
     }
-
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     Err(eyre::eyre!(
@@ -1485,29 +1435,14 @@ async fn leave_room_via_appservice(
     room_id: &str,
     user_id: &str,
 ) -> Result<()> {
-    let url = format!(
-        "{homeserver}/_matrix/client/v3/rooms/{}/leave?user_id={}",
-        percent_encode_path(room_id),
-        percent_encode_path(user_id),
-    );
-    let resp = match http
-        .post(&url)
-        .bearer_auth(as_token)
-        .json(&json!({}))
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            warn!(room_id, user_id, error = %e, "leave room request failed (non-fatal)");
-            return Ok(());
+    match post_room_membership(http, homeserver, as_token, room_id, user_id, "leave").await {
+        Ok(resp) if !resp.status().is_success() => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            warn!(room_id, user_id, %status, "leave room failed (non-fatal): {body}");
         }
-    };
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        warn!(room_id, user_id, %status, "leave room failed (non-fatal): {body}");
+        Ok(_) => {}
+        Err(e) => warn!(room_id, user_id, error = %e, "leave room request failed (non-fatal)"),
     }
     Ok(())
 }
@@ -1599,111 +1534,50 @@ async fn handle_transaction(
     let server_suffix = format!(":{}", state.server_name);
 
     for event in events {
-        let event_type = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let event_type = json_str(event, "type");
+        let room_id = json_str(event, "room_id");
 
         // Handle m.room.member invite events — auto-join rooms we're invited to
         if event_type == EVENT_ROOM_MEMBER {
-            let member_room_id = event.get("room_id").and_then(|v| v.as_str()).unwrap_or("");
-            invalidate_room_member_cache(&state, member_room_id).await;
+            invalidate_room_member_cache(&state, room_id).await;
 
-            if let Some(membership) = event
-                .get("content")
-                .and_then(|c| c.get("membership"))
-                .and_then(|v| v.as_str())
+            if event.pointer("/content/membership").and_then(Value::as_str)
+                == Some(MEMBERSHIP_INVITE)
             {
-                if membership == MEMBERSHIP_INVITE {
-                    let state_key = event
-                        .get("state_key")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let is_our_user = is_managed_user(
-                        state_key,
-                        &state.bot_user_id,
-                        &server_suffix,
-                        &state.user_prefix,
+                let state_key = json_str(event, "state_key");
+                if is_managed_user(
+                    state_key,
+                    &state.bot_user_id,
+                    &server_suffix,
+                    &state.user_prefix,
+                ) {
+                    debug!(
+                        txn_id,
+                        room_id,
+                        invited_user = state_key,
+                        "received invite for managed user"
                     );
-                    if is_our_user {
-                        let room_id = event.get("room_id").and_then(|v| v.as_str()).unwrap_or("");
-                        debug!(
+                    if room_id.is_empty() {
+                        warn!(
                             txn_id,
-                            room_id,
                             invited_user = state_key,
-                            "received invite for managed user"
+                            "invite event missing room_id"
                         );
-                        if room_id.is_empty() {
-                            warn!(
-                                txn_id,
-                                invited_user = state_key,
-                                "invite event missing room_id"
-                            );
-                            continue;
-                        }
-                        let Some(localpart) = managed_localpart(state_key, &state.server_name)
-                        else {
-                            warn!(
-                                txn_id,
-                                invited_user = state_key,
-                                "failed to derive localpart for invite"
-                            );
-                            continue;
-                        };
-                        let inviter = event.get("sender").and_then(|v| v.as_str()).unwrap_or("");
-                        if let Some(entry) = state.bot_router.get_entry(state_key).await {
-                            if entry.visibility == BotVisibility::Private && inviter != entry.owner
-                            {
-                                if let Err(e) = join_room_via_appservice(
-                                    &state.http,
-                                    &state.homeserver,
-                                    &state.as_token,
-                                    room_id,
-                                    state_key,
-                                )
-                                .await
-                                {
-                                    warn!(txn_id, room_id, invited_user = state_key, error = %e, "failed to join room for private bot rejection");
-                                } else {
-                                    if let Err(e) = send_text_to_room_as(
-                                        &state,
-                                        room_id,
-                                        "This is a private bot. Only its owner can chat with it.",
-                                        state_key,
-                                    )
-                                    .await
-                                    {
-                                        warn!(txn_id, room_id, invited_user = state_key, error = %e, "failed to send private bot rejection");
-                                    }
-                                    let _ = leave_room_via_appservice(
-                                        &state.http,
-                                        &state.homeserver,
-                                        &state.as_token,
-                                        room_id,
-                                        state_key,
-                                    )
-                                    .await;
-                                }
-                                continue;
-                            }
-                        }
-                        match register_user_via_appservice(
-                            &state.http,
-                            &state.homeserver,
-                            &state.as_token,
-                            localpart,
-                        )
-                        .await
-                        {
-                            Ok(()) => {
-                                state
-                                    .registered_users
-                                    .write()
-                                    .await
-                                    .insert(state_key.to_string());
-                            }
-                            Err(e) => {
-                                warn!(txn_id, invited_user = state_key, error = %e, "failed to register invited managed user");
-                                continue;
-                            }
-                        }
+                        continue;
+                    }
+                    let Some(localpart) = managed_localpart(state_key, &state.server_name) else {
+                        warn!(
+                            txn_id,
+                            invited_user = state_key,
+                            "failed to derive localpart for invite"
+                        );
+                        continue;
+                    };
+                    let inviter = json_str(event, "sender");
+                    if let Some(entry) = state.bot_router.get_entry(state_key).await
+                        && entry.visibility == BotVisibility::Private
+                        && inviter != entry.owner
+                    {
                         if let Err(e) = join_room_via_appservice(
                             &state.http,
                             &state.homeserver,
@@ -1713,21 +1587,68 @@ async fn handle_transaction(
                         )
                         .await
                         {
-                            warn!(txn_id, room_id, invited_user = state_key, error = %e, "failed to join invited room");
+                            warn!(txn_id, room_id, invited_user = state_key, error = %e, "failed to join room for private bot rejection");
                         } else {
-                            // Record room → bot mapping for routing.
-                            // When only one bot is in a room, messages route to
-                            // that bot without requiring @mention (DM and
-                            // single-bot group rooms). When multiple bots are in
-                            // the same room, @mention is required to disambiguate.
-                            if let Some(profile_id) = state.bot_router.route(state_key).await {
-                                if let Err(e) =
-                                    state.bot_router.add_room_bot(room_id, &profile_id).await
-                                {
-                                    warn!(txn_id, room_id, error = %e, "failed to record room-bot mapping");
-                                }
+                            if let Err(e) = send_text_to_room_as(
+                                &state,
+                                room_id,
+                                PRIVATE_BOT_REJECTION,
+                                state_key,
+                            )
+                            .await
+                            {
+                                warn!(txn_id, room_id, invited_user = state_key, error = %e, "failed to send private bot rejection");
                             }
+                            let _ = leave_room_via_appservice(
+                                &state.http,
+                                &state.homeserver,
+                                &state.as_token,
+                                room_id,
+                                state_key,
+                            )
+                            .await;
                         }
+                        continue;
+                    }
+                    match register_user_via_appservice(
+                        &state.http,
+                        &state.homeserver,
+                        &state.as_token,
+                        localpart,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            state
+                                .registered_users
+                                .write()
+                                .await
+                                .insert(state_key.to_string());
+                        }
+                        Err(e) => {
+                            warn!(txn_id, invited_user = state_key, error = %e, "failed to register invited managed user");
+                            continue;
+                        }
+                    }
+                    if let Err(e) = join_room_via_appservice(
+                        &state.http,
+                        &state.homeserver,
+                        &state.as_token,
+                        room_id,
+                        state_key,
+                    )
+                    .await
+                    {
+                        warn!(txn_id, room_id, invited_user = state_key, error = %e, "failed to join invited room");
+                    } else if let Some(profile_id) = state.bot_router.route(state_key).await
+                        // Record room → bot mapping for routing.
+                        // When only one bot is in a room, messages route to
+                        // that bot without requiring @mention (DM and
+                        // single-bot group rooms). When multiple bots are in
+                        // the same room, @mention is required to disambiguate.
+                        && let Err(e) = state.bot_router.add_room_bot(room_id, &profile_id).await
+                    {
+                        warn!(txn_id, room_id, error = %e, "failed to record room-bot mapping");
                     }
                 }
             }
@@ -1738,7 +1659,7 @@ async fn handle_transaction(
             continue;
         }
 
-        let sender = event.get("sender").and_then(|v| v.as_str()).unwrap_or("");
+        let sender = json_str(event, "sender");
 
         // Ignore messages from our own bot or virtual users
         if is_managed_user(
@@ -1757,16 +1678,11 @@ async fn handle_transaction(
             continue;
         }
 
-        let room_id = event.get("room_id").and_then(|v| v.as_str()).unwrap_or("");
-        let content = match event.get("content") {
-            Some(c) => c,
-            None => continue,
+        let Some(content) = event.get("content") else {
+            continue;
         };
 
-        let msgtype = content
-            .get("msgtype")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let msgtype = json_str(content, "msgtype");
 
         // Accept text and media message types; skip everything else
         // (e.g. m.location, m.notice from other bots).
@@ -1778,7 +1694,7 @@ async fn handle_transaction(
             continue;
         }
 
-        let body_text = content.get("body").and_then(|v| v.as_str()).unwrap_or("");
+        let body_text = json_str(content, "body");
 
         // For media messages, download the file from the mxc:// URL so the
         // agent can use it for vision/tool input. Download failure degrades
@@ -1893,37 +1809,32 @@ async fn handle_transaction(
 
         if let Some(target_user_id) = metadata
             .get(METADATA_TARGET_MATRIX_USER_ID)
-            .and_then(|value| value.as_str())
+            .and_then(Value::as_str)
+            && let Some(entry) = state.bot_router.get_entry(target_user_id).await
+            && entry.visibility == BotVisibility::Private
+            && sender != entry.owner
         {
-            if let Some(entry) = state.bot_router.get_entry(target_user_id).await {
-                if entry.visibility == BotVisibility::Private && sender != entry.owner {
-                    // Only reply with the rejection when the sender explicitly
-                    // addressed the bot. Room-mapping routing alone can target
-                    // a private bot with any unaddressed group chatter, and
-                    // answering that would both spam the room and reveal the
-                    // private bot's existence — exactly the unmentioned noise
-                    // the mention gate suppresses. Unaddressed messages are
-                    // dropped silently either way.
-                    if addressed {
-                        if let Err(e) = send_text_to_room_as(
-                            &state,
-                            room_id,
-                            "This is a private bot. Only its owner can chat with it.",
-                            target_user_id,
-                        )
+            // Only reply with the rejection when the sender explicitly
+            // addressed the bot. Room-mapping routing alone can target
+            // a private bot with any unaddressed group chatter, and
+            // answering that would both spam the room and reveal the
+            // private bot's existence — exactly the unmentioned noise
+            // the mention gate suppresses. Unaddressed messages are
+            // dropped silently either way.
+            if addressed {
+                if let Err(e) =
+                    send_text_to_room_as(&state, room_id, PRIVATE_BOT_REJECTION, target_user_id)
                         .await
-                        {
-                            warn!(error = %e, room_id, target_user_id, "failed to send private bot message rejection");
-                        }
-                    } else {
-                        debug!(
-                            room_id,
-                            sender, target_user_id, "unaddressed message to private bot ignored"
-                        );
-                    }
-                    continue;
+                {
+                    warn!(error = %e, room_id, target_user_id, "failed to send private bot message rejection");
                 }
+            } else {
+                debug!(
+                    room_id,
+                    sender, target_user_id, "unaddressed message to private bot ignored"
+                );
             }
+            continue;
         }
 
         // Intercept slash commands before routing to the agent. Runs AFTER
@@ -2065,10 +1976,25 @@ async fn handle_slash_command(
     let command = parts.next().unwrap_or("");
     let args_str = parts.next().unwrap_or("").trim();
 
+    let mgr = bot_manager.as_ref();
     match command {
-        "/createbot" => Some(dispatch_createbot(bot_manager.as_ref(), args_str, sender).await),
-        "/deletebot" => Some(dispatch_deletebot(bot_manager.as_ref(), args_str, sender).await),
-        "/listbots" | "/listbot" => Some(dispatch_listbots(bot_manager.as_ref(), sender).await),
+        "/createbot" => Some(dispatch_createbot(mgr, args_str, sender).await),
+        "/deletebot" => Some(if args_str.is_empty() {
+            "Please provide the Matrix user ID to delete.\n\n\
+             Usage: `/deletebot <matrix_user_id>`\n\n\
+             Example: `/deletebot @bot_weather:localhost`"
+                .to_string()
+        } else {
+            let matrix_user_id = args_str.split_whitespace().next().unwrap_or(args_str);
+            mgr.delete_bot(matrix_user_id, sender)
+                .await
+                .unwrap_or_else(|e| format!("Could not delete bot: {e}"))
+        }),
+        "/listbots" | "/listbot" => Some(
+            mgr.list_bots(sender)
+                .await
+                .unwrap_or_else(|e| format!("Could not list bots: {e}")),
+        ),
         "/schedule" | "/schedules" | "/unschedule" => {
             // Cron jobs later run model turns in this room's context. Gate on
             // the configured operator MXIDs (the channel's `allowed_senders`);
@@ -2081,20 +2007,30 @@ async fn handle_slash_command(
                 );
             }
             Some(match command {
-                "/schedule" => {
-                    dispatch_schedule(bot_manager.as_ref(), args_str, sender, room_id).await
+                "/schedule" if args_str.is_empty() => {
+                    "Usage: `/schedule <natural-language task>`".to_string()
                 }
-                "/schedules" => dispatch_schedules(bot_manager.as_ref(), sender, room_id).await,
-                _ => dispatch_unschedule(bot_manager.as_ref(), args_str, sender, room_id).await,
+                "/schedule" => mgr
+                    .schedule_bot_task(args_str, sender, room_id)
+                    .await
+                    .unwrap_or_else(|e| format!("Failed to create schedule: {e}")),
+                "/schedules" => mgr
+                    .list_schedules(sender, room_id)
+                    .await
+                    .unwrap_or_else(|e| format!("Failed to list schedules: {e}")),
+                _ if args_str.is_empty() => "Usage: `/unschedule <job-id>`".to_string(),
+                _ => mgr
+                    .unschedule_bot_task(args_str, sender, room_id)
+                    .await
+                    .unwrap_or_else(|e| format!("Failed to remove schedule: {e}")),
             })
         }
-        "/allbots" => {
-            match dispatch_allbots(state, sender, room_id, args_str, content, source_event_id).await
-            {
-                Ok(()) => Some(String::new()),
-                Err(error) => Some(error),
-            }
-        }
+        "/allbots" => Some(
+            dispatch_allbots(state, sender, room_id, args_str, content, source_event_id)
+                .await
+                .err()
+                .unwrap_or_default(),
+        ),
         "/bothelp" => Some(SLASH_HELP.to_string()),
         _ => None,
     }
@@ -2250,43 +2186,6 @@ async fn dispatch_allbots(
     Ok(())
 }
 
-async fn dispatch_schedule(
-    bot_manager: &dyn BotManager,
-    request: &str,
-    sender: &str,
-    room_id: &str,
-) -> String {
-    if request.trim().is_empty() {
-        return "Usage: `/schedule <natural-language task>`".to_string();
-    }
-    bot_manager
-        .schedule_bot_task(request.trim(), sender, room_id)
-        .await
-        .unwrap_or_else(|e| format!("Failed to create schedule: {e}"))
-}
-
-async fn dispatch_schedules(bot_manager: &dyn BotManager, sender: &str, room_id: &str) -> String {
-    bot_manager
-        .list_schedules(sender, room_id)
-        .await
-        .unwrap_or_else(|e| format!("Failed to list schedules: {e}"))
-}
-
-async fn dispatch_unschedule(
-    bot_manager: &dyn BotManager,
-    job_id: &str,
-    sender: &str,
-    room_id: &str,
-) -> String {
-    if job_id.trim().is_empty() {
-        return "Usage: `/unschedule <job-id>`".to_string();
-    }
-    bot_manager
-        .unschedule_bot_task(job_id.trim(), sender, room_id)
-        .await
-        .unwrap_or_else(|e| format!("Failed to remove schedule: {e}"))
-}
-
 async fn dispatch_createbot(mgr: &dyn BotManager, args: &str, sender: &str) -> String {
     if args.is_empty() {
         return "Please provide at least a username.\n\nUsage: `/createbot <username> <display_name> [--public|--private] [--prompt \"system prompt\"]`\n\nExample: `/createbot weather Weather Bot --public --prompt \"You are a weather assistant\"`"
@@ -2300,46 +2199,17 @@ async fn dispatch_createbot(mgr: &dyn BotManager, args: &str, sender: &str) -> S
         return "Please provide a username.".to_string();
     };
     let name: String = tokens.collect::<Vec<_>>().join(" ");
-    let name = if name.is_empty() {
-        username.to_string()
-    } else {
-        name
-    };
+    let name = if name.is_empty() { username } else { &name };
 
-    match mgr
-        .create_bot(
-            username,
-            &name,
-            system_prompt.as_deref(),
-            sender,
-            visibility.unwrap_or(BotVisibility::Private),
-        )
-        .await
-    {
-        Ok(msg) => msg,
-        Err(e) => format!("Could not create bot: {e}"),
-    }
-}
-
-async fn dispatch_deletebot(mgr: &dyn BotManager, args: &str, sender: &str) -> String {
-    if args.is_empty() {
-        return "Please provide the Matrix user ID to delete.\n\n\
-                Usage: `/deletebot <matrix_user_id>`\n\n\
-                Example: `/deletebot @bot_weather:localhost`"
-            .to_string();
-    }
-    let matrix_user_id = args.split_whitespace().next().unwrap_or(args);
-    match mgr.delete_bot(matrix_user_id, sender).await {
-        Ok(msg) => msg,
-        Err(e) => format!("Could not delete bot: {e}"),
-    }
-}
-
-async fn dispatch_listbots(mgr: &dyn BotManager, sender: &str) -> String {
-    match mgr.list_bots(sender).await {
-        Ok(msg) => msg,
-        Err(e) => format!("Could not list bots: {e}"),
-    }
+    mgr.create_bot(
+        username,
+        name,
+        system_prompt.as_deref(),
+        sender,
+        visibility.unwrap_or(BotVisibility::Private),
+    )
+    .await
+    .unwrap_or_else(|e| format!("Could not create bot: {e}"))
 }
 
 fn extract_visibility_flag(args: &str) -> (String, Option<BotVisibility>) {
@@ -2348,14 +2218,13 @@ fn extract_visibility_flag(args: &str) -> (String, Option<BotVisibility>) {
         ("--private", BotVisibility::Private),
     ] {
         if let Some(idx) = args.find(flag) {
-            let before = args[..idx].trim();
-            let after = args[idx + flag.len()..].trim();
-            return match (before.is_empty(), after.is_empty()) {
-                (true, true) => (String::new(), Some(visibility)),
-                (true, false) => (after.to_string(), Some(visibility)),
-                (false, true) => (before.to_string(), Some(visibility)),
-                (false, false) => (format!("{before} {after}"), Some(visibility)),
-            };
+            let parts = [args[..idx].trim(), args[idx + flag.len()..].trim()];
+            let rest = parts
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return (rest, Some(visibility));
         }
     }
     (args.trim().to_string(), None)
@@ -2371,24 +2240,14 @@ fn extract_prompt_flag(args: &str) -> (String, Option<String>) {
 
     let before = args[..idx].trim().to_string();
     let after = args[idx + prompt_marker.len()..].trim();
-
     let prompt = if let Some(stripped) = after.strip_prefix('"') {
-        // Find closing quote
-        if let Some(end) = stripped.find('"') {
-            Some(stripped[..end].to_string())
-        } else {
-            // No closing quote — take everything after the opening quote
-            Some(stripped.to_string())
-        }
+        // Up to the closing quote; with no closing quote, take everything
+        // after the opening quote.
+        Some(stripped.split('"').next().unwrap_or(stripped).to_string())
     } else {
         // No quotes — take everything as prompt
-        if after.is_empty() {
-            None
-        } else {
-            Some(after.to_string())
-        }
+        (!after.is_empty()).then(|| after.to_string())
     };
-
     (before, prompt)
 }
 
@@ -2403,31 +2262,15 @@ async fn send_text_to_room_as(
     text: &str,
     user_id: &str,
 ) -> Result<()> {
-    let txn_id = uuid::Uuid::now_v7().to_string();
-    let path = format!(
-        "/_matrix/client/v3/rooms/{}/send/m.room.message/{}?user_id={}",
-        percent_encode_path(room_id),
-        percent_encode_path(&txn_id),
-        percent_encode_path(user_id),
-    );
-    let url = format!("{}{}", state.homeserver, path);
-    let formatted_body = markdown_to_matrix_html(text);
-    let body = json!({
-        "msgtype": MSGTYPE_TEXT,
-        "body": text,
-        "format": HTML_FORMAT,
-        "formatted_body": formatted_body,
-    });
-
-    let resp = state
-        .http
-        .put(&url)
-        .bearer_auth(&state.as_token)
-        .json(&body)
-        .send()
-        .await
-        .wrap_err("failed to send slash command response")?;
-
+    let url = format!("{}{}", state.homeserver, room_send_path(room_id, user_id));
+    let resp = put_matrix_json(
+        &state.http,
+        &url,
+        &state.as_token,
+        &text_content(text),
+        "failed to send slash command response",
+    )
+    .await?;
     if !resp.status().is_success() {
         let status = resp.status();
         let err_body = resp.text().await.unwrap_or_default();
@@ -2688,14 +2531,7 @@ impl Channel for MatrixChannel {
             // Remember which sender sent this event so edit_message can use
             // the same identity.
             if let (Some(uid), Some(event_id)) = (sender_user_id, &last_event_id) {
-                let mut event_senders = self.event_senders.write().await;
-                if let Some(pos) = event_senders.iter().position(|(id, _)| id == event_id) {
-                    event_senders.remove(pos);
-                }
-                event_senders.push_back((event_id.clone(), uid.to_string()));
-                while event_senders.len() > MAX_EVENT_SENDER_CACHE {
-                    event_senders.pop_front();
-                }
+                self.remember_event_sender(event_id, uid).await;
             }
 
             return Ok(last_event_id);
@@ -2718,14 +2554,7 @@ impl Channel for MatrixChannel {
 
         // Remember which sender sent this event so edit_message can use the same identity.
         if let Some(uid) = sender_user_id {
-            let mut event_senders = self.event_senders.write().await;
-            if let Some(pos) = event_senders.iter().position(|(id, _)| id == &event_id) {
-                event_senders.remove(pos);
-            }
-            event_senders.push_back((event_id.clone(), uid.to_string()));
-            while event_senders.len() > MAX_EVENT_SENDER_CACHE {
-                event_senders.pop_front();
-            }
+            self.remember_event_sender(&event_id, uid).await;
         }
 
         Ok(Some(event_id))
@@ -2766,25 +2595,20 @@ impl Channel for MatrixChannel {
         self.shutdown.store(true, Ordering::Release);
         Ok(())
     }
-
-    async fn health_check(&self) -> Result<ChannelHealth> {
-        let url = self.make_api_url(&format!(
-            "/_matrix/client/v3/account/whoami?user_id={}",
-            percent_encode_path(&self.bot_user_id),
-        ));
-        match self.http.get(&url).bearer_auth(&self.as_token).send().await {
-            Ok(resp) if resp.status().is_success() => Ok(ChannelHealth::Healthy),
-            Ok(resp) => {
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                Ok(ChannelHealth::Down(format!("status={status}: {body}")))
-            }
-            Err(e) => Ok(ChannelHealth::Down(e.to_string())),
-        }
-    }
 }
 
 impl MatrixChannel {
+    async fn remember_event_sender(&self, event_id: &str, uid: &str) {
+        let mut event_senders = self.event_senders.write().await;
+        if let Some(pos) = event_senders.iter().position(|(id, _)| id == event_id) {
+            event_senders.remove(pos);
+        }
+        event_senders.push_back((event_id.to_string(), uid.to_string()));
+        while event_senders.len() > MAX_EVENT_SENDER_CACHE {
+            event_senders.pop_front();
+        }
+    }
+
     async fn set_typing(
         &self,
         chat_id: &str,
@@ -2800,32 +2624,24 @@ impl MatrixChannel {
         ));
 
         let body = if typing {
-            json!({
-                "typing": true,
-                "timeout": 30000,
-            })
+            json!({ "typing": true, "timeout": 30000 })
         } else {
-            json!({
-                "typing": false,
-            })
+            json!({ "typing": false })
         };
-
-        let resp = self
-            .http
-            .put(&url)
-            .bearer_auth(&self.as_token)
-            .json(&body)
-            .send()
-            .await
-            .wrap_err("failed to send typing indicator to Matrix")?;
-
+        let resp = put_matrix_json(
+            &self.http,
+            &url,
+            &self.as_token,
+            &body,
+            "failed to send typing indicator to Matrix",
+        )
+        .await?;
         if !resp.status().is_success() {
             debug!(
                 status = resp.status().as_u16(),
                 typing, "typing indicator request returned non-success"
             );
         }
-
         Ok(())
     }
 
@@ -2841,83 +2657,37 @@ impl MatrixChannel {
         live: bool,
         metadata: &Value,
     ) -> Result<String> {
-        let txn_id = uuid::Uuid::now_v7().to_string();
-        let effective_sender_user_id = sender_user_id.unwrap_or(&self.bot_user_id);
-        let mut path = format!(
-            "/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
-            percent_encode_path(room_id),
-            percent_encode_path(&txn_id),
-        );
-        path.push_str("?user_id=");
-        path.push_str(&percent_encode_path(effective_sender_user_id));
-        let url = self.make_api_url(&path);
+        let sender = sender_user_id.unwrap_or(&self.bot_user_id);
+        let url = self.make_api_url(&room_send_path(room_id, sender));
 
-        let formatted_body = markdown_to_matrix_html(content);
-        let mut body = json!({
-            "msgtype": MSGTYPE_TEXT,
-            "body": content,
-            "format": HTML_FORMAT,
-            "formatted_body": formatted_body,
-        });
+        let mut body = text_content(content);
         if live {
             body[LIVE_MARKER] = json!({});
         }
-        if let Some(app) = metadata.get(CONTENT_APP) {
-            body[CONTENT_APP] = app.clone();
-        }
-        if let Some(actions) = metadata.get(CONTENT_ACTIONS) {
-            body[CONTENT_ACTIONS] = actions.clone();
-        }
-        if let Some(action_response) = metadata.get(CONTENT_ACTION_RESPONSE) {
-            body[CONTENT_ACTION_RESPONSE] = action_response.clone();
-        }
-        // Phase 4 (docs/ROBRIX-PHASE4-APPROVAL-FLOW-ADR.md): human-approval
-        // request envelopes ride the same metadata→content projection as app
-        // cards; Robrix renders Approve/Deny buttons, other clients show the
-        // plain-text fallback body.
-        if let Some(approval_request) = metadata.get(CONTENT_APPROVAL_REQUEST) {
-            body[CONTENT_APPROVAL_REQUEST] = approval_request.clone();
-        }
-        if let Some(approval_response) = metadata.get(CONTENT_APPROVAL_RESPONSE) {
-            body[CONTENT_APPROVAL_RESPONSE] = approval_response.clone();
+        // App cards, actions and (Phase 4, docs/ROBRIX-PHASE4-APPROVAL-FLOW-ADR.md)
+        // human-approval envelopes ride the same metadata→content projection;
+        // Robrix renders them, other clients show the plain-text fallback body.
+        for key in [
+            CONTENT_APP,
+            CONTENT_ACTIONS,
+            CONTENT_ACTION_RESPONSE,
+            CONTENT_APPROVAL_REQUEST,
+            CONTENT_APPROVAL_RESPONSE,
+        ] {
+            if let Some(value) = metadata.get(key) {
+                body[key] = value.clone();
+            }
         }
 
-        let resp = self
-            .http
-            .put(&url)
-            .bearer_auth(&self.as_token)
-            .json(&body)
-            .send()
-            .await
-            .wrap_err("failed to send message to Matrix")?;
-
-        let status = resp.status();
-        let resp_body: Value = resp
-            .json()
-            .await
-            .wrap_err("failed to parse Matrix send response")?;
-
-        if !status.is_success() {
-            let errcode = resp_body
-                .get("errcode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let error = resp_body
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            return Err(eyre::eyre!(
-                "Matrix send failed: status={status} errcode={errcode} error={error}"
-            ));
-        }
-
-        let event_id = resp_body
-            .get("event_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        Ok(event_id)
+        let resp = put_matrix_json(
+            &self.http,
+            &url,
+            &self.as_token,
+            &body,
+            "failed to send message to Matrix",
+        )
+        .await?;
+        Ok(event_id_of(&matrix_json(resp, "send", "send").await?))
     }
 
     /// Upload a file to the Matrix media repository and return the `mxc://` URI.
@@ -2956,27 +2726,7 @@ impl MatrixChannel {
             .send()
             .await
             .wrap_err("failed to upload media to Matrix")?;
-
-        let status = resp.status();
-        let resp_body: Value = resp
-            .json()
-            .await
-            .wrap_err("failed to parse Matrix upload response")?;
-
-        if !status.is_success() {
-            let errcode = resp_body
-                .get("errcode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let error = resp_body
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            return Err(eyre::eyre!(
-                "Matrix media upload failed: status={status} errcode={errcode} error={error}"
-            ));
-        }
-
+        let resp_body = matrix_json(resp, "upload", "media upload").await?;
         let content_uri = resp_body
             .get("content_uri")
             .and_then(|v| v.as_str())
@@ -2998,16 +2748,8 @@ impl MatrixChannel {
         caption: Option<&str>,
         sender_user_id: Option<&str>,
     ) -> Result<String> {
-        let txn_id = uuid::Uuid::now_v7().to_string();
-        let effective_sender = sender_user_id.unwrap_or(&self.bot_user_id);
-        let mut path = format!(
-            "/_matrix/client/v3/rooms/{}/send/m.room.message/{}",
-            percent_encode_path(room_id),
-            percent_encode_path(&txn_id),
-        );
-        path.push_str("?user_id=");
-        path.push_str(&percent_encode_path(effective_sender));
-        let url = self.make_api_url(&path);
+        let sender = sender_user_id.unwrap_or(&self.bot_user_id);
+        let url = self.make_api_url(&room_send_path(room_id, sender));
 
         // Select msgtype by MIME type prefix.
         let msgtype = if content_type.starts_with("image/") {
@@ -3033,42 +2775,15 @@ impl MatrixChannel {
             },
         });
 
-        let resp = self
-            .http
-            .put(&url)
-            .bearer_auth(&self.as_token)
-            .json(&body)
-            .send()
-            .await
-            .wrap_err("failed to send media message to Matrix")?;
-
-        let status = resp.status();
-        let resp_body: Value = resp
-            .json()
-            .await
-            .wrap_err("failed to parse Matrix send response")?;
-
-        if !status.is_success() {
-            let errcode = resp_body
-                .get("errcode")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let error = resp_body
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            return Err(eyre::eyre!(
-                "Matrix media send failed: status={status} errcode={errcode} error={error}"
-            ));
-        }
-
-        let event_id = resp_body
-            .get("event_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        Ok(event_id)
+        let resp = put_matrix_json(
+            &self.http,
+            &url,
+            &self.as_token,
+            &body,
+            "failed to send media message to Matrix",
+        )
+        .await?;
+        Ok(event_id_of(&matrix_json(resp, "send", "media send").await?))
     }
 
     /// Send `m.replace`. When `live`, includes MSC4357 marker for streaming.
@@ -3089,13 +2804,7 @@ impl MatrixChannel {
             .map(|(_, sender)| sender.clone())
             .unwrap_or_else(|| self.bot_user_id.clone());
 
-        let txn_id = uuid::Uuid::now_v7().to_string();
-        let url = self.make_api_url(&format!(
-            "/_matrix/client/v3/rooms/{}/send/m.room.message/{}?user_id={}",
-            percent_encode_path(chat_id),
-            percent_encode_path(&txn_id),
-            percent_encode_path(&sender),
-        ));
+        let url = self.make_api_url(&room_send_path(chat_id, &sender));
 
         let formatted_body = markdown_to_matrix_html(new_content);
         let mut body = json!({
@@ -3120,14 +2829,14 @@ impl MatrixChannel {
             body["m.new_content"][LIVE_MARKER] = json!({});
         }
 
-        let resp = self
-            .http
-            .put(&url)
-            .bearer_auth(&self.as_token)
-            .json(&body)
-            .send()
-            .await
-            .wrap_err("failed to send edit event to Matrix")?;
+        let resp = put_matrix_json(
+            &self.http,
+            &url,
+            &self.as_token,
+            &body,
+            "failed to send edit event to Matrix",
+        )
+        .await?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -3140,965 +2849,3 @@ impl MatrixChannel {
         Ok(())
     }
 }
-
-// ── M7.3: Matrix-as-supervisor-UI via agent puppets ─────────────────────────
-//
-// Register sub-agents as Matrix puppet users, route harness events to per-swarm
-// rooms, and accept supervisor replies as steering input. The human uses any
-// Matrix client (Element on desktop/mobile/web) as the swarm dashboard — octos
-// only emits typed events and listens for replies. Zero net-new UI code.
-//
-// When [`MatrixChannel::swarm_supervisor`] is `None` (no `ensure_swarm_room` or
-// `register_subagent_puppet` calls made), all pre-existing Matrix channel
-// behavior is unchanged. All pre-existing tests must continue to pass.
-//
-// **Required permissions:** the bot account MUST hold Matrix admin API
-// permissions (synapse: `admin: true`) so it can register puppet users and
-// invite them to rooms on behalf of sub-agents. Deployments without admin
-// rights must not configure `SwarmSupervisorConfig`. The current
-// implementation uses the appservice registration endpoint (already permitted
-// for the baseline bot), which works on homeservers that accept appservice
-// user creation; on homeservers that require true admin tokens, operators
-// must provision an admin-scoped appservice identity.
-
-/// Current schema version for the swarm-supervisor harness event envelope.
-///
-/// Versioned alongside [`profiles::SWARM_SUPERVISOR_CONFIG_SCHEMA_VERSION`] so
-/// clients that replay a Matrix room can detect unsupported shapes.
-pub const SWARM_SUPERVISOR_EVENT_SCHEMA_V1: &str = "octos.harness.event.v1";
-
-/// Typed harness event emitted into a swarm supervisor room.
-///
-/// Mirrors the shape of `octos_agent::HarnessEvent` without depending on the
-/// agent crate (octos-bus must stay sibling-free with octos-agent). Invariant 3
-/// of the M7.3 contract requires that serialization preserve `kind` and key
-/// summary fields — the `#[serde(tag = "kind", rename_all = "snake_case")]`
-/// envelope satisfies that exactly.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum SwarmHarnessEvent {
-    Progress {
-        session_id: String,
-        task_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        workflow: Option<String>,
-        phase: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        progress: Option<f64>,
-    },
-    Phase {
-        session_id: String,
-        task_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        workflow: Option<String>,
-        phase: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-    },
-    Artifact {
-        session_id: String,
-        task_id: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        path: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-    },
-    ValidatorResult {
-        session_id: String,
-        task_id: String,
-        validator: String,
-        passed: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-    },
-    Retry {
-        session_id: String,
-        task_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attempt: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        message: Option<String>,
-    },
-    Failure {
-        session_id: String,
-        task_id: String,
-        message: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        retryable: Option<bool>,
-    },
-}
-
-impl SwarmHarnessEvent {
-    /// Stable discriminant — identical to the serialized `"kind"` tag.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Progress { .. } => "progress",
-            Self::Phase { .. } => "phase",
-            Self::Artifact { .. } => "artifact",
-            Self::ValidatorResult { .. } => "validator_result",
-            Self::Retry { .. } => "retry",
-            Self::Failure { .. } => "failure",
-        }
-    }
-
-    /// Human-readable one-line summary for the Matrix message `body`.
-    ///
-    /// The full event JSON is shipped in `formatted_body` via `pre` so any
-    /// Matrix client can render the summary inline and expose structured
-    /// fields on expand. Consumer code MUST NOT rely on the exact phrasing —
-    /// it is tuned for human reading, not machine parsing.
-    pub fn summary(&self) -> String {
-        match self {
-            Self::Progress {
-                phase,
-                message,
-                progress,
-                ..
-            } => {
-                let pct = progress
-                    .map(|p| format!(" [{:.0}%]", p.clamp(0.0, 1.0) * 100.0))
-                    .unwrap_or_default();
-                let msg = message.as_deref().unwrap_or("progress");
-                format!("progress {phase}{pct}: {msg}")
-            }
-            Self::Phase { phase, message, .. } => {
-                let msg = message.as_deref().unwrap_or("phase changed");
-                format!("phase {phase}: {msg}")
-            }
-            Self::Artifact { name, path, .. } => match path {
-                Some(p) => format!("artifact {name} -> {p}"),
-                None => format!("artifact {name}"),
-            },
-            Self::ValidatorResult {
-                validator,
-                passed,
-                message,
-                ..
-            } => {
-                let status = if *passed { "passed" } else { "failed" };
-                let msg = message.as_deref().unwrap_or("");
-                if msg.is_empty() {
-                    format!("validator {validator} {status}")
-                } else {
-                    format!("validator {validator} {status}: {msg}")
-                }
-            }
-            Self::Retry {
-                attempt, message, ..
-            } => {
-                let label = attempt.map(|a| format!(" #{a}")).unwrap_or_default();
-                let msg = message.as_deref().unwrap_or("retrying");
-                format!("retry{label}: {msg}")
-            }
-            Self::Failure {
-                message, retryable, ..
-            } => {
-                let tag = match retryable {
-                    Some(true) => " (retryable)",
-                    Some(false) => " (permanent)",
-                    None => "",
-                };
-                format!("failure{tag}: {message}")
-            }
-        }
-    }
-}
-
-/// A supervisor reply routed from the swarm room back to the addressed puppet.
-///
-/// Produced by [`MatrixChannel::handle_supervisor_reply`] when a human reply
-/// targets exactly one puppet (either via mention or via in-reply-to). Callers
-/// in the gateway layer translate this into a `SteeringMessage::FollowUp` and
-/// deliver it to the sub-agent session queue.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SteeringInput {
-    /// The swarm session the reply belongs to.
-    pub session_id: String,
-    /// The sub-agent label originally registered via
-    /// [`MatrixChannel::register_subagent_puppet`].
-    pub agent_label: String,
-    /// The fully-qualified Matrix puppet user ID (`@swarm_<label>:server`).
-    pub puppet_user_id: MatrixUserId,
-    /// The supervisor's Matrix user ID (the sender).
-    pub supervisor_user_id: String,
-    /// The reply message body with the `@puppet` mention already stripped.
-    pub body: String,
-}
-
-/// A Matrix user ID newtype — `@localpart:server_name`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct MatrixUserId(String);
-
-impl MatrixUserId {
-    pub fn new(user_id: impl Into<String>) -> Self {
-        Self(user_id.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for MatrixUserId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// A Matrix room ID newtype — `!opaque:server_name`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct MatrixRoomId(String);
-
-impl MatrixRoomId {
-    pub fn new(room_id: impl Into<String>) -> Self {
-        Self(room_id.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for MatrixRoomId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Per-swarm supervisor state held by a [`MatrixChannel`].
-///
-/// Keeps the `session_id → MatrixRoomId` and `(session_id, agent_label) →
-/// MatrixUserId` maps idempotent — the first call provisions the resource and
-/// caches the identifier; subsequent calls return the cached value without
-/// re-hitting the homeserver. This satisfies invariants 1 and 2.
-#[derive(Clone, Debug)]
-pub(crate) struct SwarmSupervisorState {
-    /// Localpart prefix for puppet users (e.g. `"swarm_"`).
-    puppet_prefix: String,
-    /// Localpart prefix for swarm rooms (e.g. `"swarm_"`).
-    room_prefix: String,
-    /// Homeserver base URL (no trailing slash).
-    homeserver: String,
-    /// Appservice token (`AS-Token`).
-    as_token: String,
-    /// Homeserver name (e.g. `"example.org"`).
-    server_name: String,
-    /// Matrix user IDs of configured supervisors — invited to every swarm
-    /// room at creation time.
-    supervisor_user_ids: Vec<String>,
-    /// session_id → room ID (idempotent).
-    rooms: Arc<RwLock<HashMap<String, MatrixRoomId>>>,
-    /// (session_id, agent_label) → puppet user ID (idempotent).
-    puppets: Arc<RwLock<HashMap<(String, String), MatrixUserId>>>,
-    /// Shared HTTP client.
-    http: reqwest::Client,
-}
-
-impl SwarmSupervisorState {
-    /// Compute the canonical puppet user ID for `(session, label)`.
-    ///
-    /// Matches [`register_subagent_puppet`](MatrixChannel::register_subagent_puppet)
-    /// / [`puppet_user_id_for`](Self::puppet_user_id_for) — `localpart` is
-    /// sanitized to Matrix's allowed character set, truncated if needed.
-    fn puppet_user_id_for(&self, session_id: &str, agent_label: &str) -> MatrixUserId {
-        let localpart = puppet_localpart(&self.puppet_prefix, session_id, agent_label);
-        MatrixUserId(format!("@{localpart}:{}", self.server_name))
-    }
-
-    /// Compute the canonical room alias localpart for `session_id`.
-    fn room_alias_localpart(&self, session_id: &str) -> String {
-        room_alias_localpart(&self.room_prefix, session_id)
-    }
-}
-
-/// Configuration inputs required to enable the swarm supervisor UI.
-///
-/// Plumbed from [`crate::profiles::SwarmSupervisorConfig`](../../../octos_cli/profiles/struct.SwarmSupervisorConfig.html)
-/// in the CLI (octos-cli cannot be imported from octos-bus; callers pass the
-/// already-validated fields directly).
-#[derive(Clone, Debug)]
-pub struct SwarmSupervisorParams {
-    pub puppet_prefix: String,
-    pub room_prefix: String,
-    pub supervisor_user_ids: Vec<String>,
-}
-
-impl Default for SwarmSupervisorParams {
-    fn default() -> Self {
-        Self {
-            puppet_prefix: "swarm_".to_string(),
-            room_prefix: "swarm_".to_string(),
-            supervisor_user_ids: Vec::new(),
-        }
-    }
-}
-
-/// Sanitize a string fragment to the characters Matrix allows in a localpart.
-///
-/// Matrix localparts accept `a-z 0-9 . _ = - /`. We lowercase ASCII, replace
-/// everything else with `_`, and collapse runs of `_` so labels stay readable.
-fn sanitize_localpart_fragment(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_underscore = false;
-    for ch in raw.chars() {
-        let mapped = if ch.is_ascii_alphanumeric() {
-            ch.to_ascii_lowercase()
-        } else if matches!(ch, '.' | '_' | '=' | '-' | '/') {
-            ch
-        } else {
-            '_'
-        };
-        if mapped == '_' {
-            if prev_underscore {
-                continue;
-            }
-            prev_underscore = true;
-        } else {
-            prev_underscore = false;
-        }
-        out.push(mapped);
-    }
-    // Trim trailing underscores for visual cleanliness.
-    while out.ends_with('_') {
-        out.pop();
-    }
-    if out.is_empty() {
-        out.push('x');
-    }
-    out
-}
-
-fn puppet_localpart(prefix: &str, session_id: &str, agent_label: &str) -> String {
-    // 255 is the Matrix localpart hard limit; reserve a few chars for prefix
-    // + separator + server suffix budget. We cap at 180 to stay safe.
-    const MAX_LOCALPART_LEN: usize = 180;
-    let session = sanitize_localpart_fragment(session_id);
-    let label = sanitize_localpart_fragment(agent_label);
-    let mut out = format!("{prefix}{session}_{label}");
-    if out.len() > MAX_LOCALPART_LEN {
-        out.truncate(MAX_LOCALPART_LEN);
-        while !out.is_char_boundary(out.len()) {
-            out.pop();
-        }
-    }
-    out
-}
-
-fn room_alias_localpart(prefix: &str, session_id: &str) -> String {
-    const MAX_ALIAS_LEN: usize = 180;
-    let session = sanitize_localpart_fragment(session_id);
-    let mut out = format!("{prefix}{session}");
-    if out.len() > MAX_ALIAS_LEN {
-        out.truncate(MAX_ALIAS_LEN);
-        while !out.is_char_boundary(out.len()) {
-            out.pop();
-        }
-    }
-    out
-}
-
-fn record_swarm_room_action(action: &'static str) {
-    metrics::counter!(
-        "octos_matrix_swarm_room_total",
-        "action" => action.to_string()
-    )
-    .increment(1);
-}
-
-/// Create a Matrix room via the Client-Server API using the appservice token.
-///
-/// Returns the created room ID, or the already-existing room ID if the
-/// requested alias is taken (`M_ROOM_IN_USE`). The caller must resolve the
-/// alias in that case because the Matrix createRoom response only echoes the
-/// alias, not the room_id.
-#[allow(clippy::too_many_arguments)]
-async fn create_or_resolve_room(
-    http: &reqwest::Client,
-    homeserver: &str,
-    as_token: &str,
-    server_name: &str,
-    alias_localpart: &str,
-    name: &str,
-    topic: &str,
-    invite: &[String],
-    creator_user_id: &str,
-) -> Result<MatrixRoomId> {
-    let url = format!(
-        "{homeserver}/_matrix/client/v3/createRoom?user_id={}",
-        percent_encode_path(creator_user_id),
-    );
-    let body = json!({
-        "preset": "private_chat",
-        "visibility": "private",
-        "room_alias_name": alias_localpart,
-        "name": name,
-        "topic": topic,
-        "invite": invite,
-    });
-    let resp = http
-        .post(&url)
-        .bearer_auth(as_token)
-        .json(&body)
-        .send()
-        .await
-        .wrap_err("failed to send createRoom request to homeserver")?;
-
-    let status = resp.status();
-    if status.is_success() {
-        let resp_body: Value = resp
-            .json()
-            .await
-            .wrap_err("failed to parse createRoom response")?;
-        let room_id = resp_body
-            .get("room_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| eyre::eyre!("createRoom response missing room_id: {resp_body}"))?;
-        return Ok(MatrixRoomId::new(room_id));
-    }
-
-    let resp_body: Value = resp
-        .json()
-        .await
-        .unwrap_or_else(|_| json!({"errcode": "UNKNOWN"}));
-    let errcode = resp_body
-        .get("errcode")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    if errcode == "M_ROOM_IN_USE" {
-        // Alias is already taken — resolve it back to the existing room_id.
-        let alias = format!("#{alias_localpart}:{server_name}");
-        return resolve_room_alias(http, homeserver, as_token, &alias).await;
-    }
-
-    let error_msg = resp_body
-        .get("error")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown error");
-    Err(eyre::eyre!(
-        "createRoom failed: status={status} errcode={errcode} error={error_msg}"
-    ))
-}
-
-/// Resolve a Matrix room alias (`#foo:server`) to a room ID via the directory
-/// API. Used when `M_ROOM_IN_USE` signals an idempotent create.
-async fn resolve_room_alias(
-    http: &reqwest::Client,
-    homeserver: &str,
-    as_token: &str,
-    alias: &str,
-) -> Result<MatrixRoomId> {
-    let url = format!(
-        "{homeserver}/_matrix/client/v3/directory/room/{}",
-        percent_encode_path(alias),
-    );
-    let resp = http
-        .get(&url)
-        .bearer_auth(as_token)
-        .send()
-        .await
-        .wrap_err("failed to resolve room alias")?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(eyre::eyre!(
-            "directory lookup failed for alias {alias}: {status} {body}"
-        ));
-    }
-    let body: Value = resp
-        .json()
-        .await
-        .wrap_err("failed to parse alias resolution")?;
-    let room_id = body
-        .get("room_id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| eyre::eyre!("alias resolution missing room_id: {body}"))?;
-    Ok(MatrixRoomId::new(room_id))
-}
-
-/// Invite an already-registered user to a room using the appservice bot's
-/// identity. Idempotent: `M_FORBIDDEN` ("already in room") is treated as
-/// success.
-async fn invite_user_to_room(
-    http: &reqwest::Client,
-    homeserver: &str,
-    as_token: &str,
-    room_id: &str,
-    user_id: &str,
-    inviter_user_id: &str,
-) -> Result<()> {
-    let url = format!(
-        "{homeserver}/_matrix/client/v3/rooms/{}/invite?user_id={}",
-        percent_encode_path(room_id),
-        percent_encode_path(inviter_user_id),
-    );
-    let body = json!({ "user_id": user_id });
-    let resp = http
-        .post(&url)
-        .bearer_auth(as_token)
-        .json(&body)
-        .send()
-        .await
-        .wrap_err("failed to send invite request")?;
-
-    let status = resp.status();
-    if status.is_success() {
-        return Ok(());
-    }
-
-    let resp_body: Value = resp
-        .json()
-        .await
-        .unwrap_or_else(|_| json!({ "errcode": "UNKNOWN" }));
-    let errcode = resp_body
-        .get("errcode")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    // User already in room is not a failure for idempotent ensure_swarm_room.
-    if errcode == "M_FORBIDDEN" || errcode == "M_UNKNOWN" {
-        let err_str = resp_body
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        if err_str.contains("already in the room") || err_str.contains("already a member") {
-            return Ok(());
-        }
-    }
-    Err(eyre::eyre!(
-        "invite failed: room={room_id} user={user_id} status={status} body={resp_body}"
-    ))
-}
-
-impl MatrixChannel {
-    /// Attach the swarm supervisor contract.
-    ///
-    /// When this is called, the channel gains `register_subagent_puppet`,
-    /// `ensure_swarm_room`, `route_subagent_event`, and the supervisor-reply
-    /// matcher. Until this is called (or when the profile config omits the
-    /// `matrix.swarm_supervisor` section), the channel behaves exactly like
-    /// the pre-M7.3 appservice bot — no new routes, no puppet provisioning,
-    /// no extra state. This enforces invariant 5.
-    pub fn with_swarm_supervisor(mut self, params: SwarmSupervisorParams) -> Self {
-        self.swarm_supervisor = Some(Arc::new(SwarmSupervisorState {
-            puppet_prefix: params.puppet_prefix,
-            room_prefix: params.room_prefix,
-            homeserver: self.homeserver.clone(),
-            as_token: self.as_token.clone(),
-            server_name: self.server_name.clone(),
-            supervisor_user_ids: params.supervisor_user_ids,
-            rooms: Arc::new(RwLock::new(HashMap::new())),
-            puppets: Arc::new(RwLock::new(HashMap::new())),
-            http: self.http.clone(),
-        }));
-        self
-    }
-
-    /// Return the shared swarm supervisor state, if configured.
-    fn swarm_state(&self) -> Result<Arc<SwarmSupervisorState>> {
-        self.swarm_supervisor
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| eyre::eyre!("swarm supervisor not configured for this Matrix channel"))
-    }
-
-    /// Register a sub-agent as a Matrix puppet user. Idempotent.
-    ///
-    /// Invariant 1: re-registering the same `(session_id, agent_label)` is a
-    /// no-op and returns the same [`MatrixUserId`]. The puppet is also added
-    /// to the channel's `bot_router` + `registered_users` so outbound sends
-    /// from the puppet identity pass the sender-registration check.
-    pub async fn register_subagent_puppet(
-        &self,
-        session_id: &str,
-        agent_label: &str,
-    ) -> Result<MatrixUserId> {
-        let state = self.swarm_state()?;
-        let key = (session_id.to_string(), agent_label.to_string());
-
-        // Fast path: already registered.
-        if let Some(cached) = state.puppets.read().await.get(&key).cloned() {
-            return Ok(cached);
-        }
-
-        let user_id = state.puppet_user_id_for(session_id, agent_label);
-        let localpart = managed_localpart(user_id.as_str(), &state.server_name)
-            .ok_or_else(|| eyre::eyre!("invalid puppet user_id: {user_id}"))?;
-
-        // `register_user_via_appservice` treats `M_USER_IN_USE` as success, so
-        // re-running this from another process (after a restart) is safe.
-        register_user_via_appservice(&state.http, &state.homeserver, &state.as_token, localpart)
-            .await
-            .wrap_err_with(|| format!("failed to register puppet {user_id}"))?;
-
-        // Profile ID mirrors `session_id--agent_label` so the existing
-        // bot_router lookup surface works for messages addressed to this
-        // puppet. The `owner` and `visibility` fields are not semantically
-        // meaningful for supervisor puppets; we mark them public so existing
-        // visibility gates in `handle_transaction` are a no-op.
-        let profile_id = format!("{session_id}--{agent_label}");
-        self.bot_router
-            .register_entry(user_id.as_str(), &profile_id, "", BotVisibility::Public)
-            .await?;
-        self.registered_users
-            .write()
-            .await
-            .insert(user_id.as_str().to_string());
-
-        // Cache last so a mid-flight failure doesn't poison the map.
-        state.puppets.write().await.insert(key, user_id.clone());
-        Ok(user_id)
-    }
-
-    /// Ensure the per-swarm supervisor room exists, creating it if needed.
-    /// Idempotent.
-    ///
-    /// Invariant 2: re-calling this for the same `session_id` returns the
-    /// same [`MatrixRoomId`]. On first call we `createRoom` with a stable
-    /// alias `#<room_prefix><session>:<server>`; on subsequent calls we hit
-    /// the cache, and if the cache is cold after a restart we recover via
-    /// `M_ROOM_IN_USE` → directory lookup.
-    ///
-    /// Every configured supervisor is invited at creation time. The
-    /// appservice bot is implicitly the room creator and stays joined.
-    pub async fn ensure_swarm_room(&self, session_id: &str) -> Result<MatrixRoomId> {
-        let state = self.swarm_state()?;
-
-        // Fast path: cached.
-        if let Some(cached) = state.rooms.read().await.get(session_id).cloned() {
-            return Ok(cached);
-        }
-
-        let alias_localpart = state.room_alias_localpart(session_id);
-        let room = create_or_resolve_room(
-            &state.http,
-            &state.homeserver,
-            &state.as_token,
-            &state.server_name,
-            &alias_localpart,
-            &format!("Swarm {session_id}"),
-            &format!("octos swarm supervisor — session={session_id}"),
-            &state.supervisor_user_ids,
-            &self.bot_user_id,
-        )
-        .await?;
-
-        record_swarm_room_action("created");
-
-        // Invite supervisors best-effort (they may be invited by createRoom
-        // already). This cleans up races where createRoom returned an
-        // already-existing room whose supervisor list drifted.
-        for supervisor in &state.supervisor_user_ids {
-            if let Err(e) = invite_user_to_room(
-                &state.http,
-                &state.homeserver,
-                &state.as_token,
-                room.as_str(),
-                supervisor,
-                &self.bot_user_id,
-            )
-            .await
-            {
-                warn!(
-                    session_id,
-                    supervisor, error = %e,
-                    "failed to invite supervisor to swarm room (non-fatal)"
-                );
-            }
-        }
-
-        state
-            .rooms
-            .write()
-            .await
-            .insert(session_id.to_string(), room.clone());
-        Ok(room)
-    }
-
-    /// Route a typed harness event to the addressed puppet's message in the
-    /// swarm room.
-    ///
-    /// Invariant 3: serialization preserves `kind` + key summary fields. The
-    /// Matrix `body` carries the human-readable one-liner; `formatted_body`
-    /// carries the JSON envelope inside `<pre>` so clients that render HTML
-    /// can show the structured payload. `msgtype` is `m.text`.
-    ///
-    /// Prerequisites: both the puppet and the room must have been ensured
-    /// via [`register_subagent_puppet`](Self::register_subagent_puppet) +
-    /// [`ensure_swarm_room`](Self::ensure_swarm_room). Callers can rely on
-    /// those being idempotent, so a simple "ensure then route" pattern is
-    /// safe to run on every event.
-    pub async fn route_subagent_event(
-        &self,
-        session_id: &str,
-        agent_label: &str,
-        event: SwarmHarnessEvent,
-    ) -> Result<MatrixEventId> {
-        let state = self.swarm_state()?;
-        let puppet = state.puppet_user_id_for(session_id, agent_label);
-        let room = state
-            .rooms
-            .read()
-            .await
-            .get(session_id)
-            .cloned()
-            .ok_or_else(|| {
-                eyre::eyre!(
-                    "swarm room not ensured for session {session_id}; call ensure_swarm_room first"
-                )
-            })?;
-
-        let summary = event.summary();
-        let envelope = json!({
-            "schema": SWARM_SUPERVISOR_EVENT_SCHEMA_V1,
-            "kind": event.kind(),
-            "agent_label": agent_label,
-            "session_id": session_id,
-            "event": serde_json::to_value(&event)
-                .wrap_err("failed to serialize swarm harness event")?,
-        });
-        let envelope_pretty = serde_json::to_string_pretty(&envelope)
-            .wrap_err("failed to render swarm harness event")?;
-        let event_id = self
-            .send_swarm_room_message(
-                room.as_str(),
-                puppet.as_str(),
-                &summary,
-                &envelope_pretty,
-                &envelope,
-            )
-            .await?;
-
-        record_swarm_room_action("routed");
-        Ok(event_id)
-    }
-
-    async fn send_swarm_room_message(
-        &self,
-        room_id: &str,
-        sender_user_id: &str,
-        body: &str,
-        pretty_envelope: &str,
-        envelope_value: &Value,
-    ) -> Result<MatrixEventId> {
-        let txn_id = uuid::Uuid::now_v7().to_string();
-        let path = format!(
-            "/_matrix/client/v3/rooms/{}/send/m.room.message/{}?user_id={}",
-            percent_encode_path(room_id),
-            percent_encode_path(&txn_id),
-            percent_encode_path(sender_user_id),
-        );
-        let url = format!("{}{}", self.homeserver, path);
-        // Escape `<`, `>`, `&` for HTML pre-block.
-        let escaped = pretty_envelope
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        let formatted_body = format!("<pre><code class=\"language-json\">{escaped}</code></pre>");
-        let body_payload = json!({
-            "msgtype": MSGTYPE_TEXT,
-            "body": body,
-            "format": HTML_FORMAT,
-            "formatted_body": formatted_body,
-            // Structured envelope — clients that understand the custom event
-            // type can render the event directly without parsing the pre
-            // block. This mirrors the `m.new_content` convention.
-            "org.octos.swarm_event": envelope_value,
-        });
-        let resp = self
-            .http
-            .put(&url)
-            .bearer_auth(&self.as_token)
-            .json(&body_payload)
-            .send()
-            .await
-            .wrap_err("failed to send swarm harness event to Matrix")?;
-        let status = resp.status();
-        let resp_body: Value = resp
-            .json()
-            .await
-            .wrap_err("failed to parse Matrix send response")?;
-        if !status.is_success() {
-            return Err(eyre::eyre!(
-                "Matrix send failed for swarm event: status={status} body={resp_body}"
-            ));
-        }
-        let event_id = resp_body
-            .get("event_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| eyre::eyre!("Matrix send response missing event_id: {resp_body}"))?
-            .to_string();
-        Ok(MatrixEventId(event_id))
-    }
-
-    /// Inspect a supervisor's reply and route it to the addressed puppet.
-    ///
-    /// Invariant 4: the reply is routed ONLY to the puppet explicitly
-    /// addressed — either via `@puppet:server` text mention, a Matrix
-    /// `m.mentions` entry, or an explicit `m.relates_to.m.in_reply_to`
-    /// (fallback) where the referenced event was sent by a known puppet.
-    /// Replies that do not address exactly one puppet return `None` — the
-    /// caller MUST NOT broadcast to all puppets.
-    ///
-    /// Returns `None` when:
-    /// - the sender is not a configured supervisor AND is not the channel's
-    ///   operator sender (keeps unrelated room traffic out of steering);
-    /// - the room is not a known swarm room;
-    /// - the reply addresses zero puppets or more than one puppet.
-    pub async fn handle_supervisor_reply(
-        &self,
-        room_id: &str,
-        sender: &str,
-        message: &str,
-    ) -> Option<SteeringInput> {
-        let state = self.swarm_supervisor.clone()?;
-
-        // Find the session this room belongs to. This also filters out
-        // messages from non-swarm rooms.
-        let session_id = {
-            let rooms = state.rooms.read().await;
-            rooms
-                .iter()
-                .find(|(_, room)| room.as_str() == room_id)
-                .map(|(session, _)| session.clone())
-        }?;
-
-        // Supervisors are the configured `supervisor_user_ids` plus any
-        // operator sender (matching the existing admin-sender gate).
-        let is_configured_supervisor = state.supervisor_user_ids.iter().any(|u| u == sender);
-        let is_operator = self.is_operator_sender(sender);
-        if !is_configured_supervisor && !is_operator {
-            return None;
-        }
-
-        // Collect puppets registered for this session.
-        let candidates: Vec<(String, MatrixUserId)> = {
-            let puppets = state.puppets.read().await;
-            puppets
-                .iter()
-                .filter(|((sess, _), _)| sess == &session_id)
-                .map(|((_, label), uid)| (label.clone(), uid.clone()))
-                .collect()
-        };
-        if candidates.is_empty() {
-            return None;
-        }
-
-        // Invariant 4: address exactly one puppet.
-        //
-        // We recognize three mention forms common in Matrix clients:
-        //   1. Text: `@puppet:server body` (Element autocomplete pill)
-        //   2. Text: `@puppet:server: body` (humans typing the classic prefix)
-        //   3. HTML pill: `<a href="https://matrix.to/#/@puppet:server">…</a>`
-        // `contains_puppet_mention` relaxes the trailing-char rule to accept
-        // `:` + whitespace, which the baseline mention matcher rejects.
-        let matches: Vec<&(String, MatrixUserId)> = candidates
-            .iter()
-            .filter(|(_, uid)| contains_puppet_mention(message, uid.as_str()))
-            .collect();
-
-        if matches.len() != 1 {
-            return None;
-        }
-
-        let (agent_label, puppet_user_id) = matches[0].clone();
-        let stripped = strip_puppet_mention(message, puppet_user_id.as_str());
-
-        record_swarm_room_action("replied");
-        Some(SteeringInput {
-            session_id,
-            agent_label,
-            puppet_user_id,
-            supervisor_user_id: sender.to_string(),
-            body: stripped,
-        })
-    }
-}
-
-/// Whether the first character after a matched puppet user_id is allowed to
-/// end the mention.
-///
-/// Unlike [`is_matrix_user_id_char`], this accepts the `:` that humans type
-/// in the classic `@puppet:server: body` prefix — once a complete
-/// `@localpart:server_name` has matched, a second `:` cannot be part of the
-/// same user_id and so terminates the mention.
-fn is_puppet_mention_end(c: char) -> bool {
-    !is_matrix_user_id_char(c) || c == ':'
-}
-
-/// Variant of [`contains_exact_matrix_user_id_mention`] tailored to the
-/// supervisor reply matcher. See [`is_puppet_mention_end`] for the relaxed
-/// terminal rule.
-fn contains_puppet_mention(text: &str, user_id: &str) -> bool {
-    find_puppet_mention(text, user_id).is_some()
-}
-
-fn find_puppet_mention(text: &str, user_id: &str) -> Option<(usize, usize)> {
-    for (idx, _) in text.match_indices(user_id) {
-        let start_ok = text[..idx]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !is_matrix_user_id_char(c));
-        let end_idx = idx + user_id.len();
-        let end_ok = text[end_idx..]
-            .chars()
-            .next()
-            .is_none_or(is_puppet_mention_end);
-        if start_ok && end_ok {
-            return Some((idx, end_idx));
-        }
-    }
-    None
-}
-
-/// Strip the first occurrence of `@puppet:server` (plus optional trailing
-/// colon/space) from a supervisor reply so the downstream agent sees a clean
-/// message body.
-fn strip_puppet_mention(message: &str, user_id: &str) -> String {
-    let Some((idx, end_idx)) = find_puppet_mention(message, user_id) else {
-        return message.trim().to_string();
-    };
-    let mut prefix = message[..idx].to_string();
-    let suffix = &message[end_idx..];
-    // Strip a leading `:` and any whitespace the mention was followed by so
-    // the classic `@foo: do X` pattern routes cleanly.
-    let tail = suffix
-        .trim_start_matches(|c: char| c == ':' || c.is_whitespace())
-        .to_string();
-    if prefix.ends_with(char::is_whitespace) {
-        prefix = prefix.trim_end().to_string();
-    }
-    let mut out = String::with_capacity(prefix.len() + tail.len() + 1);
-    out.push_str(prefix.trim_end());
-    if !prefix.is_empty() && !tail.is_empty() {
-        out.push(' ');
-    }
-    out.push_str(&tail);
-    out.trim().to_string()
-}
-
-/// A Matrix event ID newtype — the return value of a successful send.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct MatrixEventId(String);
-
-impl MatrixEventId {
-    pub fn new(event_id: impl Into<String>) -> Self {
-        Self(event_id.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for MatrixEventId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-#[cfg(test)]
-#[path = "matrix_channel_tests.rs"]
-mod tests;

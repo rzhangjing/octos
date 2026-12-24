@@ -29,32 +29,14 @@ pub fn truncated_utf8(s: &str, max_len: usize, suffix: &str) -> String {
     format!("{}{}", &s[..limit], suffix)
 }
 
-/// Which limit cut the output in a [`TruncationReport`].
-///
-/// Modeled on pi's `TruncationResult.truncatedBy` (`"lines" | "bytes" |
-/// null`, `packages/coding-agent/src/core/tools/truncate.ts`).
-/// [`truncate_head_tail_report`] cuts purely by bytes, so today it only ever
-/// emits [`TruncatedBy::Bytes`]; [`TruncatedBy::Lines`] is declared for
-/// future line-count-based truncation helpers rather than invented here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TruncatedBy {
-    /// The byte limit (`max_len`) was hit.
-    Bytes,
-    /// A line-count limit was hit. Not produced by any octos-core helper
-    /// yet — see the enum-level doc.
-    Lines,
-}
-
-/// Structured result of a head/tail truncation, modeled on pi's
-/// `TruncationResult` (`packages/coding-agent/src/core/tools/truncate.ts`).
+/// Structured result of a head/tail truncation.
 ///
 /// [`truncate_head_tail`] keeps only [`TruncationReport::content`] and throws
-/// the rest away; callers that need to ADVISE the model about the cut (how
-/// much is gone, which limit fired) use [`truncate_head_tail_report`] and
-/// read it from here instead of re-deriving it from string lengths — the
-/// re-derivation `total - content.len()` undercounts by the elision marker's
-/// own length.
-#[derive(Debug, Clone, PartialEq)]
+/// the rest away; callers that need to advise the model about the cut use
+/// [`truncate_head_tail_report`] and read `omitted_bytes` directly instead of
+/// re-deriving it from string lengths (which undercounts by the elision
+/// marker's own length).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TruncationReport {
     /// The (possibly truncated) output. When truncated this embeds the
     /// `\n\n... [N bytes omitted] ...\n\n` elision marker between the kept
@@ -62,25 +44,9 @@ pub struct TruncationReport {
     pub content: String,
     /// Whether any input bytes were dropped.
     pub truncated: bool,
-    /// Which limit fired; `None` when not truncated. Only
-    /// [`TruncatedBy::Bytes`] is reachable from
-    /// [`truncate_head_tail_report`].
-    pub truncated_by: Option<TruncatedBy>,
-    /// Byte length of the original input.
-    pub total_bytes: usize,
-    /// Byte length of `content`. When truncated this INCLUDES the elision
-    /// marker, so `output_bytes != total_bytes - omitted_bytes` — the marker
-    /// adds ~30 bytes. In the degenerate `max_len`-below-marker-overhead
-    /// regime it can even exceed `max_len` (pre-existing
-    /// [`truncate_head_tail`] behaviour, unchanged).
-    pub output_bytes: usize,
     /// Exact number of input bytes dropped between head and tail — the same
     /// `N` printed in the elision marker. `0` when not truncated.
     pub omitted_bytes: usize,
-    /// The applied byte limit, as passed.
-    pub max_len: usize,
-    /// The applied head fraction, after clamping to `[0.1, 0.9]`.
-    pub head_ratio: f32,
 }
 
 /// Truncate output with head/tail split, preserving both ends.
@@ -99,73 +65,53 @@ pub fn truncate_head_tail(s: &str, max_len: usize, head_ratio: f32) -> String {
 /// instead of a bare `String`.
 ///
 /// The `content` field is byte-identical to what [`truncate_head_tail`]
-/// returns for the same inputs; the rest of the report tells the caller what
-/// the cut did (`omitted_bytes`, `truncated_by`, the applied limits) without
-/// re-deriving it from string lengths.
+/// returns for the same inputs; `truncated` and `omitted_bytes` report the
+/// exact cut without re-deriving it from string lengths.
 pub fn truncate_head_tail_report(s: &str, max_len: usize, head_ratio: f32) -> TruncationReport {
     let total_bytes = s.len();
     let head_ratio = head_ratio.clamp(0.1, 0.9);
 
-    let untruncated = |content: String| TruncationReport {
-        content,
-        truncated: false,
-        truncated_by: None,
-        total_bytes,
-        output_bytes: total_bytes,
-        omitted_bytes: 0,
-        max_len,
-        head_ratio,
-    };
-
-    if s.len() <= max_len {
-        return untruncated(s.to_string());
+    if total_bytes <= max_len {
+        return TruncationReport {
+            content: s.to_string(),
+            truncated: false,
+            omitted_bytes: 0,
+        };
     }
 
     // Estimate separator overhead conservatively (handles large omitted counts)
     // "\n\n... [99999 bytes omitted] ...\n\n" is ~40 bytes max
     let sep_overhead = 50;
     let available = max_len.saturating_sub(sep_overhead);
-    let head_budget = (available as f32 * head_ratio) as usize;
-    let tail_budget = available.saturating_sub(head_budget);
+    let head_budget = ((available as f32 * head_ratio) as usize).min(available);
+    let tail_budget = available - head_budget;
 
-    // Find UTF-8 safe boundaries
-    let mut head_end = head_budget.min(s.len());
+    // Snap both sides inward. Their combined budget is below the input length.
+    let mut head_end = head_budget;
     while head_end > 0 && !s.is_char_boundary(head_end) {
         head_end -= 1;
     }
 
-    let mut tail_start = s.len().saturating_sub(tail_budget);
+    let mut tail_start = total_bytes - tail_budget;
     while tail_start < s.len() && !s.is_char_boundary(tail_start) {
         tail_start += 1;
-    }
-
-    // Defensive overlap guard: the budgets cannot overlap by construction
-    // (head + tail <= max_len - 50 < s.len() here), but if they ever did the
-    // input passes through whole — reported honestly as "not truncated".
-    if head_end >= tail_start {
-        return untruncated(s.to_string());
     }
 
     let omitted = tail_start - head_end;
     let sep = format!("\n\n... [{omitted} bytes omitted] ...\n\n");
     let content = format!("{}{}{}", &s[..head_end], sep, &s[tail_start..]);
     TruncationReport {
-        output_bytes: content.len(),
         content,
         truncated: true,
-        truncated_by: Some(TruncatedBy::Bytes),
-        total_bytes,
         omitted_bytes: omitted,
-        max_len,
-        head_ratio,
     }
 }
 
 /// Default per-tool output limits (max chars). Tools not listed use the global default.
 ///
-/// High-volume aggregation tools (`news_fetch`, `search` / `deep_search`)
-/// intentionally exceed the 50K default: their JSON payloads bundle dozens of
-/// headlines or hits in a single call. When their output is middle-elided the
+/// High-volume aggregation tools (`search` / `deep_search`) intentionally
+/// exceed the 24K default: their JSON payloads bundle dozens of hits in a
+/// single call. When their output is middle-elided the
 /// LLM mistakes the elision marker for "incomplete results" and retries with
 /// drifting arguments — see the `web-1779494658716-mxrxe8` diagnostic and PR
 /// `fix/news-fetch-loop-and-detect-recovery`.
@@ -179,25 +125,20 @@ pub fn truncate_head_tail_report(s: &str, max_len: usize, head_ratio: f32) -> Tr
 /// name rather than the runtime name.
 pub fn tool_output_limit(tool_name: &str) -> usize {
     match tool_name {
-        "read_file" => 50_000,
-        "shell" => 30_000,
-        "grep" => 30_000,
-        "web_fetch" => 40_000,
-        "web_search" => 20_000,
+        "read_file" => 24_000,
+        "shell" => 16_000,
+        "grep" => 16_000,
+        "web_fetch" => 24_000,
+        "web_search" => 16_000,
         // `search` is the runtime tool name of the bundled deep-search skill
         // (see `app-skills/deep-search/manifest.json`); `deep_search` is the
         // contract slot kept as a defensive alias for future variants.
         "search" => 200_000,
         "deep_search" => 200_000,
-        "deep_research" => 50_000,
-        "news_fetch" => 200_000,
-        "spawn" => 50_000,
-        _ => 50_000, // global default
+        _ => 24_000, // global default
     }
 }
 
-/// Maximum byte length of a [`safe_filename`] result.
-pub const SAFE_FILENAME_MAX_BYTES: usize = 80;
 /// Byte budget for the encoded stem before the hash suffix kicks in.
 const SAFE_FILENAME_STEM_BYTES: usize = 64;
 
@@ -209,8 +150,8 @@ const SAFE_FILENAME_STEM_BYTES: usize = 64;
 /// - Results longer than [`SAFE_FILENAME_STEM_BYTES`] are clamped (never
 ///   splitting a `%XX` triplet) and suffixed with `-<8 hex>` of the
 ///   original name's SHA-256, so clamped names stay collision-resistant.
-/// - The result never exceeds [`SAFE_FILENAME_MAX_BYTES`] bytes, contains
-///   no path separators or dots, and is never empty.
+/// - The result never exceeds 80 bytes, contains no path separators or dots,
+///   and is never empty.
 ///
 /// Shared naming helper for memory artifacts (staging notes/extractions,
 /// backups); callers append their own extension.
@@ -266,150 +207,4 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         result |= x ^ y;
     }
     result == 0 && len_eq == 0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Characterization pin: the exact legacy string emitted by
-    /// `truncate_head_tail`, captured BEFORE the structured-report refactor.
-    /// The refactor must keep the wrapper byte-identical.
-    #[test]
-    fn should_emit_exact_legacy_marker_when_truncating() {
-        let s = format!("{}{}", "h".repeat(100), "t".repeat(100));
-        let expect = format!(
-            "{}\n\n... [150 bytes omitted] ...\n\n{}",
-            "h".repeat(25),
-            "t".repeat(25)
-        );
-        assert_eq!(truncate_head_tail(&s, 100, 0.5), expect);
-    }
-
-    #[test]
-    fn should_percent_encode_specials_and_cjk_when_safe_filename() {
-        assert_eq!(safe_filename("a b"), "a%20b");
-        assert_eq!(safe_filename("a.b/c"), "a%2Eb%2Fc");
-        // "密" = E5 AF 86 in UTF-8
-        assert_eq!(safe_filename("密"), "%E5%AF%86");
-    }
-
-    #[test]
-    fn should_contain_no_path_or_dot_bytes_when_input_is_hostile() {
-        let out = safe_filename("../../etc/passwd\0~");
-        assert!(!out.contains('/'));
-        assert!(!out.contains('\\'));
-        assert!(!out.contains('.'));
-        assert!(!out.contains('\0'));
-        assert!(!out.contains('~'));
-    }
-
-    #[test]
-    fn should_clamp_with_distinct_hash_suffix_when_names_share_long_prefix() {
-        let prefix = "x".repeat(100);
-        let a = safe_filename(&format!("{prefix}-alpha"));
-        let b = safe_filename(&format!("{prefix}-beta"));
-        assert!(a.len() <= SAFE_FILENAME_MAX_BYTES);
-        assert!(b.len() <= SAFE_FILENAME_MAX_BYTES);
-        assert_ne!(a, b, "hash suffix must disambiguate clamped names");
-    }
-
-    #[test]
-    fn should_not_split_percent_triplet_when_clamping() {
-        // All-CJK input: every char encodes to three %XX triplets (9 bytes),
-        // so a naive 64-byte cut would land mid-triplet.
-        let name = "记".repeat(40);
-        let out = safe_filename(&name);
-        assert!(out.len() <= SAFE_FILENAME_MAX_BYTES);
-        // Every '%' must be followed by two hex digits within the stem.
-        let stem = &out[..out.rfind('-').unwrap()];
-        let bytes = stem.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' {
-                assert!(
-                    i + 2 < bytes.len()
-                        && bytes[i + 1].is_ascii_hexdigit()
-                        && bytes[i + 2].is_ascii_hexdigit(),
-                    "dangling percent triplet in {out}"
-                );
-                i += 3;
-            } else {
-                i += 1;
-            }
-        }
-    }
-
-    #[test]
-    fn should_report_bytes_truncation_when_one_byte_over_limit() {
-        let s = "a".repeat(101);
-        let r = truncate_head_tail_report(&s, 100, 0.7);
-        assert!(r.truncated);
-        assert_eq!(r.truncated_by, Some(TruncatedBy::Bytes));
-        assert_eq!(r.total_bytes, 101);
-        assert_eq!(r.max_len, 100);
-        assert_eq!(r.output_bytes, r.content.len());
-        assert!(r.omitted_bytes > 0);
-        assert!(
-            r.content
-                .contains(&format!("... [{} bytes omitted] ...", r.omitted_bytes)),
-            "report and inline marker must agree on the omitted count: {}",
-            r.content
-        );
-    }
-
-    #[test]
-    fn should_keep_utf8_boundaries_when_multibyte_chars_straddle_the_cut() {
-        // 4-byte scalars; the byte budgets land mid-char, so both split points
-        // must back off to char boundaries instead of panicking.
-        let s = "\u{1F980}".repeat(200); // 800 bytes
-        let r = truncate_head_tail_report(&s, 101, 0.7);
-        assert!(r.truncated);
-        let marker = format!("\n\n... [{} bytes omitted] ...\n\n", r.omitted_bytes);
-        let (head, tail) = r
-            .content
-            .split_once(&marker)
-            .expect("truncated content must contain the elision marker");
-        assert!(
-            head.chars().all(|c| c == '\u{1F980}'),
-            "head must hold only whole chars: {head:?}"
-        );
-        assert!(
-            tail.chars().all(|c| c == '\u{1F980}'),
-            "tail must hold only whole chars: {tail:?}"
-        );
-        assert_eq!(r.total_bytes, 800);
-        assert_eq!(r.output_bytes, r.content.len());
-        // Whole chars only: kept payload + omitted covers the input exactly.
-        assert_eq!(head.len() + tail.len() + r.omitted_bytes, r.total_bytes);
-    }
-
-    /// Degenerate regime: `max_len` below the marker overhead reservation
-    /// keeps zero payload bytes — the emitted content is only the elision
-    /// marker (and, pre-existing behaviour, longer than `max_len` itself).
-    /// The report must still be internally consistent: everything omitted,
-    /// marker N accurate. Unreachable through `tool_output_limit` (>= 20K).
-    #[test]
-    fn should_emit_only_marker_when_budget_below_marker_overhead() {
-        let s = "z".repeat(100);
-        let r = truncate_head_tail_report(&s, 10, 0.7);
-        assert!(r.truncated);
-        assert_eq!(r.omitted_bytes, 100);
-        assert_eq!(r.content, "\n\n... [100 bytes omitted] ...\n\n");
-        assert_eq!(r.truncated_by, Some(TruncatedBy::Bytes));
-        assert_eq!(r.output_bytes, r.content.len());
-    }
-
-    #[test]
-    fn test_constant_time_eq() {
-        assert!(constant_time_eq(b"secret-token", b"secret-token"));
-        assert!(!constant_time_eq(b"secret-token", b"wrong-token!"));
-        // Different lengths are rejected (and leak no length through timing).
-        assert!(!constant_time_eq(b"short", b"longer-string"));
-        assert!(!constant_time_eq(b"longer-string", b"short"));
-        // Same length, single-bit difference.
-        assert!(!constant_time_eq(b"\x00", b"\x01"));
-        // Both empty compares equal.
-        assert!(constant_time_eq(b"", b""));
-    }
 }

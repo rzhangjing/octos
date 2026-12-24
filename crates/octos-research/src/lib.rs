@@ -37,17 +37,16 @@ pub mod providers;
 #[cfg(all(feature = "fetch", feature = "extract"))]
 pub mod reader;
 pub mod robots;
+pub mod serp;
 pub mod text;
 pub mod throttle;
-#[cfg(all(feature = "metasearch", feature = "extract"))]
-pub mod toolbox;
 pub mod urls;
 
 pub use access::{ReadError, ReadFailure};
 pub use filter::{DomainCap, Filters, OneOrMany};
 pub use item::{ItemKind, ItemsDocument, ResearchItem, SearchHit, SkippedUrl, SummaryKind};
 pub use plan::{Category, Provider};
-pub use robots::{Robots, RobotsCache, RobotsStatus};
+pub use robots::RobotsCache;
 pub use throttle::HostThrottle;
 
 /// robots.txt product token matched against `User-agent:` lines.
@@ -70,9 +69,6 @@ pub const USER_AGENT: &str = "octos-research/1.0 (+https://github.com/octos-org/
 /// is solved: a challenge suspends that engine. Search engines' terms may
 /// not allow automated queries (Google and Bing: high risk).
 pub const SERP_SCRAPE_ENV: &str = "OCTOS_ALLOW_SERP_SCRAPE";
-
-/// Earlier name of [`SERP_SCRAPE_ENV`], still honoured as an alias.
-pub const BROWSER_SERP_ENV: &str = "OCTOS_ALLOW_BROWSER_SERP";
 
 /// Operator setting that turns robots.txt checks **on** for the research
 /// tools (`1`/`true`/`yes`). Default off: OctoSense agents are personal
@@ -133,17 +129,13 @@ pub const SEARXNG_URL_ENV: &str = "SEARXNG_URL";
 /// Unset: on (the default, OctoSense ADR 0002 §6 amendment). Set: on only
 /// for `1`/`true`/`yes`/`on`; any other value, including an empty or
 /// unrecognised one, turns it **off**, so a mistyped opt-out fails safe.
-/// If either [`SERP_SCRAPE_ENV`] or its alias [`BROWSER_SERP_ENV`] turns it
-/// off, it is off. The env lookup is injected so tests never touch process
-/// env.
+/// The env lookup is injected so tests never touch process env.
 pub fn serp_scrape_allowed(lookup: impl Fn(&str) -> Option<String>) -> bool {
-    [SERP_SCRAPE_ENV, BROWSER_SERP_ENV].iter().all(|k| {
-        lookup(k).is_none_or(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
+    lookup(SERP_SCRAPE_ENV).is_none_or(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
     })
 }
 
@@ -152,10 +144,7 @@ pub fn serp_scrape_allowed(lookup: impl Fn(&str) -> Option<String>) -> bool {
 /// before, so an upgrade changes behaviour. `None` when the operator set
 /// the variable either way.
 pub fn serp_scrape_default_notice(lookup: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
-    let unset = [SERP_SCRAPE_ENV, BROWSER_SERP_ENV]
-        .iter()
-        .all(|k| lookup(k).is_none());
-    unset.then_some(
+    lookup(SERP_SCRAPE_ENV).is_none().then_some(
         "Results-page search (DuckDuckGo, Bing, Brave and Google results pages) is on by \
          default for general web results, the way SearXNG searches (OctoSense ADR 0002 \
          amendment). Google's page is fetched with a browser-like client (a feature-phone \
@@ -177,7 +166,7 @@ pub fn no_results_message(query: &str, tried: &[String]) -> String {
     format!(
         "No results for: {query}\n\nProviders tried: {tried}.\n\n\
          For more results on general queries, add a search API key (BRAVE_API_KEY, \
-         SERPER_API_KEY, TAVILY_API_KEY, YDC_API_KEY or PERPLEXITY_API_KEY) or set \
+         SERPER_API_KEY, TAVILY_API_KEY, YDC_API_KEY, KEENABLE_API_KEY or PERPLEXITY_API_KEY) or set \
          {SEARXNG_URL_ENV} to a self-hosted SearXNG instance (with the `json` format \
          enabled). For news, use category \"news\" or a recent `since`. Results-page \
          search (DuckDuckGo, Bing, Brave and Google results pages, the way SearXNG \

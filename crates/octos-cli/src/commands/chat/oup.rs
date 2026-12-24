@@ -3,15 +3,13 @@
 use super::*;
 use crate::commands::oup_text::AssistantTextProjection;
 
-use octos_core::ui_protocol::{
+use octos_ui_protocol::ui_protocol::{
     ApprovalDecision, ApprovalRespondParams, PayloadV2, TurnInterruptParams, UiCommand,
     UiNotification, UserQuestionRespondParams,
 };
 
 use crate::commands::oup_session::{OupFrontend, OupSession};
-use crate::runtime::local_oup::{
-    LocalOupOptions, bootstrap, bootstrap_ephemeral, local_profile, resolve_stored_profile,
-};
+use crate::runtime::local_oup::{LocalOupOptions, bootstrap, bootstrap_ephemeral};
 
 struct TerminalFrontend {
     json: bool,
@@ -49,31 +47,29 @@ impl OupFrontend for TerminalFrontend {
             return Ok(None);
         }
         match event {
-            UiNotification::EnvelopeV2(event) if !self.json => match event.envelope.payload {
+            UiNotification::EnvelopeV2(event) if !self.json => match &event.envelope.payload {
                 PayloadV2::AssistantDelta {
                     text,
                     assistant_segment_id,
-                } => {
-                    let text = self
-                        .segments
-                        .lock()
-                        .unwrap()
-                        .delta(&assistant_segment_id, &text);
-                    print!("{text}");
-                    io::stdout().flush()?;
                 }
-                PayloadV2::AssistantPersisted {
+                | PayloadV2::AssistantPersisted {
                     text,
                     assistant_segment_id,
                     ..
                 } => {
-                    let text = self
-                        .segments
-                        .lock()
-                        .unwrap()
-                        .persisted(&assistant_segment_id, &text);
-                    print!("{text}");
-                    io::stdout().flush()?;
+                    let is_persisted =
+                        matches!(event.envelope.payload, PayloadV2::AssistantPersisted { .. });
+                    let mut segments = self.segments.lock().unwrap();
+                    let rendered = if is_persisted {
+                        segments.persisted(assistant_segment_id, text)
+                    } else {
+                        segments.delta(assistant_segment_id, text)
+                    };
+                    drop(segments);
+                    if !rendered.is_empty() {
+                        print!("{rendered}");
+                        io::stdout().flush()?;
+                    }
                 }
                 PayloadV2::ReasoningDelta { text } if self.verbose => eprint!("{text}"),
                 PayloadV2::ToolStart { name, .. } if self.verbose => {
@@ -148,94 +144,35 @@ impl Drop for SignalTask {
 
 impl ChatCommand {
     pub(super) async fn run_oup(mut self) -> Result<()> {
-        self.message = reconcile_one_shot_prompt(self.message.take(), self.prompt.take())?;
-        if self.json && self.message.is_none() {
-            eyre::bail!("--json requires --message (interactive --json is not supported)");
-        }
-        let cwd = self
-            .cwd
-            .clone()
-            .unwrap_or(std::env::current_dir()?)
-            .canonicalize()
-            .wrap_err("resolve chat workspace")?;
-        let ctx = super::super::resolve_command_context(self.data_dir.clone())?;
-        let stored_profile = resolve_stored_profile(self.profile.as_deref(), &ctx.data_dir)?;
-        let mut config = if let Some(file) = &self.config {
-            Config::from_file(file)?
-        } else if let Some(profile) = &stored_profile {
-            crate::profiles::config_from_profile(profile, None, None)
-        } else {
-            Config::load_with_context(&cwd, &ctx)?
+        let prep = self.prepare_chat_bootstrap("octos-chat-oup-")?;
+        let cwd = prep.cwd;
+        let data_dir = prep.data_dir;
+        let permissions = prep.permissions;
+        let _ephemeral = prep.ephemeral;
+        let profile_id = prep.profile.id.clone();
+        let options = LocalOupOptions {
+            config: prep.config,
+            profile: prep.profile,
+            data_dir: data_dir.clone(),
+            config_home: prep.config_home.clone(),
+            no_retry: self.no_retry,
+            provider: None,
+            tool_profile: Some(prep.tool_profile),
+            save_episodes: !self.no_session_persistence,
+            one_shot: self.message.is_some(),
         };
-        detach_route_on_provider_override(&mut config, self.provider.as_deref());
-        config.provider = self.provider.clone().or(config.provider);
-        config.model = self.model.clone().or(config.model);
-        config.base_url = self.base_url.clone().or(config.base_url);
-        config.api_type = self.api_type.clone().or(config.api_type);
-        config.max_iterations = Some(self.max_iterations);
-        if let Some(effort) = self.effort {
-            config
-                .gateway
-                .get_or_insert_with(Default::default)
-                .reasoning_effort = Some(effort.into());
-        }
-        let mut tool_profile = match resolve_profile(&self.profile) {
-            Ok((profile, _)) => profile,
-            Err(_) if stored_profile.is_some() => resolve_profile(&None)?.0,
-            Err(error) => return Err(error),
-        };
-        if self.goals {
-            let mut wanted = CHAT_GOAL_TOOLS.to_vec();
-            if self.peers {
-                wanted.extend_from_slice(CHAT_PEER_TOOLS);
-            }
-            widen_allow_list(&mut tool_profile.tools, &wanted);
-        }
-        let permissions = resolve_chat_permissions(
-            self.dangerously_bypass_approvals_and_sandbox,
-            self.sandbox,
-            self.ask_for_approval,
-        )?;
-        if permissions.is_dangerous() {
-            eprintln!(
-                "{}",
-                "⚠ full access — host writes and network without approval"
-                    .red()
-                    .bold()
-            );
-        }
         // Isolate this run's transcript/runtime persistence, not its profile
         // context. Memory, skills, tool configuration and explicit shared-state
         // tools retain their real profile root; automatic episode saving is off.
-        let ephemeral = self
-            .no_session_persistence
-            .then(|| tempfile::Builder::new().prefix("octos-chat-oup-").tempdir())
-            .transpose()?;
-        let data_dir = ephemeral
-            .as_ref()
-            .map(|dir| dir.path().to_owned())
-            .unwrap_or_else(|| ctx.data_dir.clone());
-        let mut profile =
-            stored_profile.unwrap_or_else(|| local_profile(octos_core::MAIN_PROFILE_ID, &config));
-        profile.config.env_vars = config.env_vars.clone();
-        profile.config.gateway.max_iterations = config.max_iterations;
-        let profile_id = profile.id.clone();
-        let options = LocalOupOptions {
-            config,
-            profile,
-            data_dir: data_dir.clone(),
-            config_home: ctx.data_dir.clone(),
-            no_retry: self.no_retry,
-            provider: None,
-            tool_profile: Some(tool_profile),
-            save_episodes: !self.no_session_persistence,
-        };
         let state = if self.no_session_persistence {
-            bootstrap_ephemeral(options, &ctx.data_dir).await?
+            bootstrap_ephemeral(options, &prep.config_home).await?
         } else {
             bootstrap(options).await?
         };
-        let runtime = &state.profiles[&profile_id];
+        let runtime = state
+            .profiles
+            .get(&profile_id)
+            .ok_or_else(|| eyre::eyre!("profile runtime '{profile_id}' not registered"))?;
         let model = runtime.primary_model_id.clone();
         let tool_config = runtime.tool_config.clone();
         if !self.json {
@@ -256,7 +193,34 @@ impl ChatCommand {
                 &uuid::Uuid::now_v7().to_string(),
             )
         };
-        let session = OupSession::open(state.clone(), session_key, &cwd, permissions).await?;
+        let change_mode = self.sandbox.is_some() || self.dangerously_bypass_approvals_and_sandbox;
+        let update = (change_mode || self.ask_for_approval.is_some()).then(|| {
+            use octos_ui_protocol::ui_protocol::{
+                PermissionNetworkPolicy, PermissionProfileMode, PermissionProfileUpdate,
+            };
+            let mode = match permissions.permission_profile {
+                octos_agent::PermissionProfile::ReadOnly => PermissionProfileMode::ReadOnly,
+                octos_agent::PermissionProfile::WorkspaceWrite => {
+                    PermissionProfileMode::WorkspaceWrite
+                }
+                octos_agent::PermissionProfile::DangerFullAccess => {
+                    PermissionProfileMode::DangerFullAccess
+                }
+            };
+            PermissionProfileUpdate {
+                mode: change_mode.then_some(mode),
+                network: permissions
+                    .is_dangerous()
+                    .then_some(PermissionNetworkPolicy::Allow),
+                approval_policy: (self.ask_for_approval.is_some() || change_mode).then(|| {
+                    match permissions.approval_policy {
+                        octos_agent::ApprovalPolicy::Never => "never".into(),
+                        octos_agent::ApprovalPolicy::Ask => "ask".into(),
+                    }
+                }),
+            }
+        });
+        let session = OupSession::open(state.clone(), session_key, &cwd, update, true).await?;
         let frontend = TerminalFrontend {
             json: self.json,
             verbose: self.verbose,
@@ -266,7 +230,7 @@ impl ChatCommand {
             pending_prompts: std::sync::Mutex::new(Vec::new()),
             peers: self
                 .peers
-                .then(|| crate::commands::oup_peers::OupPeerHost::new(state, permissions)),
+                .then(|| crate::commands::oup_peers::OupPeerHost::new(state)),
         };
         // A one-shot invocation owns only its own lifetime. A persistent
         // terminal reconnects its original peers before the next master turn.
@@ -307,6 +271,11 @@ impl ChatCommand {
                         model: result.model.unwrap_or(model),
                         input_tokens: result.usage.input_tokens.try_into().unwrap_or(u32::MAX),
                         output_tokens: result.usage.output_tokens.try_into().unwrap_or(u32::MAX),
+                        cache_read_tokens: result
+                            .usage
+                            .cache_read_tokens
+                            .try_into()
+                            .unwrap_or(u32::MAX),
                     }
                     .to_json_line()
                 );

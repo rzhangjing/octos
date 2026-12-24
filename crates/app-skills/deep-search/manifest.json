@@ -16,12 +16,8 @@
         "PERPLEXITY_API_KEY",
         "BRAVE_API_KEY",
         "YDC_API_KEY",
+        "KEENABLE_API_KEY",
         "SEARXNG_URL",
-        "DEEPSEEK_API_KEY",
-        "KIMI_API_KEY",
-        "MOONSHOT_API_KEY",
-        "DASHSCOPE_API_KEY",
-        "OPENAI_API_KEY",
         "DEEP_SEARCH_SYNTHESIS_MODEL",
         "DEEP_SEARCH_SYNTHESIS_MAX_TOKENS",
         "DEEP_SEARCH_MAX_BROWSERS",
@@ -47,7 +43,7 @@
           },
           "search_engine": {
             "type": "string",
-            "description": "Try one provider first: gdelt, google_news_rss, searxng, serper, tavily, perplexity, brave, you; or all. Default: automatic order (free sources first: GDELT + Google News for news, then SearXNG if configured, then keyed APIs). Results-page search (duckduckgo, bing_cdp) runs last for general web results unless the operator turned it off. Falls back to the automatic order if it returns nothing."
+            "description": "Try one provider first: gdelt, google_news_rss, searxng, serper, tavily, perplexity, brave, you, keenable; or all. Default: automatic order (free sources first: GDELT + Google News for news, then SearXNG if configured, then keyed APIs). Results-page search (duckduckgo, bing_cdp) runs last for general web results unless the operator turned it off. Falls back to the automatic order if it returns nothing."
           },
           "output": {
             "type": "string",
@@ -126,7 +122,7 @@
           },
           "synthesis_config": {
             "type": "object",
-            "description": "Synthesis LLM provider config injected by the host. When all four fields are populated, takes precedence over the legacy DEEPSEEK_API_KEY/etc env-var path. Operators should not set this directly — the host populates it from the agent's configured provider.",
+            "description": "Synthesis LLM provider config injected by the host. All four fields are required for LLM synthesis. Operators should not set this directly — the host populates it from the agent's configured provider.",
             "properties": {
               "endpoint": {
                 "type": "string",

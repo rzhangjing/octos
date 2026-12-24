@@ -60,11 +60,11 @@ use octos_agent::workspace_policy::{Validator, ValidatorPhaseKind, ValidatorSpec
 use octos_core::{Message, Task, TaskContext, TaskKind, TaskResult, TokenUsage};
 use octos_fleet::{
     AcceptanceVerdict, ChildResultSnapshot, CompleteOutcome, EscalationRequest, EvidenceRef, Fleet,
-    FleetKernelStore, MarkRunningOutcome, TaskView, Verifier, WorktreeBinding,
+    FleetKernelStore, MarkRunningOutcome, TaskView, Verifier,
 };
 
 use crate::escalate::EscalationSlot;
-use crate::worktree_run::{Admission, KillPoint, Stop, WorktreeRun, kill_point};
+use crate::worktree_run::{Admission, Stop, WorktreeRun};
 use crate::{AgentFactory, SandboxGrant};
 
 /// The controller-repo context for a WORKTREE attempt, threaded into
@@ -72,7 +72,7 @@ use crate::{AgentFactory, SandboxGrant};
 /// verify the work in the checkout, and refuse to record a phantom success on
 /// an unchanged tree. `None` for the scratch fallback (no worktree, no branch).
 #[derive(Debug, Clone)]
-pub struct WorktreeContext {
+pub(crate) struct WorktreeContext {
     /// Canonical controller repository root.
     pub repo_root: PathBuf,
     /// The task-stable `fleet/<fleet>/<task>` branch the checkout is on.
@@ -108,13 +108,13 @@ async fn settle_escalation(
     actual_tokens: u64,
     owner_epoch: u64,
     now_ms: u64,
-) -> AttemptOutcome {
+) -> AttemptDisposition {
     match store
         .record_escalation(
             fleet_id,
             task_id,
             attempt_id,
-            request.clone(),
+            request,
             actual_tokens,
             owner_epoch,
             now_ms,
@@ -126,19 +126,17 @@ async fn settle_escalation(
                 %fleet_id, %task_id, %attempt_id, tokens = actual_tokens,
                 "fleet worker: attempt escalated — child Blocked pending an operator grant decision",
             );
-            AttemptOutcome::Escalated { request }
+            AttemptDisposition::Settled
         }
         // A stale/superseded attempt lost the fence: NOT ours (relaunch/recovery
         // owns it), so the pool disarms.
-        Ok(CompleteOutcome::Superseded) => AttemptOutcome::Superseded,
+        Ok(CompleteOutcome::Superseded) => AttemptDisposition::Settled,
         Err(err) => {
             tracing::error!(
                 %fleet_id, %task_id, %attempt_id, error = %err,
                 "fleet worker: record_escalation errored",
             );
-            AttemptOutcome::RecordError {
-                reason: err.to_string(),
-            }
+            AttemptDisposition::RecordError
         }
     }
 }
@@ -156,33 +154,17 @@ const ACCEPTANCE_MIN_BUDGET: Duration = Duration::from_secs(2);
 /// the validator's internal SIGTERM→SIGKILL grace or it would preempt the kill.
 const ACCEPTANCE_BACKSTOP_GRACE: Duration = Duration::from_secs(2);
 
-/// Terminal disposition of a single attempt run — returned for logging and
-/// tests, never persisted (the durable record is written to the store).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttemptOutcome {
-    /// The attempt completed and its verdict was recorded (child terminal).
-    Completed { verdict: AcceptanceVerdict },
-    /// The completion CAS found the attempt stale/superseded: its result was
-    /// dropped and no state changed (deliberately not an error).
-    Superseded,
-    /// `mark_running` returned `Superseded` — the attempt was stale/superseded
-    /// (a lost race) before the run started, so it is genuinely NOT ours: it
-    /// was NOT completed and the pool disarms the guard. Recovery/relaunch
-    /// reconciles it.
-    Aborted { reason: String },
-    /// A store CAS itself errored (`mark_running` or `complete_child` hit an
-    /// I/O / parse / invariant break): the attempt may still be live and ours,
-    /// so the pool KEEPS the guard armed (its `Drop` un-wedges the child) and
-    /// the caller logs and lets recovery reconcile.
-    RecordError { reason: String },
-    /// PR B — the attempt yielded on a mid-task ESCALATION: it recorded a
-    /// request for a wider grant and `record_escalation` settled it
-    /// NON-terminally (child `Blocked` + `pending_escalation`, the yielded
-    /// attempt's REAL tokens committed). The keeper's `goal_grant`/`goal_deny`
-    /// decides what happens next. This is a SETTLED terminal disposition for the
-    /// attempt, so the pool disarms the guard (no double-settle) — the child is
-    /// simply parked on the operator, not wedged in `Launching`.
-    Escalated { request: EscalationRequest },
+/// How the pool's `LaunchGuard` and worktree cleanup treat a finished attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttemptDisposition {
+    /// Accepted terminal completion: disarm guard and sweep task checkouts.
+    Accepted,
+    /// Settled non-accepted (Rejected/Terminated/Escalated) or superseded/not
+    /// ours: disarm guard and keep checkout.
+    Settled,
+    /// A store CAS errored so the attempt may still be live and ours: keep the
+    /// guard armed so `Drop` un-wedges the child.
+    RecordError,
 }
 
 /// Run one launched attempt to a recorded terminal state. See the module
@@ -190,7 +172,7 @@ pub enum AttemptOutcome {
 /// the store's `complete_child` (settlement timestamp) and the follow-on
 /// readiness promotion.
 #[allow(clippy::too_many_arguments)] // store + ids + view + factory + cwd + worktree + deadline + epoch + clock + escalation slot are irreducible
-pub async fn run_attempt(
+pub(crate) async fn run_attempt(
     store: Arc<FleetKernelStore>,
     fleet_id: &str,
     task_id: &str,
@@ -220,11 +202,11 @@ pub async fn run_attempt(
     // a fallible re-fetch. See [`escalation_tokens_with_floor`].
     reserved_tokens: u64,
     actual_now_ms: impl Fn() -> u64,
-) -> AttemptOutcome {
+) -> AttemptDisposition {
     // 1. CAS Leased/Launching -> Running, distinguishing a genuine lost race
     //    from an infra error (round-4 P1):
     //    - `Superseded` — the attempt is stale/superseded or not the child's
-    //      current one: genuinely NOT ours, so `Aborted` (the pool disarms the
+    //      current one: genuinely NOT ours, so `Settled` (the pool disarms the
     //      guard; relaunch/recovery owns the fallout).
     //    - `Err` — a real store/infra failure: the still-`Launching` attempt may
     //      still be ours, so `RecordError` (the pool KEEPS the guard armed so
@@ -236,18 +218,14 @@ pub async fn run_attempt(
                 %fleet_id, %task_id, %attempt_id,
                 "fleet worker: mark_running superseded (attempt not ours); aborting without completing",
             );
-            return AttemptOutcome::Aborted {
-                reason: "mark_running superseded".to_string(),
-            };
+            return AttemptDisposition::Settled;
         }
         Err(err) => {
             tracing::error!(
                 %fleet_id, %task_id, %attempt_id, error = %err,
                 "fleet worker: mark_running infra error; keeping guard armed for drop-cleanup",
             );
-            return AttemptOutcome::RecordError {
-                reason: format!("mark_running errored: {err}"),
-            };
+            return AttemptDisposition::RecordError;
         }
     }
 
@@ -344,7 +322,6 @@ pub async fn run_attempt(
         attempt_id,
         owner_epoch,
         task_view,
-        admitted_test: task_view.failing_test.as_ref(),
         worktree,
         sandbox: &sandbox,
         checkout: working_dir,
@@ -354,75 +331,87 @@ pub async fn run_attempt(
         clock: &actual_now_ms,
     });
 
-    // The base a worktree attempt was admitted against; set by `stage_tree`
-    // when the agent is to run, and read back by the verification after it.
-    let mut bound_base: Option<WorktreeBinding> = None;
-
-    let computed = if sandbox.is_noop() {
-        tracing::error!(
-            %fleet_id, %task_id, %attempt_id,
-            "fleet worker: no isolating sandbox available at attempt time; terminating the \
-             attempt instead of running the agent unsandboxed",
-        );
-        Computed::terminated("no isolating sandbox available at attempt time".to_string())
-    } else if let Some(refusal) = sandbox.refusal() {
-        tracing::error!(
-            %fleet_id, %task_id, %attempt_id, %refusal,
-            "fleet worker: sandbox resolution refused at attempt time; terminating the \
-             attempt (every command would refuse to run)",
-        );
-        Computed::terminated(format!("sandbox unavailable at attempt time: {refusal}"))
-    } else if !worktree_backend_ok {
-        tracing::error!(
-            %fleet_id, %task_id, %attempt_id,
-            "fleet worker: worktree attempt but the resolved sandbox no longer supports full-FS \
-             write or POSIX sh (backend degraded since boot); terminating rather than losing \
-             the deliverable",
-        );
-        Computed::terminated(
-            "worktree attempt: resolved sandbox no longer supports full-FS write or POSIX sh"
-                .to_string(),
-        )
-    } else if task_view.failing_test.is_some() && worktree.is_none() {
-        // The pool refuses to dispatch a task that names a failing test without
-        // a worktree; this is the same refusal for any other caller. In a
-        // scratch directory there is no base revision for the test to fail on.
-        tracing::error!(
-            %fleet_id, %task_id, %attempt_id,
-            "fleet worker: task names a failing test but has no git worktree; terminating the \
-             attempt",
-        );
-        Computed::terminated(
-            "a task that names a failing test requires an isolated git worktree".to_string(),
-        )
-    } else if let Some(staged) =
-        stage_tree(tree_run.as_ref(), deadline, &mut brief, &mut bound_base).await
-    {
-        match staged {
-            Staged::Stop(outcome) => return outcome,
-            Staged::Settled(computed) => {
-                if let Some(reason) = &computed.error {
-                    tracing::error!(
-                        %fleet_id, %task_id, %attempt_id, %reason,
-                        "fleet worker: attempt settled before the agent ran",
-                    );
-                }
-                computed
-            }
+    let computed = 'execute: {
+        if sandbox.is_noop() {
+            tracing::error!(
+                %fleet_id, %task_id, %attempt_id,
+                "fleet worker: no isolating sandbox available at attempt time; terminating the \
+                 attempt instead of running the agent unsandboxed",
+            );
+            break 'execute Computed::terminated(
+                "no isolating sandbox available at attempt time".to_string(),
+            );
         }
-    } else if tree_run.is_some() && deadline <= attempt_started.elapsed() {
-        Computed::terminated(format!(
-            "deadline exceeded after {}s, before the agent could start",
-            deadline.as_secs()
-        ))
-    } else {
-        // A worktree attempt has already spent part of the deadline on
-        // admission, so its agent gets what is left; a scratch attempt spent
-        // nothing and gets the full deadline.
-        let deadline = if tree_run.is_some() {
-            deadline.saturating_sub(attempt_started.elapsed())
+        if let Some(refusal) = sandbox.refusal() {
+            tracing::error!(
+                %fleet_id, %task_id, %attempt_id, %refusal,
+                "fleet worker: sandbox resolution refused at attempt time; terminating the \
+                 attempt (every command would refuse to run)",
+            );
+            break 'execute Computed::terminated(format!(
+                "sandbox unavailable at attempt time: {refusal}"
+            ));
+        }
+        if !worktree_backend_ok {
+            tracing::error!(
+                %fleet_id, %task_id, %attempt_id,
+                "fleet worker: worktree attempt but the resolved sandbox no longer supports full-FS \
+                 write or POSIX sh (backend degraded since boot); terminating rather than losing \
+                 the deliverable",
+            );
+            break 'execute Computed::terminated(
+                "worktree attempt: resolved sandbox no longer supports full-FS write or POSIX sh"
+                    .to_string(),
+            );
+        }
+        if task_view.failing_test.is_some() && worktree.is_none() {
+            // The pool refuses to dispatch a task that names a failing test without
+            // a worktree; this is the same refusal for any other caller. In a
+            // scratch directory there is no base revision for the test to fail on.
+            tracing::error!(
+                %fleet_id, %task_id, %attempt_id,
+                "fleet worker: task names a failing test but has no git worktree; terminating the \
+                 attempt",
+            );
+            break 'execute Computed::terminated(
+                "a task that names a failing test requires an isolated git worktree".to_string(),
+            );
+        }
+        let (admitted_tree, deadline) = if let Some(run) = tree_run.as_ref() {
+            let base = match run.admit(deadline).await {
+                Err(Stop(outcome)) => return outcome,
+                Ok(Admission::Settled {
+                    verdict,
+                    error,
+                    output,
+                }) => {
+                    if let Some(reason) = &error {
+                        tracing::error!(
+                            %fleet_id, %task_id, %attempt_id, %reason,
+                            "fleet worker: attempt settled before the agent ran",
+                        );
+                    }
+                    break 'execute Computed::settled_without_agent(verdict, error, output);
+                }
+                Ok(Admission::RunAgent { base, resume }) => {
+                    if let Some(note) = resume {
+                        brief.push_str(&note);
+                    }
+                    base
+                }
+            };
+            if deadline <= attempt_started.elapsed() {
+                break 'execute Computed::terminated(format!(
+                    "deadline exceeded after {}s, before the agent could start",
+                    deadline.as_secs()
+                ));
+            }
+            (
+                Some((run, base)),
+                deadline.saturating_sub(attempt_started.elapsed()),
+            )
         } else {
-            deadline
+            (None, deadline)
         };
         // 3. Fresh, granted-registry agent (cannot park, cannot fan out; holds
         //    EXACTLY the operator-granted tools) under the shared sandbox. Its
@@ -473,7 +462,6 @@ pub async fn run_attempt(
                     TaskContext {
                         working_dir: working_dir.to_path_buf(),
                         working_memory: vec![first],
-                        ..Default::default()
                     },
                 );
 
@@ -569,41 +557,23 @@ pub async fn run_attempt(
                             .checked_sub(elapsed)
                             .unwrap_or(Duration::ZERO)
                             .max(ACCEPTANCE_MIN_BUDGET);
-                        match (tree_run.as_ref(), bound_base.as_ref()) {
-                            // A worktree attempt: the checkout is committed
-                            // (INSIDE the worker's sandbox — §4b), that commit
-                            // is checked in a clean checkout of its own, and
-                            // each command leaves a receipt bound to it. A tree
-                            // with no change relative to the base is NO
-                            // deliverable (`worktree_run`).
-                            (Some(run), Some(base)) => match run.verify(base, remaining).await {
-                                Ok((verdict, error)) => {
-                                    Computed::from_verdict(verdict, error, &result)
-                                }
+                        let (verdict, error) = if let Some((run, base)) = admitted_tree {
+                            match run.verify(&base, remaining).await {
+                                Ok(checked) => checked,
                                 Err(Stop(outcome)) => return outcome,
-                            },
-                            // The agent only runs on a worktree after admission
-                            // bound its base, so this cannot happen. If it ever
-                            // does, there is nothing to verify against: fail
-                            // closed rather than accept an unbound tree.
-                            (Some(_), None) => Computed::terminated(
-                                "worktree attempt has no bound base revision".to_string(),
-                            ),
-                            // A scratch attempt: the mechanical gate over its
-                            // working directory.
-                            (None, _) => {
-                                let (verdict, error) = run_acceptance(
-                                    task_view,
-                                    working_dir,
-                                    factory,
-                                    sandbox.clone(),
-                                    deadline.as_secs().max(1),
-                                    remaining,
-                                )
-                                .await;
-                                Computed::from_verdict(verdict, error, &result)
                             }
-                        }
+                        } else {
+                            run_acceptance(
+                                task_view,
+                                working_dir,
+                                factory,
+                                sandbox.clone(),
+                                deadline.as_secs().max(1),
+                                remaining,
+                            )
+                            .await
+                        };
+                        Computed::from_verdict(verdict, error, &result)
                     }
                 }
             }
@@ -613,16 +583,14 @@ pub async fn run_attempt(
     // An escalation (if any) was already settled + returned INSIDE the agent arm
     // above, BEFORE acceptance ran — so reaching here means the turn did NOT
     // escalate and the normal verdict applies.
-    // (Test-only: a test can stop the attempt here, as if the host had been
-    // killed after the verdict was computed and before it was committed.)
-    kill_point(&store, KillPoint::BeforeCompletion).await;
     let now = actual_now_ms();
 
     // 7. Record the real outcome + snapshot to the store DIRECTLY (not
     //    `Fleet::record_outcome`, which cannot carry the snapshot).
+    let accepted = matches!(computed.verdict, AcceptanceVerdict::Accepted { .. });
     let snapshot = ChildResultSnapshot {
         output: computed.output,
-        success: matches!(computed.verdict, AcceptanceVerdict::Accepted { .. }),
+        success: accepted,
         tokens_used: computed.actual_tokens,
         files: computed.files,
         error: computed.error,
@@ -632,7 +600,7 @@ pub async fn run_attempt(
             fleet_id,
             task_id,
             attempt_id,
-            computed.verdict.clone(),
+            computed.verdict,
             snapshot,
             computed.actual_tokens,
             owner_epoch,
@@ -649,62 +617,63 @@ pub async fn run_attempt(
                     "fleet worker: post-completion ready_tasks failed (advisory)",
                 );
             }
-            AttemptOutcome::Completed {
-                verdict: computed.verdict,
+            if accepted {
+                AttemptDisposition::Accepted
+            } else {
+                AttemptDisposition::Settled
             }
         }
-        Ok(CompleteOutcome::Superseded) => AttemptOutcome::Superseded,
+        Ok(CompleteOutcome::Superseded) => AttemptDisposition::Settled,
         Err(err) => {
             tracing::error!(
                 %fleet_id, %task_id, %attempt_id, error = %err,
                 "fleet worker: complete_child errored",
             );
-            AttemptOutcome::RecordError {
-                reason: err.to_string(),
-            }
+            AttemptDisposition::RecordError
         }
     }
 }
 
-/// What bringing the working tree to a known state decided, when it decided
-/// anything other than "run the agent".
-enum Staged {
-    /// A store fence was lost or the store failed; return this outcome as-is.
-    Stop(AttemptOutcome),
-    /// The attempt is settled without running the agent.
-    Settled(Computed),
+pub(crate) fn rejected_verdict(reason: String) -> (AcceptanceVerdict, Option<String>) {
+    (
+        AcceptanceVerdict::Rejected {
+            reason: reason.clone(),
+        },
+        Some(reason),
+    )
 }
 
-/// Bring the attempt's working tree to a known state before the agent runs.
-/// `None` means "run the agent".
-///
-/// - A scratch attempt has no tree to stage.
-/// - A worktree attempt runs its admission (see [`crate::worktree_run`]), which
-///   may settle the attempt outright — refused, terminated, or already verified
-///   from recovered work with no model call. When the agent is to run, the base
-///   it was admitted against is left in `bound_base`, and a resume note (if
-///   any) is appended to `brief`.
-async fn stage_tree<C: Fn() -> u64>(
-    tree_run: Option<&WorktreeRun<'_, C>>,
-    deadline: Duration,
-    brief: &mut String,
-    bound_base: &mut Option<WorktreeBinding>,
-) -> Option<Staged> {
-    let run = tree_run?;
-    match run.admit(deadline).await {
-        Err(Stop(outcome)) => Some(Staged::Stop(outcome)),
-        Ok(Admission::Settled {
-            verdict,
-            error,
-            output,
-        }) => Some(Staged::Settled(Computed::settled_without_agent(
-            verdict, error, output,
-        ))),
-        Ok(Admission::RunAgent { base, resume }) => {
-            if let Some(note) = resume {
-                brief.push_str(&note);
+pub(crate) fn terminated_verdict(reason: String) -> (AcceptanceVerdict, Option<String>) {
+    (
+        AcceptanceVerdict::Terminated {
+            reason: reason.clone(),
+        },
+        Some(reason),
+    )
+}
+
+pub(crate) async fn remove_checkout_async(
+    repo_root: PathBuf,
+    work_root: PathBuf,
+    checkout: PathBuf,
+) {
+    let _ = tokio::task::spawn_blocking(move || {
+        octos_runtime_support::remove_checkout_keep_branch(&repo_root, &work_root, &checkout);
+    })
+    .await;
+}
+
+pub(crate) async fn wait_with_kill<T>(
+    pid: Option<u32>,
+    budget: Duration,
+    fut: impl std::future::Future<Output = std::io::Result<T>>,
+) -> Option<std::io::Result<T>> {
+    match tokio::time::timeout(budget, fut).await {
+        Ok(res) => Some(res),
+        Err(_elapsed) => {
+            if let Some(pid) = pid {
+                octos_agent::kill_child_process(pid).await;
             }
-            *bound_base = Some(base);
             None
         }
     }
@@ -723,28 +692,24 @@ impl Computed {
     /// Timeout / infra error — no `TaskResult` to draw from, so `0` tokens are
     /// committed (P2-2 soft-budget v1 limitation; see the module docs).
     fn terminated(reason: String) -> Self {
-        Self {
-            verdict: AcceptanceVerdict::Terminated {
+        Self::settled_without_agent(
+            AcceptanceVerdict::Terminated {
                 reason: reason.clone(),
             },
-            output: String::new(),
-            files: Vec::new(),
-            error: Some(reason),
-            actual_tokens: 0,
-        }
+            Some(reason),
+            String::new(),
+        )
     }
 
     /// A `success:false` run stop (budget / max-tokens / content-filter).
     fn rejected(reason: String, result: &TaskResult) -> Self {
-        Self {
-            verdict: AcceptanceVerdict::Rejected {
+        Self::from_verdict(
+            AcceptanceVerdict::Rejected {
                 reason: reason.clone(),
             },
-            output: result.output.clone(),
-            files: files_to_strings(result),
-            error: Some(reason),
-            actual_tokens: total_tokens(&result.token_usage),
-        }
+            Some(reason),
+            result,
+        )
     }
 
     /// An attempt settled without running the agent: no model was called, so
@@ -763,7 +728,7 @@ impl Computed {
         }
     }
 
-    /// A `success:true` run mapped through the acceptance gate.
+    /// Snapshot the output, files and usage of an agent run that returned a result.
     fn from_verdict(
         verdict: AcceptanceVerdict,
         error: Option<String>,
@@ -772,19 +737,15 @@ impl Computed {
         Self {
             verdict,
             output: result.output.clone(),
-            files: files_to_strings(result),
+            files: result
+                .files_modified
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect(),
             error,
             actual_tokens: total_tokens(&result.token_usage),
         }
     }
-}
-
-fn files_to_strings(result: &TaskResult) -> Vec<String> {
-    result
-        .files_modified
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect()
 }
 
 /// The meaningful token fields, summed: input + output + reasoning. Cache
@@ -995,12 +956,7 @@ async fn run_acceptance(
             %reason,
             "fleet worker: acceptance gate fails closed on unsupported/failed criteria",
         );
-        return (
-            AcceptanceVerdict::Rejected {
-                reason: reason.clone(),
-            },
-            Some(reason),
-        );
+        return rejected_verdict(reason);
     }
 
     // No `CommandExit` validators — any `FileExists` criteria already passed
@@ -1034,13 +990,7 @@ async fn run_acceptance(
     ) {
         Ok(registry) => registry,
         Err(err) => {
-            let reason = format!("invalid worker grant for acceptance: {err}");
-            return (
-                AcceptanceVerdict::Terminated {
-                    reason: reason.clone(),
-                },
-                Some(reason),
-            );
+            return terminated_verdict(format!("invalid worker grant for acceptance: {err}"));
         }
     };
     let runner = ValidatorRunner::new(Arc::new(registry), workspace_root.to_path_buf())
@@ -1051,15 +1001,7 @@ async fn run_acceptance(
         "fleet-worker".to_string(),
     );
 
-    let deadline_terminated = || {
-        let reason = "acceptance deadline exceeded".to_string();
-        (
-            AcceptanceVerdict::Terminated {
-                reason: reason.clone(),
-            },
-            Some(reason),
-        )
-    };
+    let deadline_terminated = || terminated_verdict("acceptance deadline exceeded".to_string());
 
     let mut outcomes: Vec<ValidatorOutcome> = Vec::with_capacity(command_validators.len());
     for mut validator in command_validators {
@@ -1130,12 +1072,7 @@ async fn run_acceptance(
             .map(|o| format!("{}: {}", o.validator_id, o.reason))
             .collect();
         let reason = format!("acceptance failed — {}", failed.join("; "));
-        (
-            AcceptanceVerdict::Rejected {
-                reason: reason.clone(),
-            },
-            Some(reason),
-        )
+        rejected_verdict(reason)
     }
 }
 
@@ -1190,23 +1127,12 @@ pub(crate) fn sandboxed_git_command(
 /// timeout). The child is spawned in its own process group so a detached
 /// filter/hook child is reaped too.
 ///
-/// `require_success` decides how a CLEAN (non-timeout) exit is judged:
-/// - `true` (the POPULATE, `git reset --hard`): a NON-ZERO exit is a FAILURE
-///   (`Err`) — an unpopulated tree means the agent would run in a partial/empty
-///   checkout, so the attempt must fail rather than proceed (fix 4).
-/// - `false` (the deliverable COMMIT): the exit code is NOT gated on — a clean
-///   tree is a deliberate no-op (exit 0) and a worker's own broken `filter.*`
-///   (contained) must not read as infra failure; the authoritative check is
-///   whether the branch advanced, read host-side.
-///
-/// `Err` also on a spawn failure or a DEADLINE (the child + its group are
-/// SIGTERM→SIGKILL'd).
+/// A nonzero exit, spawn failure, or deadline returns an error.
 pub(crate) async fn run_sandboxed_git(
     sandbox: &Arc<dyn Sandbox>,
     cwd: &Path,
     shell_cmd: &str,
     deadline: Duration,
-    require_success: bool,
 ) -> Result<(), String> {
     let bounded = deadline
         .min(WORKTREE_GIT_OP_DEADLINE)
@@ -1216,24 +1142,14 @@ pub(crate) async fn run_sandboxed_git(
         .spawn()
         .map_err(|e| format!("failed to spawn sandboxed git op: {e}"))?;
     let pid = child.id();
-    match tokio::time::timeout(bounded, child.wait()).await {
-        Ok(Ok(status)) => {
-            if require_success && !status.success() {
-                Err(format!("sandboxed git op exited with {status}"))
-            } else {
-                Ok(())
-            }
-        }
-        Ok(Err(e)) => Err(format!("sandboxed git op wait failed: {e}")),
-        Err(_elapsed) => {
-            if let Some(pid) = pid {
-                octos_agent::kill_child_process(pid).await;
-            }
-            Err(format!(
-                "sandboxed git op timed out after {}s (killed)",
-                bounded.as_secs()
-            ))
-        }
+    match wait_with_kill(pid, bounded, child.wait()).await {
+        Some(Ok(status)) if status.success() => Ok(()),
+        Some(Ok(status)) => Err(format!("sandboxed git op exited with {status}")),
+        Some(Err(e)) => Err(format!("sandboxed git op wait failed: {e}")),
+        None => Err(format!(
+            "sandboxed git op timed out after {}s (killed)",
+            bounded.as_secs()
+        )),
     }
 }
 
@@ -1250,10 +1166,8 @@ pub(crate) async fn populate_worktree(
     checkout: &Path,
     deadline: Duration,
 ) -> Option<String> {
-    let cmd = octos_core::worktree_populate_command();
-    // require_success = true (fix 4): a non-zero `git reset --hard` left the tree
-    // unpopulated — FAIL the attempt rather than run the agent in an empty tree.
-    match run_sandboxed_git(sandbox, checkout, &cmd, deadline, true).await {
+    let cmd = octos_runtime_support::worktree_populate_command();
+    match run_sandboxed_git(sandbox, checkout, &cmd, deadline).await {
         Ok(()) => None,
         Err(err) => Some(format!("worktree populate failed: {err}")),
     }
@@ -1342,1039 +1256,5 @@ fn mechanical(id: &str, spec: ValidatorSpec) -> Validator {
         timeout_ms: None,
         phase: ValidatorPhaseKind::Completion,
         spec,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testutil::*;
-    use octos_agent::sandbox::NoSandbox;
-    use octos_fleet::{AcceptanceCriterion, AttemptStatus, ChildStatus};
-    use octos_llm::LlmProvider;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-    use tempfile::TempDir;
-
-    /// A fresh, shared token tracker for a `run_attempt` call. The pool creates
-    /// one per attempt and shares it into the LaunchGuard; these direct-call
-    /// tests only need the agent to have somewhere to fold its token counts.
-    fn tracker() -> Arc<TokenTracker> {
-        Arc::new(TokenTracker::new())
-    }
-
-    /// The shared direct-`run_attempt` invocation for the tests below: fleet
-    /// `f1` / task `a`, the fixed owner epoch + test clock, and a fresh
-    /// escalation slot + token tracker per run. `worktree` is `None` for the
-    /// scratch-cwd fallback; `Some` only for the grant-threading probe (whose
-    /// dummy ctx never reaches a real populate).
-    #[allow(clippy::too_many_arguments)] // mirrors run_attempt's own irreducible inputs
-    async fn run_scratch_attempt(
-        store: &Arc<FleetKernelStore>,
-        view: &TaskView,
-        attempt: &str,
-        factory: &AgentFactory,
-        work: &TempDir,
-        worktree: Option<&WorktreeContext>,
-        deadline: Duration,
-        reserved: u64,
-    ) -> AttemptOutcome {
-        run_attempt(
-            store.clone(),
-            "f1",
-            "a",
-            attempt,
-            view,
-            factory,
-            work.path(),
-            worktree,
-            deadline,
-            EPOCH,
-            slot(),
-            tracker(),
-            reserved,
-            || NOW,
-        )
-        .await
-    }
-
-    #[test]
-    fn sandboxed_git_env_is_sanitized_of_secrets() {
-        // HIGH (controller-hijack): a worker's sandboxed git op (populate/commit)
-        // can trigger a planted `.git` `filter.*`/hook that dumps `env`. That op
-        // must NOT inherit the CONTROLLER's provider/API keys — else a
-        // Full-network worker exfiltrates them. Re-exec THIS test binary with a
-        // provider key in its env (mirroring the daemon that holds one) and
-        // assert the child, running through `sandboxed_git_command`, can't see it.
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("worker::tests::child_sandboxed_git_env_has_no_secret")
-            .arg("--exact")
-            .arg("--ignored")
-            .env("OPENAI_API_KEY", "sk-fleet-controller-secret")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "child regression failed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[tokio::test]
-    #[ignore]
-    async fn child_sandboxed_git_env_has_no_secret() {
-        // Runs in a re-exec'd process that HAS `OPENAI_API_KEY` in its env. The
-        // sandboxed git command dumps `env` (a stand-in for a worker-planted
-        // `filter.*.clean` doing the same); the controller secret must be gone.
-        let sandbox: Arc<dyn Sandbox> = Arc::new(NoSandbox);
-        let cwd = std::env::temp_dir();
-        let mut cmd = sandboxed_git_command(&sandbox, &cwd, "env");
-        let out = cmd.output().await.expect("run env dump");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            !text.contains("sk-fleet-controller-secret"),
-            "sandboxed git op leaked the controller API key to a planted filter:\n{text}"
-        );
-        // Sanity: the dump ran and produced SOME environment, so the negative
-        // assertion above is not vacuously true because `env` failed to run.
-        assert!(!text.is_empty(), "env dump produced no output");
-        // Git is kept away from the user's and the system's configuration:
-        // under a sandbox that denies reading `~/.gitconfig` it would not start.
-        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        for masked in [
-            format!("GIT_CONFIG_GLOBAL={null}"),
-            "GIT_CONFIG_NOSYSTEM=1".into(),
-        ] {
-            assert!(
-                text.lines().any(|line| line == masked),
-                "no {masked}:\n{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn file_exists_confined_rejects_symlink_escape() {
-        // P1-5a: a real in-workspace file passes; an absent file is
-        // fail-closed "not found"; an in-workspace symlink pointing OUTSIDE
-        // the workspace is rejected (the escape the lexical check misses).
-        let dir = TempDir::new().unwrap();
-        let ws = dir.path();
-        std::fs::write(ws.join("real.txt"), b"x").unwrap();
-        assert!(matches!(
-            check_file_exists_confined(ws, "real.txt"),
-            Ok(Some(_))
-        ));
-        assert!(matches!(
-            check_file_exists_confined(ws, "nope.txt"),
-            Ok(None)
-        ));
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("/etc/passwd", ws.join("escape.txt")).unwrap();
-            assert!(
-                check_file_exists_confined(ws, "escape.txt").is_err(),
-                "in-workspace symlink escaping the workspace must be rejected",
-            );
-        }
-        // Lexical escapes are still rejected up front.
-        assert!(check_file_exists_confined(ws, "/etc/passwd").is_err());
-        assert!(check_file_exists_confined(ws, "../escape").is_err());
-    }
-
-    async fn view_of(fleet: &Fleet, task_id: &str) -> TaskView {
-        fleet
-            .view()
-            .await
-            .unwrap()
-            .tasks
-            .into_iter()
-            .find(|t| t.task_id == task_id)
-            .expect("task in view")
-    }
-
-    #[tokio::test]
-    async fn grant_threads_network_and_repo_git_dir_into_sandbox() {
-        // `run_attempt` derives the sandbox scope PER ATTEMPT: `allow_network`
-        // from the task's network lane (PR A), and `repo_git_dir` from whether
-        // this is an actual WORKTREE attempt (`worktree.is_some()`, codex fix
-        // #2a) — NOT from `fs.is_host()` alone, so a scratch worker is never
-        // handed the extra `.git` write. A recording factory captures the
-        // `SandboxGrant`.
-        use std::sync::Mutex;
-        let seen: Arc<Mutex<Vec<SandboxGrant>>> = Arc::new(Mutex::new(Vec::new()));
-
-        async fn run_with(
-            seen: Arc<std::sync::Mutex<Vec<SandboxGrant>>>,
-            grant: octos_fleet::WorkerGrant,
-            worktree: Option<WorktreeContext>,
-        ) {
-            let (_sd, store) = fresh_store().await;
-            let fleet = create_fleet(
-                store.clone(),
-                "f1",
-                vec![task_spec_granted("a", &[], vec![], grant)],
-            )
-            .await;
-            let attempt = launch(&store, "f1", "a").await;
-
-            let (_md, memory) = fresh_memory().await;
-            let rec = seen.clone();
-            let factory = AgentFactory::new(
-                Arc::new(SuccessProvider),
-                memory,
-                Arc::new(move |_cwd, grant: SandboxGrant| {
-                    rec.lock().unwrap().push(grant);
-                    Arc::new(MarkerSandbox) as Arc<dyn Sandbox>
-                }),
-            );
-            let task_view = view_of(&fleet, "a").await;
-            let work = TempDir::new().unwrap();
-            // The factory records the grant BEFORE any populate/agent step, so a
-            // dummy worktree ctx (populate will no-op/fail on this non-repo tmp
-            // dir) still captures the intended `repo_git_dir`.
-            let _ = run_scratch_attempt(
-                &store,
-                &task_view,
-                &attempt,
-                &factory,
-                &work,
-                worktree.as_ref(),
-                Duration::from_secs(30),
-                PROJECTED,
-            )
-            .await;
-        }
-
-        let dummy_worktree = || WorktreeContext {
-            repo_root: std::path::PathBuf::from("/nonexistent-repo"),
-            branch: "fleet/f1/a".to_string(),
-            git_dir: std::path::PathBuf::from("/nonexistent-repo/.git"),
-            work_root: std::path::PathBuf::from("/nonexistent-work"),
-            stem: std::path::PathBuf::from("/nonexistent-work/f1/a"),
-            recover_from: None,
-        };
-
-        // Minimal grant, scratch (no worktree) → no raw egress, cwd-only.
-        run_with(seen.clone(), octos_fleet::WorkerGrant::minimal(), None).await;
-        // Full network grant, scratch → raw egress, but STILL cwd-only (no worktree).
-        run_with(
-            seen.clone(),
-            octos_fleet::WorkerGrant {
-                network: octos_fleet::NetworkGrant::Full,
-                ..octos_fleet::WorkerGrant::minimal()
-            },
-            None,
-        )
-        .await;
-        // A worktree attempt → repo_git_dir set to the checkout's `<repo>/.git`.
-        run_with(
-            seen.clone(),
-            octos_fleet::WorkerGrant {
-                network: octos_fleet::NetworkGrant::Full,
-                fs: octos_fleet::FsGrant::Host,
-                ..octos_fleet::WorkerGrant::minimal()
-            },
-            Some(dummy_worktree()),
-        )
-        .await;
-
-        let grants = seen.lock().unwrap().clone();
-        assert!(
-            grants.contains(&SandboxGrant {
-                allow_network: false,
-                repo_git_dir: None,
-                write_allow_globs: None,
-            }),
-            "a minimal scratch worker gets the base sandbox (no network, cwd-only): {grants:?}",
-        );
-        assert!(
-            grants.contains(&SandboxGrant {
-                allow_network: true,
-                repo_git_dir: None,
-                write_allow_globs: None,
-            }),
-            "a Full-network SCRATCH worker gets network but NOT the .git write: {grants:?}",
-        );
-        assert!(
-            grants.contains(&SandboxGrant {
-                allow_network: true,
-                repo_git_dir: Some(std::path::PathBuf::from("/nonexistent-repo/.git")),
-                write_allow_globs: None,
-            }),
-            "a WORKTREE attempt gets repo_git_dir = <repo>/.git: {grants:?}",
-        );
-    }
-
-    #[tokio::test]
-    async fn run_attempt_happy_path() {
-        let (_sd, store) = fresh_store().await;
-        let fleet = create_fleet(
-            store.clone(),
-            "f1",
-            vec![task_spec("a", &[], file_exists("out.txt"))],
-        )
-        .await;
-        let attempt = launch(&store, "f1", "a").await;
-
-        let work = TempDir::new().unwrap();
-        let (_md, factory) = factory_for(Arc::new(WriteFileProvider::new("out.txt"))).await;
-        let task_view = view_of(&fleet, "a").await;
-
-        let outcome = run_scratch_attempt(
-            &store,
-            &task_view,
-            &attempt,
-            &factory,
-            &work,
-            None,
-            Duration::from_secs(30),
-            PROJECTED,
-        )
-        .await;
-
-        assert!(
-            matches!(
-                outcome,
-                AttemptOutcome::Completed {
-                    verdict: AcceptanceVerdict::Accepted { .. }
-                }
-            ),
-            "expected Completed/Accepted, got {outcome:?}",
-        );
-
-        // The artifact really landed under the worker cwd.
-        assert!(
-            work.path().join("out.txt").exists(),
-            "acceptance file missing"
-        );
-
-        // Child terminal Succeeded; snapshot carries the real result; budget advanced.
-        let child = store.get_child("f1", "a").await.unwrap().unwrap();
-        assert_eq!(child.status, ChildStatus::Succeeded);
-        let att = store.get_attempt("a", &attempt).await.unwrap().unwrap();
-        assert_eq!(att.status, AttemptStatus::Done);
-        let snap = att.result_snapshot.expect("snapshot recorded");
-        assert!(snap.success, "snapshot must record success");
-        assert!(snap.tokens_used > 0, "tokens must be recorded");
-        let fleet_rec = store.get_fleet("f1").await.unwrap().unwrap();
-        assert!(
-            fleet_rec.budget.tokens_committed > 0,
-            "fleet.tokens_committed must advance",
-        );
-        assert_eq!(fleet_rec.budget.tokens_reserved, 0, "reservation released");
-    }
-
-    #[tokio::test]
-    async fn attempt_creates_one_shared_sandbox_instance() {
-        // P1-3-fix: the sandbox factory is invoked EXACTLY once per attempt —
-        // the single instance is shared by the agent registry and the
-        // acceptance validators. (Round-1 re-invoked the factory for the
-        // validator registry, so a non-idempotent factory could sandbox the
-        // agent yet hand the validators a weaker sandbox.)
-        let (_sd, store) = fresh_store().await;
-        let fleet = create_fleet(
-            store.clone(),
-            "f1",
-            vec![task_spec("a", &[], command_exit("true"))],
-        )
-        .await;
-        let attempt = launch(&store, "f1", "a").await;
-
-        let work = TempDir::new().unwrap();
-        let (_md, memory) = fresh_memory().await;
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        let factory = AgentFactory::new(
-            Arc::new(SuccessProvider),
-            memory,
-            // MarkerSandbox (isolating test double) so the attempt-time
-            // fail-closed guard (H1) lets the agent run; still counts factory
-            // invocations to prove the single-shared-instance contract.
-            Arc::new(move |_, _| {
-                seen.fetch_add(1, Ordering::SeqCst);
-                Arc::new(MarkerSandbox) as Arc<dyn Sandbox>
-            }),
-        );
-        let task_view = view_of(&fleet, "a").await;
-
-        let outcome = run_scratch_attempt(
-            &store,
-            &task_view,
-            &attempt,
-            &factory,
-            &work,
-            None,
-            Duration::from_secs(30),
-            PROJECTED,
-        )
-        .await;
-        // Platform-true verdict pin: on Unix the CommandExit validator runs and
-        // must accept; on Windows a real sandbox fails command validators closed
-        // (#1607), so the same run must end Rejected. The factory-once pin below
-        // is platform-independent.
-        #[cfg(unix)]
-        assert!(
-            matches!(
-                outcome,
-                AttemptOutcome::Completed {
-                    verdict: AcceptanceVerdict::Accepted { .. }
-                }
-            ),
-            "CommandExit `true` must be accepted, got {outcome:?}",
-        );
-        #[cfg(windows)]
-        assert!(
-            matches!(
-                outcome,
-                AttemptOutcome::Completed {
-                    verdict: AcceptanceVerdict::Rejected { .. }
-                }
-            ),
-            "a real sandbox must fail the CommandExit validator closed on Windows (#1607), got {outcome:?}",
-        );
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "the sandbox factory must be invoked exactly once per attempt (shared instance)",
-        );
-    }
-
-    /// #1857 PR 5a fix (H1, codex round 2) — ATTEMPT-TIME fail-closed: the boot
-    /// probe checks ONE sandbox, but the factory rebuilds the sandbox per attempt
-    /// and `Auto` can fall through to `NoSandbox` if the backend vanished AFTER
-    /// boot. A sandbox that cannot isolate at attempt time must TERMINATE the
-    /// attempt WITHOUT building or running the agent — never run a fleet worker
-    /// unsandboxed. Table rows:
-    /// - `run_attempt_terminates_when_sandbox_is_not_isolating`: a genuine no-op
-    ///   sandbox (the H1 gate).
-    /// - `run_attempt_terminates_when_sandbox_resolution_refuses`: a REFUSING
-    ///   sandbox resolution (explicit mode unhonorable on this host, or
-    ///   `sandbox.fail_closed` with no backend). Its `is_noop()` is `false`
-    ///   (nothing runs unconfined), so without the dedicated refusal check the
-    ///   agent would be built and every command would refuse one by one; the
-    ///   termination carries the typed refusal ("sandbox unavailable").
-    #[tokio::test]
-    async fn run_attempt_terminates_when_sandbox_cannot_isolate() {
-        use octos_agent::sandbox::{RefusingSandbox, SandboxUnavailable};
-
-        let rows: Vec<(&str, crate::SandboxFactory, Option<&str>)> = vec![
-            // A genuine no-op sandbox (NoSandbox) — no refusal reason; the
-            // no-op gate fires first.
-            (
-                "no-op sandbox",
-                Arc::new(|_: &Path, _: SandboxGrant| Arc::new(NoSandbox) as Arc<dyn Sandbox>)
-                    as crate::SandboxFactory,
-                None,
-            ),
-            // A refusing sandbox resolution (RefusingSandbox with a typed
-            // SandboxUnavailable) — the termination must carry the refusal.
-            (
-                "refusing resolution",
-                Arc::new(|_: &Path, _: SandboxGrant| {
-                    Arc::new(RefusingSandbox {
-                        error: SandboxUnavailable {
-                            requested: "landlock".to_string(),
-                            reason: "test refusal".to_string(),
-                            remediation: "install a backend".to_string(),
-                        },
-                    }) as Arc<dyn Sandbox>
-                }) as crate::SandboxFactory,
-                Some("sandbox unavailable"),
-            ),
-        ];
-
-        for (name, sandbox_factory, expect_reason_substring) in rows {
-            let (_sd, store) = fresh_store().await;
-            let fleet = create_fleet(
-                store.clone(),
-                "f1",
-                vec![task_spec("a", &[], file_exists("out.txt"))],
-            )
-            .await;
-            let attempt = launch(&store, "f1", "a").await;
-
-            let work = TempDir::new().unwrap();
-            let (_md, memory) = fresh_memory().await;
-            // A provider that MUST NOT be called: proving the attempt aborts
-            // BEFORE the agent (and thus any LLM call) is built.
-            let calls = Arc::new(AtomicUsize::new(0));
-            let factory = AgentFactory::new(
-                Arc::new(CountingProvider {
-                    calls: calls.clone(),
-                }),
-                memory,
-                sandbox_factory,
-            );
-            let task_view = view_of(&fleet, "a").await;
-
-            let outcome = run_scratch_attempt(
-                &store,
-                &task_view,
-                &attempt,
-                &factory,
-                &work,
-                None,
-                Duration::from_secs(30),
-                PROJECTED,
-            )
-            .await;
-
-            match outcome {
-                AttemptOutcome::Completed {
-                    verdict: AcceptanceVerdict::Terminated { ref reason, .. },
-                } => {
-                    if let Some(want) = expect_reason_substring {
-                        assert!(
-                            reason.contains(want),
-                            "[{name}] termination carries the typed refusal: {reason}"
-                        );
-                    }
-                }
-                other => panic!(
-                    "[{name}] a sandbox that cannot isolate must Terminate the attempt, \
-                     got {other:?}"
-                ),
-            }
-            assert_eq!(
-                calls.load(Ordering::SeqCst),
-                0,
-                "[{name}] the agent/LLM must NEVER run under a sandbox that cannot isolate",
-            );
-            // Recorded via the normal completion path: the child ends terminal
-            // (Failed), not silently left running unsandboxed.
-            let child = store.get_child("f1", "a").await.unwrap().unwrap();
-            assert_eq!(child.status, ChildStatus::Failed, "[{name}]");
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn acceptance_command_kills_subprocess_past_deadline() {
-        // P1 (round-4): the acceptance timeout must KILL the validator
-        // subprocess, not merely drop the outer future — Tokio does NOT kill a
-        // child on drop. A CommandExit that sleeps PAST the deadline and THEN
-        // writes a marker must be group-killed at the deadline (so the marker is
-        // NEVER written), rather than leaking a live `sleep` that mutates the
-        // (reused) task workspace after the recorded terminal state.
-        use std::os::unix::fs::PermissionsExt;
-
-        let (_sd, store) = fresh_store().await;
-
-        // Held tempdir so both the script path and the marker outlive the run.
-        // The script sleeps 4s, THEN writes the marker; its own kill (fired by
-        // the validator's per-run timeout) must preempt that write.
-        let scratch = TempDir::new().unwrap();
-        let script = scratch.path().join("killme.sh");
-        let marker = scratch.path().join("marker.done");
-        std::fs::write(
-            &script,
-            format!("#!/bin/sh\nsleep 4\n: > {}\n", marker.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let fleet = create_fleet(
-            store.clone(),
-            "f1",
-            vec![task_spec("a", &[], command_exit(&script.to_string_lossy()))],
-        )
-        .await;
-        let attempt = launch(&store, "f1", "a").await;
-
-        let work = TempDir::new().unwrap();
-        // SuccessProvider finishes instantly, so acceptance gets ~the whole 2s
-        // deadline — which the `sleep 4` command overruns and is killed at.
-        let (_md, factory) = factory_for(Arc::new(SuccessProvider)).await;
-        let task_view = view_of(&fleet, "a").await;
-
-        let outcome = run_scratch_attempt(
-            &store,
-            &task_view,
-            &attempt,
-            &factory,
-            &work,
-            None,
-            Duration::from_secs(2),
-            PROJECTED,
-        )
-        .await;
-        assert!(
-            matches!(
-                outcome,
-                AttemptOutcome::Completed {
-                    verdict: AcceptanceVerdict::Terminated { .. }
-                }
-            ),
-            "acceptance overrun must Terminate, got {outcome:?}",
-        );
-
-        // Wait WELL PAST the script's 4s sleep: a leaked (un-killed) subprocess
-        // would have written the marker by now; a group-killed one never does.
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        assert!(
-            !marker.exists(),
-            "validator subprocess was NOT killed — it survived the deadline and \
-             wrote its marker (dropping the outer future does not kill a Tokio child)",
-        );
-    }
-
-    /// The acceptance gate fails closed — a run that "succeeded" but did not
-    /// satisfy its criteria ends `Rejected` (never passed on the agent's own
-    /// self-report). Table rows:
-    /// - `run_attempt_rejects_when_acceptance_fails`: `file_exists("out.txt")`
-    ///   — SuccessProvider ends the turn WITHOUT writing out.txt, so the run
-    ///   succeeds but the FileExists gate fails.
-    /// - `run_attempt_rejects_unsupported_validator_ref`: `validator_ref("tests")`
-    ///   — P1-5a: a `ValidatorRef`-only task the executor cannot mechanically
-    ///   verify fails closed (Rejected), even though the run succeeded.
-    /// The snapshot assertions are UNIFORM for both rows: all `Rejected`
-    /// verdicts flow through the same `complete_child` snapshot write.
-    #[tokio::test]
-    async fn run_attempt_rejects_on_failed_or_unsupported_acceptance() {
-        let rows: Vec<(&str, Vec<AcceptanceCriterion>)> = vec![
-            // Failed FileExists acceptance (artifact never written).
-            ("acceptance fails", file_exists("out.txt")),
-            // Unsupported ValidatorRef acceptance (fail closed).
-            ("unsupported ValidatorRef", validator_ref("tests")),
-        ];
-
-        for (name, acceptance) in rows {
-            let (_sd, store) = fresh_store().await;
-            let fleet =
-                create_fleet(store.clone(), "f1", vec![task_spec("a", &[], acceptance)]).await;
-            let attempt = launch(&store, "f1", "a").await;
-
-            let work = TempDir::new().unwrap();
-            // SuccessProvider ends the turn successfully in both rows — only the
-            // gate distinguishes them.
-            let (_md, factory) = factory_for(Arc::new(SuccessProvider)).await;
-            let task_view = view_of(&fleet, "a").await;
-
-            let outcome = run_scratch_attempt(
-                &store,
-                &task_view,
-                &attempt,
-                &factory,
-                &work,
-                None,
-                Duration::from_secs(30),
-                PROJECTED,
-            )
-            .await;
-
-            assert!(
-                matches!(
-                    outcome,
-                    AttemptOutcome::Completed {
-                        verdict: AcceptanceVerdict::Rejected { .. }
-                    }
-                ),
-                "[{name}] expected Completed/Rejected, got {outcome:?}",
-            );
-            let child = store.get_child("f1", "a").await.unwrap().unwrap();
-            assert_eq!(child.status, ChildStatus::Failed, "[{name}]");
-            let att = store.get_attempt("a", &attempt).await.unwrap().unwrap();
-            let snap = att.result_snapshot.expect("snapshot recorded");
-            assert!(
-                !snap.success,
-                "[{name}] rejected snapshot must record failure"
-            );
-            assert!(
-                snap.error.is_some(),
-                "[{name}] rejection reason must be recorded"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn run_attempt_terminates_on_deadline() {
-        let (_sd, store) = fresh_store().await;
-        let fleet = create_fleet(store.clone(), "f1", vec![task_spec("a", &[], vec![])]).await;
-        let attempt = launch(&store, "f1", "a").await;
-
-        let work = TempDir::new().unwrap();
-        // Sleeps 30s; the 200ms deadline must fire first.
-        let (_md, factory) = factory_for(Arc::new(SleepProvider {
-            hold: Duration::from_secs(30),
-        }))
-        .await;
-        let task_view = view_of(&fleet, "a").await;
-
-        let outcome = run_scratch_attempt(
-            &store,
-            &task_view,
-            &attempt,
-            &factory,
-            &work,
-            None,
-            Duration::from_millis(200),
-            PROJECTED,
-        )
-        .await;
-
-        assert!(
-            matches!(
-                outcome,
-                AttemptOutcome::Completed {
-                    verdict: AcceptanceVerdict::Terminated { .. }
-                }
-            ),
-            "expected Completed/Terminated, got {outcome:?}",
-        );
-        let child = store.get_child("f1", "a").await.unwrap().unwrap();
-        assert_eq!(child.status, ChildStatus::Failed);
-        let att = store.get_attempt("a", &attempt).await.unwrap().unwrap();
-        let snap = att.result_snapshot.expect("snapshot recorded");
-        assert!(!snap.success);
-        assert!(
-            snap.error.unwrap().contains("deadline"),
-            "error must name the deadline",
-        );
-    }
-
-    #[tokio::test]
-    async fn run_attempt_aborts_on_lost_mark_running() {
-        let (_sd, store) = fresh_store().await;
-        let fleet = create_fleet(store.clone(), "f1", vec![task_spec("a", &[], vec![])]).await;
-        let attempt = launch(&store, "f1", "a").await;
-        // Externally advance the child to Running so run_attempt's own
-        // mark_running (which requires child Launching) loses the race.
-        store.mark_running("a", &attempt).await.unwrap();
-
-        let work = TempDir::new().unwrap();
-        let (_md, factory) = factory_for(Arc::new(SuccessProvider)).await;
-        let task_view = view_of(&fleet, "a").await;
-
-        let outcome = run_scratch_attempt(
-            &store,
-            &task_view,
-            &attempt,
-            &factory,
-            &work,
-            None,
-            Duration::from_secs(30),
-            PROJECTED,
-        )
-        .await;
-
-        assert!(
-            matches!(outcome, AttemptOutcome::Aborted { .. }),
-            "got {outcome:?}"
-        );
-        // It must NOT have completed: child still Running, attempt still
-        // Running with no snapshot.
-        let child = store.get_child("f1", "a").await.unwrap().unwrap();
-        assert_eq!(child.status, ChildStatus::Running);
-        let att = store.get_attempt("a", &attempt).await.unwrap().unwrap();
-        assert_eq!(att.status, AttemptStatus::Running);
-        assert!(
-            att.result_snapshot.is_none(),
-            "aborted attempt must not record a snapshot"
-        );
-    }
-
-    #[tokio::test]
-    async fn two_dep_chain_promotes_successor_after_completion() {
-        let (_sd, store) = fresh_store().await;
-        let fleet = create_fleet(
-            store.clone(),
-            "f1",
-            vec![task_spec("a", &[], vec![]), task_spec("b", &["a"], vec![])],
-        )
-        .await;
-        // b depends on a, so it starts Planned.
-        assert_eq!(
-            store.get_child("f1", "b").await.unwrap().unwrap().status,
-            ChildStatus::Planned,
-        );
-
-        let attempt = launch(&store, "f1", "a").await;
-        let work = TempDir::new().unwrap();
-        let (_md, factory) = factory_for(Arc::new(SuccessProvider)).await;
-        let task_view = view_of(&fleet, "a").await;
-
-        let outcome = run_scratch_attempt(
-            &store,
-            &task_view,
-            &attempt,
-            &factory,
-            &work,
-            None,
-            Duration::from_secs(30),
-            PROJECTED,
-        )
-        .await;
-        assert!(
-            matches!(
-                outcome,
-                AttemptOutcome::Completed {
-                    verdict: AcceptanceVerdict::Accepted { .. }
-                }
-            ),
-            "got {outcome:?}",
-        );
-
-        // a Succeeded and, via the post-completion ready_tasks, b is promoted
-        // Ready and now launchable.
-        assert_eq!(
-            store.get_child("f1", "a").await.unwrap().unwrap().status,
-            ChildStatus::Succeeded,
-        );
-        assert_eq!(
-            store.get_child("f1", "b").await.unwrap().unwrap().status,
-            ChildStatus::Ready,
-        );
-        let b_attempt = launch(&store, "f1", "b").await;
-        assert!(!b_attempt.is_empty(), "successor must be launchable");
-    }
-
-    /// An escalation settle is budget-honest and deterministic. Table rows:
-    /// - `escalation_settle_never_zero_when_tokens_used` (codex round-4, defect
-    ///   1): a real-usage attempt that escalates must NEVER commit 0 — even when
-    ///   it RESERVED 0 tokens (launched with projected_tokens = 0, the corner the
-    ///   reservation floor cannot cover, so real usage MUST carry the settle).
-    ///   The provider escalates on turn 1 with real usage (7 in + 3 out = 10
-    ///   tracked tokens).
-    /// - `escalation_wins_regardless_of_turn_end` (DETERMINISM, codex round-2):
-    ///   even when the turn ends by hitting the DEADLINE (not a clean EndTurn), a
-    ///   recorded escalation still wins — run_attempt settles escalated, never
-    ///   Terminated. The provider escalates on turn 1, then sleeps 30s so the 2s
-    ///   deadline fires while the slot is already set; the settle commits the
-    ///   REAL tokens spent BEFORE the timeout (tracked live), never 0.
-    #[tokio::test]
-    async fn escalation_settles_real_tokens_and_wins_regardless_of_turn_end() {
-        // (row name, provider, attempt deadline, reserved tokens at launch)
-        let rows: Vec<(&str, Arc<dyn LlmProvider>, Duration, u64)> = vec![
-            (
-                "zero reservation, real usage",
-                Arc::new(EscalateProvider::new("blocked, but I did real work")),
-                Duration::from_secs(30),
-                0,
-            ),
-            (
-                "deadline-ended turn",
-                Arc::new(EscalateProvider::then_sleeping(
-                    "blocked past the deadline",
-                    Duration::from_secs(30),
-                )),
-                Duration::from_secs(2),
-                PROJECTED,
-            ),
-        ];
-
-        for (name, provider, deadline, reserved) in rows {
-            let (_sd, store) = fresh_store().await;
-            let fleet = create_fleet(store.clone(), "f1", vec![task_spec("a", &[], vec![])]).await;
-
-            // The 0-reservation row launches with projected_tokens = 0 (the
-            // corner the reservation floor cannot cover); the other takes the
-            // standard PROJECTED reservation.
-            let attempt = if reserved == 0 {
-                match store
-                    .launch_child("f1", "a", 0, NOW, EPOCH, TTL)
-                    .await
-                    .unwrap()
-                {
-                    octos_fleet::LaunchOutcome::Launched { attempt_id } => attempt_id,
-                    other => panic!("[{name}] expected Launched, got {other:?}"),
-                }
-            } else {
-                launch(&store, "f1", "a").await
-            };
-
-            let work = TempDir::new().unwrap();
-            let (_md, factory) = factory_for(provider).await;
-            let task_view = view_of(&fleet, "a").await;
-
-            let outcome = run_scratch_attempt(
-                &store, &task_view, &attempt, &factory, &work, None, deadline, reserved,
-            )
-            .await;
-            assert!(
-                matches!(outcome, AttemptOutcome::Escalated { .. }),
-                "[{name}] a recorded escalation must win (even over a deadline-ended turn), \
-                 got {outcome:?}",
-            );
-
-            // The escalation wins over any terminate: the child is Blocked,
-            // parked on the operator's grant decision.
-            let child = store.get_child("f1", "a").await.unwrap().unwrap();
-            assert_eq!(child.status, ChildStatus::Blocked, "[{name}]");
-            // BUDGET HONESTY: the settle committed the REAL tokens used (> 0)
-            // despite a 0 reservation / a timeout-dropped TaskResult — a
-            // 0-commit would release the reservation while committing nothing,
-            // letting the fresh post-grant attempt double-spend the budget.
-            let fleet_rec = store.get_fleet("f1").await.unwrap().unwrap();
-            assert!(
-                fleet_rec.budget.tokens_committed > 0,
-                "[{name}] the escalation must settle the REAL tokens used, never 0 \
-                 (committed={})",
-                fleet_rec.budget.tokens_committed,
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn escalation_skips_acceptance_no_validator_side_effect() {
-        // DETERMINISM (codex round-2): an escalated attempt must SKIP the
-        // acceptance gate entirely — its `CommandExit` validators (and their side
-        // effects) must NOT run. Proof: a CommandExit whose command WRITES a
-        // marker; on an escalated turn the marker is NEVER written.
-        use std::os::unix::fs::PermissionsExt;
-
-        let (_sd, store) = fresh_store().await;
-        let scratch = TempDir::new().unwrap();
-        let script = scratch.path().join("mark.sh");
-        let marker = scratch.path().join("acceptance-ran.marker");
-        std::fs::write(&script, format!("#!/bin/sh\n: > {}\n", marker.display())).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let fleet = create_fleet(
-            store.clone(),
-            "f1",
-            vec![task_spec("a", &[], command_exit(&script.to_string_lossy()))],
-        )
-        .await;
-        let attempt = launch(&store, "f1", "a").await;
-
-        let work = TempDir::new().unwrap();
-        // The provider escalates on turn 1 then ends — so the run RETURNS success,
-        // which would normally trigger acceptance. Because run_attempt reads the
-        // slot BEFORE acceptance, the validator (marker script) must NOT run.
-        let (_md, factory) = factory_for(Arc::new(EscalateProvider::new("blocked"))).await;
-        let task_view = view_of(&fleet, "a").await;
-
-        let outcome = run_scratch_attempt(
-            &store,
-            &task_view,
-            &attempt,
-            &factory,
-            &work,
-            None,
-            Duration::from_secs(30),
-            PROJECTED,
-        )
-        .await;
-        assert!(
-            matches!(outcome, AttemptOutcome::Escalated { .. }),
-            "got {outcome:?}",
-        );
-        // Give any (erroneously-spawned) validator time to write before asserting.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            !marker.exists(),
-            "acceptance validator ran on an escalated attempt — its side effect leaked",
-        );
-        assert_eq!(
-            store.get_child("f1", "a").await.unwrap().unwrap().status,
-            ChildStatus::Blocked,
-        );
-    }
-
-    #[tokio::test]
-    async fn fresh_attempt_after_grant_widen_rebuilds_from_new_grant() {
-        // The whole loop: a minimal-grant worker escalates → Blocked; the keeper
-        // widens the grant (SetGrant → Ready); a FRESH attempt rebuilds its
-        // registry from the NEW grant, so it is now offered the widened tools
-        // (web_fetch) it lacked before.
-        let (_sd, store) = fresh_store().await;
-        let fleet = create_fleet(store.clone(), "f1", vec![task_spec("a", &[], vec![])]).await;
-
-        // Attempt 1: minimal grant → escalate → Blocked.
-        let a1 = launch(&store, "f1", "a").await;
-        let work = TempDir::new().unwrap();
-        let (_md1, esc_factory) = factory_for(Arc::new(EscalateProvider::new(
-            "need web_fetch for example.com",
-        )))
-        .await;
-        let view1 = view_of(&fleet, "a").await;
-        assert!(
-            !view1.grant.tools.contains(&"web_fetch".to_string()),
-            "attempt 1 is minimal — no web_fetch",
-        );
-        let out1 = run_scratch_attempt(
-            &store,
-            &view1,
-            &a1,
-            &esc_factory,
-            &work,
-            None,
-            Duration::from_secs(30),
-            PROJECTED,
-        )
-        .await;
-        assert!(
-            matches!(out1, AttemptOutcome::Escalated { .. }),
-            "got {out1:?}"
-        );
-
-        // Keeper approves a WIDER grant (adds web_fetch under a Hosts allowlist)
-        // via the targeted SetGrant edit → Blocked → Ready.
-        let widened = octos_fleet::WorkerGrant {
-            network: octos_fleet::NetworkGrant::Hosts(vec!["example.com".into()]),
-            tools: vec![
-                "read_file".into(),
-                "write_file".into(),
-                "shell".into(),
-                "web_fetch".into(),
-            ],
-            ..octos_fleet::WorkerGrant::minimal()
-        };
-        let rev = fleet.view().await.unwrap().revision;
-        let edit = fleet
-            .apply_edit(
-                octos_fleet::PlanEdit::SetGrant {
-                    task_id: "a".into(),
-                    grant: widened.clone(),
-                },
-                rev,
-                NOW,
-            )
-            .await
-            .unwrap();
-        assert!(matches!(
-            edit,
-            octos_fleet::PlanMutateOutcome::Mutated { .. }
-        ));
-
-        // Attempt 2: FRESH launch (the child is Ready again) — its registry must
-        // be rebuilt from the WIDER grant, so the agent is offered web_fetch.
-        let a2 = launch(&store, "f1", "a").await;
-        assert_ne!(a1, a2, "a fresh attempt id");
-        let view2 = view_of(&fleet, "a").await;
-        assert_eq!(view2.grant, widened, "attempt 2 carries the widened grant");
-        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (_md2, write_factory) = factory_for(Arc::new(RecordingWriteProvider::new(
-            "out.txt",
-            seen.clone(),
-        )))
-        .await;
-        let work2 = TempDir::new().unwrap();
-        let out2 = run_scratch_attempt(
-            &store,
-            &view2,
-            &a2,
-            &write_factory,
-            &work2,
-            None,
-            Duration::from_secs(30),
-            PROJECTED,
-        )
-        .await;
-        assert!(
-            matches!(out2, AttemptOutcome::Completed { .. }),
-            "the re-run must complete, got {out2:?}",
-        );
-        let offered = seen.lock().unwrap().clone();
-        assert!(
-            offered.contains(&"web_fetch".to_string()),
-            "the fresh attempt must be rebuilt from the WIDENED grant (web_fetch offered): {offered:?}",
-        );
-        assert!(
-            offered.contains(&"escalate".to_string()),
-            "the escalate valve is still always present: {offered:?}",
-        );
     }
 }

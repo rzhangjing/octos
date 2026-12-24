@@ -50,7 +50,7 @@ use super::{
 };
 
 /// Maximum serialized size of one call's arguments.
-pub const HOST_TOOL_MAX_ARGS_BYTES: usize = 64 * 1024;
+pub(crate) const HOST_TOOL_MAX_ARGS_BYTES: usize = 64 * 1024;
 
 /// A declared tool's risk (ADR 0002 section 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,7 +143,7 @@ impl HostToolDecl {
     /// tool the HOST confirms. A `confirm: app` tool's confirmation is the
     /// owning app's own sheet, for callers of every kind (the host hands it
     /// to the app), so the kernel asks nothing.
-    pub fn requires_kernel_approval(&self) -> bool {
+    pub(crate) fn requires_kernel_approval(&self) -> bool {
         self.gated() && self.confirm != HostToolConfirm::App
     }
 }
@@ -278,6 +278,28 @@ impl HostRoutedTool {
         &self.decl
     }
 
+    fn record_audit(
+        &self,
+        ctx: &ToolContext,
+        started: Instant,
+        args_bytes: usize,
+        decision: &'static str,
+        outcome: String,
+        result_bytes: usize,
+    ) {
+        self.router.record(HostToolAudit {
+            tool: self.decl.name.clone(),
+            app: self.decl.owner_app().to_owned(),
+            tool_call_id: ctx.tool_id.clone(),
+            risk: self.decl.risk.as_str(),
+            decision,
+            outcome,
+            duration_ms: started.elapsed().as_millis() as u64,
+            args_bytes,
+            result_bytes,
+        });
+    }
+
     fn refuse(
         &self,
         ctx: &ToolContext,
@@ -286,17 +308,7 @@ impl HostRoutedTool {
         decision: &'static str,
         message: String,
     ) -> ToolResult {
-        self.router.record(HostToolAudit {
-            tool: self.decl.name.clone(),
-            app: self.decl.owner_app().to_owned(),
-            tool_call_id: ctx.tool_id.clone(),
-            risk: self.decl.risk.as_str(),
-            decision,
-            outcome: "not_called".into(),
-            duration_ms: started.elapsed().as_millis() as u64,
-            args_bytes,
-            result_bytes: 0,
-        });
+        self.record_audit(ctx, started, args_bytes, decision, "not_called".into(), 0);
         ToolResult {
             output: message,
             success: false,
@@ -374,7 +386,7 @@ impl Tool for HostRoutedTool {
 
     async fn execute_with_context(&self, ctx: &ToolContext, args: &Value) -> Result<ToolResult> {
         let started = Instant::now();
-        let args_text = serde_json::to_string(args).unwrap_or_default();
+        let args_text = args.to_string();
         let args_bytes = args_text.len();
         if args_bytes > HOST_TOOL_MAX_ARGS_BYTES {
             return Ok(self.refuse(
@@ -475,7 +487,7 @@ impl Tool for HostRoutedTool {
                 };
                 return Ok(self.refuse(ctx, started, args_bytes, decision, message));
             };
-            let pretty = serde_json::to_string_pretty(args).unwrap_or(args_text.clone());
+            let pretty = format!("{args:#}");
             let warning = if unknown_before {
                 "The same call with these exact arguments ran before and its outcome is \
                  UNKNOWN: the app may already have done it. Approve only if it should run \
@@ -500,7 +512,7 @@ impl Tool for HostRoutedTool {
                 command: None,
                 cwd: None,
                 once_only: true,
-                host_tool: Some(octos_core::ui_protocol::ApprovalHostToolDetails {
+                host_tool: Some(octos_ui_protocol::ui_protocol::ApprovalHostToolDetails {
                     app: self.decl.owner_app().to_owned(),
                     tool: self.decl.name.clone(),
                     args: args.clone(),
@@ -570,7 +582,7 @@ impl Tool for HostRoutedTool {
         }
         let (result, outcome_label, result_bytes) = match outcome {
             HostToolCallOutcome::Ok(data) => {
-                let output = serde_json::to_string(&data).unwrap_or_default();
+                let output = data.to_string();
                 let bytes = output.len();
                 (
                     ToolResult {
@@ -607,17 +619,14 @@ impl Tool for HostRoutedTool {
                 message.len(),
             ),
         };
-        self.router.record(HostToolAudit {
-            tool: self.decl.name.clone(),
-            app: self.decl.owner_app().to_owned(),
-            tool_call_id: ctx.tool_id.clone(),
-            risk: self.decl.risk.as_str(),
-            decision,
-            outcome: outcome_label,
-            duration_ms: started.elapsed().as_millis() as u64,
+        self.record_audit(
+            ctx,
+            started,
             args_bytes,
+            decision,
+            outcome_label,
             result_bytes,
-        });
+        );
         Ok(result)
     }
 }

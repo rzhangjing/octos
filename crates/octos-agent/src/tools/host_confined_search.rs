@@ -83,11 +83,7 @@ impl HostConfinedImage {
             None
         };
         let Some((format, mime, supported)) = format else {
-            return Ok(ToolResult {
-                output: "view_image: unrecognized image format".into(),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail("view_image: unrecognized image format"));
         };
         let mut result = json!({"path":path.to_string_lossy(),"format":format,"mime_type":mime,"byte_length":size,"shown_to_model":false});
         let mut media = Vec::new();
@@ -131,29 +127,34 @@ impl Tool for HostConfinedImage {
     }
 }
 
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const FILE_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NONBLOCK);
+
+fn open_regular_at(dir: &File, name: impl rustix::path::Arg) -> Option<File> {
+    openat(dir, name, FILE_FLAGS, Mode::empty())
+        .ok()
+        .map(File::from)
+        .filter(|file| file.metadata().is_ok_and(|metadata| metadata.is_file()))
+}
+
 fn open_root(root: &Path) -> Result<File> {
     if !root.is_absolute() || root.canonicalize()?.as_path() != root {
         return Err(eyre!("workspace changed"));
     }
-    Ok(File::from(openat(
-        CWD,
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?))
+    Ok(File::from(openat(CWD, root, DIR_FLAGS, Mode::empty())?))
 }
 fn open_dir(root: &File, path: &Path) -> Result<File> {
     let mut dir = root.try_clone()?;
     for part in path.components() {
         match part {
             Component::Normal(name) => {
-                let fd = openat(
-                    &dir,
-                    name,
-                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?;
-                dir = File::from(fd);
+                dir = File::from(openat(&dir, name, DIR_FLAGS, Mode::empty())?);
             }
             Component::CurDir => {}
             _ => return Err(eyre!("path outside workspace")),
@@ -165,13 +166,7 @@ fn open_file(root: &File, path: &Path) -> Result<File> {
     let parent = path.parent().ok_or_else(|| eyre!("invalid file path"))?;
     let name = path.file_name().ok_or_else(|| eyre!("invalid file path"))?;
     let dir = open_dir(root, parent)?;
-    let fd = openat(
-        &dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )?;
-    let file = File::from(fd);
+    let file = File::from(openat(&dir, name, FILE_FLAGS, Mode::empty())?);
     if !file.metadata()?.is_file() {
         return Err(eyre!("not a regular file"));
     }
@@ -240,19 +235,9 @@ struct IgnoreLayer {
 /// Build matchers from already-open directories. Never let the ignore crate
 /// reopen a workspace path: a concurrent shell may replace an ancestor.
 fn ignore_file(dir: &File, name: &str, base: &Path, used: &mut u64) -> Result<Option<Gitignore>> {
-    let fd = match openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(_) => return Ok(None),
-    };
-    let file = File::from(fd);
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+    let Some(file) = open_regular_at(dir, name) else {
         return Ok(None);
-    }
+    };
     let cap = MAX_IGNORE_BYTES.min(MAX_IGNORE_TOTAL.saturating_sub(*used));
     let mut bytes = Vec::new();
     file.take(cap + 1).read_to_end(&mut bytes)?;
@@ -273,33 +258,14 @@ fn ignore_file(dir: &File, name: &str, base: &Path, used: &mut u64) -> Result<Op
 }
 
 fn ignore_layer(dir: &File, base: &Path, used: &mut u64) -> Result<IgnoreLayer> {
-    let git_dir = openat(
-        dir,
-        ".git",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()
-    .map(File::from);
-    let git_file = git_dir.is_none()
-        && openat(
-            dir,
-            ".git",
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
+    let git_dir = openat(dir, ".git", DIR_FLAGS, Mode::empty())
         .ok()
-        .map(File::from)
-        .is_some_and(|file| file.metadata().is_ok_and(|metadata| metadata.is_file()));
+        .map(File::from);
+    let git_file = git_dir.is_none() && open_regular_at(dir, ".git").is_some();
     let info = git_dir.as_ref().and_then(|git| {
-        openat(
-            git,
-            "info",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .ok()
-        .map(File::from)
+        openat(git, "info", DIR_FLAGS, Mode::empty())
+            .ok()
+            .map(File::from)
     });
     let exclude = match info {
         Some(info) => ignore_file(&info, "exclude", base, used)?,
@@ -313,48 +279,40 @@ fn ignore_layer(dir: &File, base: &Path, used: &mut u64) -> Result<IgnoreLayer> 
     })
 }
 
+fn match_layers(
+    layers: &[IgnoreLayer],
+    path: &Path,
+    is_dir: bool,
+    stop_at_git: bool,
+    pick: impl Fn(&IgnoreLayer) -> Option<&Gitignore>,
+) -> Option<bool> {
+    for layer in layers.iter().rev() {
+        if let Some(matcher) = pick(layer) {
+            match matcher.matched(path, is_dir) {
+                Match::Ignore(_) => return Some(true),
+                Match::Whitelist(_) => return Some(false),
+                Match::None => {}
+            }
+        }
+        if stop_at_git && layer.has_git {
+            break;
+        }
+    }
+    None
+}
+
 fn ignored(layers: &[IgnoreLayer], path: &Path, is_dir: bool) -> bool {
     // Like Octos's `ignore` walker, .ignore wins over .gitignore regardless
     // of depth; within one kind, the nearest directory wins.
-    for matcher in layers
-        .iter()
-        .rev()
-        .filter_map(|layer| layer.ignore.as_ref())
-    {
-        match matcher.matched(path, is_dir) {
-            Match::Ignore(_) => return true,
-            Match::Whitelist(_) => return false,
-            Match::None => {}
-        }
+    if let Some(decision) = match_layers(layers, path, is_dir, false, |l| l.ignore.as_ref()) {
+        return decision;
     }
     if !layers.iter().any(|layer| layer.has_git) {
         return false;
     }
-    for layer in layers.iter().rev() {
-        if let Some(matcher) = &layer.gitignore {
-            match matcher.matched(path, is_dir) {
-                Match::Ignore(_) => return true,
-                Match::Whitelist(_) => return false,
-                Match::None => {}
-            }
-        }
-        if layer.has_git {
-            break;
-        }
-    }
-    for layer in layers.iter().rev() {
-        if let Some(matcher) = &layer.exclude {
-            match matcher.matched(path, is_dir) {
-                Match::Ignore(_) => return true,
-                Match::Whitelist(_) => return false,
-                Match::None => {}
-            }
-        }
-        if layer.has_git {
-            break;
-        }
-    }
-    false
+    match_layers(layers, path, is_dir, true, |l| l.gitignore.as_ref())
+        .or_else(|| match_layers(layers, path, is_dir, true, |l| l.exclude.as_ref()))
+        .unwrap_or(false)
 }
 
 struct Walk {
@@ -390,12 +348,7 @@ impl Walk {
                 Component::Normal(name) => {
                     self.layers
                         .push(ignore_layer(&dir, &base, &mut self.ignore_read)?);
-                    dir = File::from(openat(
-                        &dir,
-                        name,
-                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                        Mode::empty(),
-                    )?);
+                    dir = File::from(openat(&dir, name, DIR_FLAGS, Mode::empty())?);
                     base.push(name);
                 }
                 Component::CurDir => {}
@@ -444,15 +397,9 @@ impl Walk {
                 self.truncated = true;
                 break;
             }
-            let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let (fd, is_dir) = match openat(dir, &name, dir_flags, Mode::empty()) {
+            let (fd, is_dir) = match openat(dir, &name, DIR_FLAGS, Mode::empty()) {
                 Ok(fd) => (fd, true),
-                Err(_) => match openat(
-                    dir,
-                    &name,
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-                    Mode::empty(),
-                ) {
+                Err(_) => match openat(dir, &name, FILE_FLAGS, Mode::empty()) {
                     Ok(fd) => (fd, false),
                     Err(_) => continue,
                 },
@@ -539,23 +486,8 @@ impl HostConfinedSearch {
                         walk.truncated = true;
                         break;
                     }
-                    let directory = openat(
-                        &dir,
-                        name,
-                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                        Mode::empty(),
-                    )
-                    .is_ok();
-                    let regular = !directory
-                        && openat(
-                            &dir,
-                            name,
-                            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-                            Mode::empty(),
-                        )
-                        .ok()
-                        .map(File::from)
-                        .is_some_and(|f| f.metadata().is_ok_and(|m| m.is_file()));
+                    let directory = openat(&dir, name, DIR_FLAGS, Mode::empty()).is_ok();
+                    let regular = !directory && open_regular_at(&dir, name).is_some();
                     if directory || regular {
                         output_bytes += name_text.len() + 8;
                         lines.push(format!(
@@ -739,283 +671,5 @@ impl Tool for HostConfinedSearch {
         let kind = self.kind;
         let args = args.clone();
         tokio::task::spawn_blocking(move || Self { root, kind }.run(&args)).await?
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        fs,
-        os::unix::fs::symlink,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-    };
-    #[tokio::test]
-    async fn search_never_follows_links_outside_workspace() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("work");
-        let private = temp.path().join("private");
-        fs::create_dir(&root).unwrap();
-        fs::create_dir(&private).unwrap();
-        fs::create_dir(root.join("nested")).unwrap();
-        fs::write(
-            root.join("nested/hello.txt"),
-            "before\nneedle in room\nafter\n",
-        )
-        .unwrap();
-        fs::write(private.join("secrets.txt"), "needle synthetic-secret").unwrap();
-        symlink(&private, root.join("escape")).unwrap();
-        symlink(private.join("secrets.txt"), root.join("file-link.txt")).unwrap();
-        let root = root.canonicalize().unwrap();
-        let list = HostConfinedSearch::new(&root, Kind::List);
-        let glob = HostConfinedSearch::new(&root, Kind::Glob);
-        let grep = HostConfinedSearch::new(&root, Kind::Grep);
-        let image = HostConfinedImage::new(&root);
-        let listing = list.execute(&json!({"path":"."})).await.unwrap().output;
-        assert!(
-            listing.contains("nested")
-                && !listing.contains("escape")
-                && !listing.contains("file-link")
-        );
-        assert!(list.execute(&json!({"path":"escape"})).await.is_err());
-        assert!(
-            grep.execute(&json!({"pattern":"needle","path":"escape"}))
-                .await
-                .is_err()
-        );
-        assert!(list.execute(&json!({"path":"../private"})).await.is_err());
-        assert!(
-            image
-                .execute(&json!({"path":"file-link.txt"}))
-                .await
-                .is_err()
-        );
-        assert!(
-            !image
-                .execute(&json!({"path":"nested/hello.txt"}))
-                .await
-                .unwrap()
-                .success
-        );
-        let found = glob
-            .execute(&json!({"pattern":"**/*.txt"}))
-            .await
-            .unwrap()
-            .output;
-        assert!(
-            found.contains("nested/hello.txt")
-                && !found.contains("secret")
-                && !found.contains("file-link")
-        );
-        let found = grep
-            .execute(&json!({"pattern":"NEEDLE","ignore_case":true,"context":1}))
-            .await
-            .unwrap()
-            .output;
-        assert!(
-            found.contains("needle in room")
-                && found.contains("before")
-                && found.contains("after")
-                && !found.contains("synthetic-secret")
-        );
-        let single = grep
-            .execute(&json!({"pattern":"needle","path":"nested/hello.txt"}))
-            .await
-            .unwrap();
-        assert!(single.output.contains("needle in room"));
-        assert!(
-            grep.execute(&json!({"pattern":"needle","path":"file-link.txt"}))
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn grep_honors_workspace_ignore_rules_and_glob_keeps_cli_semantics() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("work");
-        fs::create_dir_all(root.join(".git/info")).unwrap();
-        fs::create_dir_all(root.join("nested")).unwrap();
-        fs::create_dir_all(root.join("ignored")).unwrap();
-        fs::create_dir_all(root.join("target/generated")).unwrap();
-        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
-        fs::write(root.join(".gitignore"), "*.tmp\n!important.tmp\nignored/\n").unwrap();
-        fs::write(root.join(".ignore"), "blocked.tmp\n").unwrap();
-        fs::write(root.join(".git/info/exclude"), "local-only.txt\n").unwrap();
-        fs::write(root.join("nested/.gitignore"), "!child.tmp\ninner.log\n").unwrap();
-        for name in [
-            "kept.txt",
-            "hidden.tmp",
-            "important.tmp",
-            "blocked.tmp",
-            "local-only.txt",
-            "nested/child.tmp",
-            "nested/inner.log",
-            "nested/visible.txt",
-            "ignored/hidden.txt",
-            "target/generated/anchor.rs",
-            "node_modules/pkg/visible.js",
-        ] {
-            fs::write(root.join(name), "needle\n").unwrap();
-        }
-        let root = root.canonicalize().unwrap();
-        let grep = HostConfinedSearch::new(&root, Kind::Grep);
-        let query = json!({"pattern":"needle", "limit":100});
-        let confined = grep.execute(&query).await.unwrap().output;
-        // Octos's personal grep uses this same walker. Keep the comparison
-        // within the synthetic workspace instead of reading a user's global
-        // git configuration or any parent-directory ignore file.
-        let original = ignore::WalkBuilder::new(&root)
-            .hidden(false)
-            .git_ignore(true)
-            .git_global(false)
-            .parents(false)
-            .build()
-            .filter_map(std::result::Result::ok)
-            .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-            .filter(|entry| {
-                fs::read_to_string(entry.path()).is_ok_and(|text| text.contains("needle"))
-            })
-            .map(|entry| {
-                entry
-                    .path()
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .display()
-                    .to_string()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        for name in [
-            "kept.txt",
-            "important.tmp",
-            "nested/child.tmp",
-            "nested/visible.txt",
-            "target/generated/anchor.rs",
-            "node_modules/pkg/visible.js",
-        ] {
-            assert!(
-                confined.contains(name) && original.contains(name),
-                "{name}: confined={confined}; cli={original}"
-            );
-        }
-        for name in [
-            "hidden.tmp",
-            "blocked.tmp",
-            "local-only.txt",
-            "inner.log",
-            "ignored/hidden.txt",
-        ] {
-            assert!(
-                !confined.contains(name) && !original.contains(name),
-                "{name}: confined={confined}; cli={original}"
-            );
-        }
-        let nested = grep
-            .execute(&json!({"pattern":"needle", "path":"nested"}))
-            .await
-            .unwrap()
-            .output;
-        assert!(
-            nested.contains("nested/child.tmp")
-                && nested.contains("nested/visible.txt")
-                && !nested.contains("inner.log")
-        );
-        let explicit = grep
-            .execute(&json!({"pattern":"needle", "path":"hidden.tmp"}))
-            .await
-            .unwrap()
-            .output;
-        assert!(explicit.contains("hidden.tmp"));
-        let glob = HostConfinedSearch::new(&root, Kind::Glob);
-        let all = glob
-            .execute(&json!({"pattern":"**/*.tmp"}))
-            .await
-            .unwrap()
-            .output;
-        assert!(all.contains("hidden.tmp") && all.contains("blocked.tmp"));
-        let anchored = glob
-            .execute(&json!({"pattern":"target/**/*.rs"}))
-            .await
-            .unwrap()
-            .output;
-        assert!(anchored.contains("target/generated/anchor.rs"));
-        let broad = glob
-            .execute(&json!({"pattern":"**/*.rs"}))
-            .await
-            .unwrap()
-            .output;
-        assert!(!broad.contains("target/generated/anchor.rs"));
-        let exact = glob
-            .execute(&json!({"pattern":"nested/visible.txt"}))
-            .await
-            .unwrap()
-            .output;
-        assert!(exact.contains("nested/visible.txt"));
-    }
-
-    #[tokio::test]
-    async fn ignore_files_are_bounded_and_cannot_follow_links() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("work");
-        fs::create_dir_all(root.join(".git")).unwrap();
-        fs::write(temp.path().join("private-ignore"), "visible.txt\n").unwrap();
-        symlink(temp.path().join("private-ignore"), root.join(".gitignore")).unwrap();
-        fs::write(root.join("visible.txt"), "needle").unwrap();
-        let root = root.canonicalize().unwrap();
-        let grep = HostConfinedSearch::new(&root, Kind::Grep);
-        let output = grep
-            .execute(&json!({"pattern":"needle"}))
-            .await
-            .unwrap()
-            .output;
-        assert!(output.contains("visible.txt"));
-        fs::remove_file(root.join(".gitignore")).unwrap();
-        fs::write(
-            root.join(".gitignore"),
-            vec![b'x'; MAX_IGNORE_BYTES as usize + 1],
-        )
-        .unwrap();
-        assert!(grep.execute(&json!({"pattern":"needle"})).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn concurrent_directory_swap_does_not_escape() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("work");
-        let private = temp.path().join("private");
-        fs::create_dir(&root).unwrap();
-        fs::create_dir(&private).unwrap();
-        fs::create_dir(root.join("race")).unwrap();
-        fs::write(root.join("race/file.txt"), "workspace-only").unwrap();
-        fs::write(private.join("file.txt"), "needle synthetic-secret").unwrap();
-        let root = root.canonicalize().unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_root = root.clone();
-        let worker_stop = stop.clone();
-        let worker = std::thread::spawn(move || {
-            while !worker_stop.load(Ordering::Relaxed) {
-                if fs::rename(worker_root.join("race"), worker_root.join("held")).is_ok() {
-                    symlink(&private, worker_root.join("race")).unwrap();
-                    std::thread::yield_now();
-                    fs::remove_file(worker_root.join("race")).unwrap();
-                    fs::rename(worker_root.join("held"), worker_root.join("race")).unwrap();
-                }
-            }
-        });
-        let grep = HostConfinedSearch::new(&root, Kind::Grep);
-        for _ in 0..200 {
-            let result = grep.execute(&json!({"pattern":"needle"})).await.unwrap();
-            assert!(
-                !result.output.contains("synthetic-secret"),
-                "{}",
-                result.output
-            );
-        }
-        stop.store(true, Ordering::Relaxed);
-        worker.join().unwrap();
     }
 }

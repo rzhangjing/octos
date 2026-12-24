@@ -85,25 +85,18 @@ impl MutationFile {
     fn set_title(mut self, title: &str) -> Result<()> {
         self.meta.insert("title".into(), title.into());
         self.meta.insert("title_manual".into(), true.into());
-        let tmp = rewrite_tmp_path(&self.path);
-        let result = (|| -> Result<()> {
-            let mut file = std::fs::File::create(&tmp)?;
-            serde_json::to_writer(&mut file, &self.meta)?;
+        lifecycle::atomic_write_file(&self.path, |file| {
+            serde_json::to_writer(&mut *file, &self.meta)?;
             file.write_all(b"\n")?;
             // Preserve every message/control row byte for byte, and never
             // collapse, copy, or delete sealed segments while renaming.
             file.write_all(&self.content[self.rows_start..])?;
-            file.sync_all()?;
-            std::fs::rename(&tmp, &self.path)?;
-            if let Some(parent) = self.path.parent() {
-                fsync_dir(parent);
-            }
             Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(tmp);
+        })?;
+        if let Some(parent) = self.path.parent() {
+            fsync_dir(parent);
         }
-        result
+        Ok(())
     }
 }
 
@@ -111,28 +104,24 @@ impl SessionManager {
     fn mutation_paths(&self, key: &SessionKey) -> [PathBuf; 2] {
         [
             self.session_path(key),
-            self.data_dir()
-                .join("users")
-                .join(encode_path_component(key.base_key()))
-                .join("sessions")
-                .join(SessionHandle::topic_filename(key)),
+            per_user_session_path(&self.data_dir(), key),
         ]
     }
 
     /// Enumerate a destructive scope without the tolerant sidebar loader.
     /// A base key includes idle topics in both layouts. Enumeration/read errors
     /// propagate before deleting any of the discovered transcripts.
-    pub async fn mutation_scope_keys(&self, requested: &[SessionKey]) -> Result<Vec<SessionKey>> {
+    pub(crate) async fn mutation_scope_keys(
+        &self,
+        requested: &[SessionKey],
+    ) -> Result<Vec<SessionKey>> {
         let requested = requested.to_vec();
         let root = self.data_dir();
         let flat_dir = self.sessions_dir.clone();
         tokio::task::spawn_blocking(move || -> Result<Vec<SessionKey>> {
             let mut keys = requested.clone();
             for base in requested.iter().filter(|key| key.topic().is_none()) {
-                let canonical_dir = root
-                    .join("users")
-                    .join(encode_path_component(base.base_key()))
-                    .join("sessions");
+                let canonical_dir = user_sessions_dir(&root, base.base_key());
                 for (dir, canonical) in [(&canonical_dir, true), (&flat_dir, false)] {
                     let entries = match std::fs::read_dir(dir) {
                         Ok(entries) => entries,
@@ -264,8 +253,6 @@ impl SessionManager {
             let _construction = job_construction;
             let _guard = guard;
             let mut lifecycle = lifecycle::Guard::acquire(&root, &key_copy)?;
-            #[cfg(test)]
-            crate::construction_fence::run_clear_existing_hook(&key_copy);
             let exists = !mutation_files(paths.clone(), &key_copy)?.is_empty();
             // Publish revocation BEFORE removing files. An interrupted/failed
             // delete stays revoked and retryable, never admits late writers.

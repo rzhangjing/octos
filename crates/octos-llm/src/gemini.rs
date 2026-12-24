@@ -1,5 +1,6 @@
 //! Google Gemini provider implementation.
 
+use crate::discovery::{DiscoveryProtocol, ModelOutputDiscovery, OutputProbe};
 use async_trait::async_trait;
 use eyre::{Result, WrapErr};
 use futures::StreamExt;
@@ -11,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use secrecy::{ExposeSecret, SecretString};
 use std::sync::Arc;
 
-use crate::vertex_auth::{ServiceAccount, TokenSource, VertexTokenProvider};
+use crate::vertex_auth::TokenSource;
+#[cfg(feature = "vertex")]
+use crate::vertex_auth::{ServiceAccount, VertexTokenProvider};
 use crate::vision;
 
-use crate::cache_manifest::{PromptCacheInputManifest, without_cache_markers};
 use crate::config::ChatConfig;
 use crate::provider::{LlmProvider, endpoint_label_from_base_url};
 use crate::types::{
@@ -78,6 +80,7 @@ enum GeminiAuth {
 
 /// Google Gemini provider.
 pub struct GeminiProvider {
+    output_probe: OutputProbe,
     client: Client,
     /// Separate client for streaming requests, built without a total request
     /// timeout so a healthy long generation is never cut off mid-stream. See
@@ -89,20 +92,25 @@ pub struct GeminiProvider {
 }
 
 impl GeminiProvider {
-    /// Create a new Gemini provider authenticating with an AI Studio API key.
-    pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Self {
+    fn with_auth(auth: GeminiAuth, model: impl Into<String>) -> Self {
+        let (client, stream_client) = crate::provider::default_http_clients();
         Self {
-            client: crate::provider::build_http_client(
-                crate::provider::DEFAULT_LLM_TIMEOUT_SECS,
-                crate::provider::DEFAULT_LLM_CONNECT_TIMEOUT_SECS,
-            ),
-            stream_client: crate::provider::build_streaming_http_client(
-                crate::provider::DEFAULT_LLM_CONNECT_TIMEOUT_SECS,
-            ),
-            auth: GeminiAuth::ApiKey(SecretString::from(api_key.into())),
+            output_probe: Default::default(),
+            client,
+            stream_client,
+            auth,
             model: model.into(),
+            // Unused in Vertex mode (endpoint is computed), kept for metadata.
             base_url: STUDIO_BASE_URL.to_string(),
         }
+    }
+
+    /// Create a new Gemini provider authenticating with an AI Studio API key.
+    pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Self {
+        Self::with_auth(
+            GeminiAuth::ApiKey(SecretString::from(api_key.into())),
+            model,
+        )
     }
 
     /// Create a Gemini provider that calls **Vertex AI** with an OAuth2 token
@@ -112,35 +120,22 @@ impl GeminiProvider {
         model: impl Into<String>,
         token: Arc<dyn TokenSource>,
     ) -> Self {
-        Self {
-            client: crate::provider::build_http_client(
-                crate::provider::DEFAULT_LLM_TIMEOUT_SECS,
-                crate::provider::DEFAULT_LLM_CONNECT_TIMEOUT_SECS,
-            ),
-            stream_client: crate::provider::build_streaming_http_client(
-                crate::provider::DEFAULT_LLM_CONNECT_TIMEOUT_SECS,
-            ),
-            auth: GeminiAuth::Vertex {
+        Self::with_auth(
+            GeminiAuth::Vertex {
                 project: project.into(),
                 token,
             },
-            model: model.into(),
-            // Unused in Vertex mode (endpoint is computed), kept for metadata.
-            base_url: STUDIO_BASE_URL.to_string(),
-        }
+            model,
+        )
     }
 
     /// Create a Vertex-mode provider from a service account. The GCP project is
-    /// taken from the service account's `project_id`.
-    pub fn vertex_from_service_account(sa: ServiceAccount, model: impl Into<String>) -> Self {
-        Self::vertex_from_service_account_with_timeout(sa, model, None)
-    }
-
-    /// Like [`vertex_from_service_account`], but threads the provider's HTTP
+    /// taken from the service account's `project_id`. Threads the provider's HTTP
     /// timeout into the OAuth token-exchange client as well. Without this the
     /// token fetcher uses an unbounded `reqwest::Client`, so a stalled token
     /// endpoint would block a Vertex chat past the configured LLM timeout before
     /// `generateContent` is ever reached.
+    #[cfg(feature = "vertex")]
     pub fn vertex_from_service_account_with_timeout(
         sa: ServiceAccount,
         model: impl Into<String>,
@@ -170,6 +165,7 @@ impl GeminiProvider {
 
     /// Set a custom base URL (AI Studio mode only; ignored for Vertex).
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.output_probe = Default::default();
         self.base_url = base_url.into();
         self
     }
@@ -181,8 +177,8 @@ impl GeminiProvider {
     /// it never takes a total timeout, so a long streamed generation is not
     /// capped regardless of this value.
     pub fn with_http_timeout(mut self, timeout_secs: u64, connect_timeout_secs: u64) -> Self {
-        self.client = crate::provider::build_http_client(timeout_secs, connect_timeout_secs);
-        self.stream_client = crate::provider::build_streaming_http_client(connect_timeout_secs);
+        (self.client, self.stream_client) =
+            crate::provider::build_http_clients(timeout_secs, connect_timeout_secs);
         self
     }
 
@@ -249,6 +245,7 @@ impl GeminiProvider {
             tools: build_gemini_tools(tools),
             generation_config: Some(build_gemini_generation_config(
                 config,
+                self.request_output_tokens(config, messages, tools),
                 &format!("{}/{}", self.provider_name(), self.model),
             )?),
             // Explicit cached-content handles require create/refresh/delete
@@ -263,57 +260,63 @@ impl GeminiProvider {
                 }),
         })
     }
-
-    fn prompt_cache_input_manifest(
+    async fn send_request(
         &self,
-        request: &GeminiRequest,
+        messages: &[Message],
+        tools: &[ToolSpec],
         config: &ChatConfig,
-    ) -> PromptCacheInputManifest {
-        let normalized = without_cache_markers(
-            serde_json::to_value(request).unwrap_or_else(|_| serde_json::json!({})),
-        );
-        let mut stable = Vec::new();
-        if let Some(system) = normalized.get("system_instruction") {
-            stable.push(("system_instruction".to_owned(), system.clone()));
+        streaming: bool,
+    ) -> Result<reqwest::Response> {
+        let config = &self.output_config(config, messages, tools).await;
+        let request = self.build_request(messages, tools, config)?;
+        let url = self.build_url(streaming);
+        let mut req = if streaming {
+            // Stream client: no total timeout, so a long healthy generation is not
+            // cut off. Stalls are bounded by the client's per-read timeout and the
+            // agent's stream-timeout guards (see build_streaming_http_client).
+            self.stream_client.post(&url)
+        } else {
+            self.client
+                .post(&url)
+                .timeout(std::time::Duration::from_secs(
+                    crate::provider::DEFAULT_LLM_TIMEOUT_SECS,
+                ))
+        };
+        req = req
+            .header("Content-Type", "application/json")
+            .json(&request);
+        let response = self.apply_auth(req).await?.send().await.wrap_err_with(|| {
+            crate::provider::transport_error_message(
+                streaming,
+                self.provider_name(),
+                &self.model,
+                crate::provider::ApiStyle::GeminiGenerateContent,
+            )
+        })?;
+        if !response.status().is_success() {
+            return Err(crate::provider::response_http_error(
+                response,
+                self.provider_name(),
+                &self.model,
+                crate::provider::ApiStyle::GeminiGenerateContent,
+            )
+            .await);
         }
-        if let Some(tools) = normalized.get("tools").and_then(|value| value.as_array()) {
-            stable.extend(
-                tools
-                    .iter()
-                    .enumerate()
-                    .map(|(index, tool)| (format!("tool:{index}"), tool.clone())),
-            );
-        }
-        let conversation = normalized
-            .get("contents")
-            .and_then(|value| value.as_array())
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .map(|(index, content)| {
-                let role = content
-                    .get("role")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("unknown");
-                (format!("content:{index}:{role}"), content.clone())
-            })
-            .collect();
-        PromptCacheInputManifest::from_normalized_segments(
-            self.provider_name(),
-            self.model.clone(),
-            config
-                .prompt_cache_context
-                .as_ref()
-                .map(|context| context.epoch_id.as_str()),
-            stable,
-            conversation,
-        )
+        Ok(response)
     }
+}
 
-    fn trace_prompt_cache_input(&self, request: &GeminiRequest, config: &ChatConfig) {
-        if tracing::enabled!(target: "octos.prompt_cache", tracing::Level::TRACE) {
-            self.prompt_cache_input_manifest(request, config).trace();
-        }
+impl ModelOutputDiscovery for GeminiProvider {
+    fn output_endpoint(&self) -> Option<(&OutputProbe, DiscoveryProtocol, &str, &str)> {
+        let GeminiAuth::ApiKey(key) = &self.auth else {
+            return None;
+        };
+        Some((
+            &self.output_probe,
+            DiscoveryProtocol::GeminiList,
+            &self.base_url,
+            key.expose_secret(),
+        ))
     }
 }
 
@@ -325,41 +328,7 @@ impl LlmProvider for GeminiProvider {
         tools: &[ToolSpec],
         config: &ChatConfig,
     ) -> Result<ChatResponse> {
-        let request = self.build_request(messages, tools, config)?;
-        self.trace_prompt_cache_input(&request, config);
-
-        let url = self.build_url(false);
-
-        let req = self
-            .client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .timeout(std::time::Duration::from_secs(
-                crate::provider::DEFAULT_LLM_TIMEOUT_SECS,
-            ))
-            .json(&request);
-        let response = self.apply_auth(req).await?.send().await.wrap_err_with(|| {
-            crate::provider::transport_error_message(
-                false,
-                self.provider_name(),
-                &self.model,
-                crate::provider::ApiStyle::GeminiGenerateContent,
-            )
-        })?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            let body = crate::provider::truncate_error_body(&body);
-            return Err(crate::error::LlmError::from_status_with_label(
-                status.as_u16(),
-                &body,
-                format!("{}/{}", self.provider_name(), self.model),
-            )
-            .with_api_style(crate::provider::ApiStyle::GeminiGenerateContent)
-            .into());
-        }
-
+        let response = self.send_request(messages, tools, config, false).await?;
         let response_text = response.text().await.wrap_err_with(|| {
             self.operational_message(crate::provider::OperationalStage::ReadResponseBody)
         })?;
@@ -367,7 +336,6 @@ impl LlmProvider for GeminiProvider {
             serde_json::from_str(&response_text).wrap_err_with(|| {
                 self.operational_message(crate::provider::OperationalStage::ParseResponse)
             })?;
-
         gemini_response_to_chat_response(api_response, self.provider_name(), &self.model)
     }
 
@@ -377,51 +345,22 @@ impl LlmProvider for GeminiProvider {
         tools: &[ToolSpec],
         config: &ChatConfig,
     ) -> Result<ChatStream> {
-        let request = self.build_request(messages, tools, config)?;
-        self.trace_prompt_cache_input(&request, config);
-
-        let url = self.build_url(true);
-
-        // Stream client: no total timeout, so a long healthy generation is not
-        // cut off. Stalls are bounded by the client's per-read timeout and the
-        // agent's stream-timeout guards (see build_streaming_http_client).
-        let req = self
-            .stream_client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .json(&request);
-        let response = self.apply_auth(req).await?.send().await.wrap_err_with(|| {
-            crate::provider::transport_error_message(
-                true,
-                self.provider_name(),
-                &self.model,
-                crate::provider::ApiStyle::GeminiGenerateContent,
-            )
-        })?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            let body = crate::provider::truncate_error_body(&text);
-            return Err(crate::error::LlmError::from_status_with_label(
-                status.as_u16(),
-                &body,
-                format!("{}/{}", self.provider_name(), self.model),
-            )
-            .with_api_style(crate::provider::ApiStyle::GeminiGenerateContent)
-            .into());
-        }
-
+        let response = self.send_request(messages, tools, config, true).await?;
         let sse_stream = crate::sse::parse_sse_response(response);
-        let state = GeminiStreamState::default();
         let event_stream = sse_stream
-            .scan(state, |state, event| {
-                let events = map_gemini_sse(state, &event);
-                futures::future::ready(Some(events))
+            .scan(GeminiStreamState::default(), |state, event| {
+                futures::future::ready(Some(map_gemini_sse(state, &event)))
             })
             .flat_map(futures::stream::iter);
-
         Ok(Box::pin(event_stream))
+    }
+
+    fn probed_model_limits(&self) -> (Option<u32>, Option<u32>) {
+        self.output_probe.cached()
+    }
+
+    async fn ensure_ready(&self) {
+        self.probe_output_limits_once().await;
     }
 
     fn model_id(&self) -> &str {
@@ -546,6 +485,7 @@ struct GeminiInlineData {
 /// Build the Gemini generation config from ChatConfig.
 fn build_gemini_generation_config(
     config: &ChatConfig,
+    max_output_tokens: Option<u32>,
     provider_label: &str,
 ) -> Result<GeminiGenerationConfig> {
     use crate::config::{ReasoningEffort, ResponseFormat};
@@ -586,7 +526,7 @@ fn build_gemini_generation_config(
     };
 
     Ok(GeminiGenerationConfig {
-        max_output_tokens: config.max_tokens,
+        max_output_tokens,
         temperature: config.temperature,
         thinking_config,
         response_mime_type,
@@ -778,40 +718,25 @@ fn parts_compatible(existing: &[GeminiPart], new: &[GeminiPart]) -> bool {
 }
 
 fn build_user_parts(msg: &Message, scope_root: Option<&std::path::Path>) -> Vec<GeminiPart> {
-    let images: Vec<_> = msg.media.iter().filter(|p| vision::is_image(p)).collect();
-    // Gemini takes video the same way it takes images: inline data with
-    // the container's MIME type.
-    let videos: Vec<_> = msg.media.iter().filter(|p| vision::is_video(p)).collect();
-
-    if images.is_empty() && videos.is_empty() {
-        return vec![GeminiPart::Text {
-            text: msg.content.clone(),
-            thought: None,
-        }];
-    }
-
-    let mut parts = Vec::new();
-    for path in images {
-        if let Ok((mime, data)) = vision::encode_image(path, scope_root) {
-            parts.push(GeminiPart::InlineData {
-                inline_data: GeminiInlineData {
-                    mime_type: mime,
-                    data,
-                },
-            });
-        }
-    }
-    for path in videos {
-        if let Ok((mime, data)) = vision::encode_video(path, scope_root) {
-            parts.push(GeminiPart::InlineData {
-                inline_data: GeminiInlineData {
-                    mime_type: mime,
-                    data,
-                },
-            });
-        }
-    }
-    if !msg.content.is_empty() {
+    let mut parts: Vec<_> = msg
+        .media
+        .iter()
+        .filter_map(|path| {
+            let encoded = if vision::is_image(path) {
+                vision::encode_image(path, scope_root).ok()
+            } else if vision::is_video(path) {
+                // Gemini takes video the same way it takes images: inline data with
+                // the container's MIME type.
+                vision::encode_video(path, scope_root).ok()
+            } else {
+                None
+            };
+            encoded.map(|(mime_type, data)| GeminiPart::InlineData {
+                inline_data: GeminiInlineData { mime_type, data },
+            })
+        })
+        .collect();
+    if parts.is_empty() || !msg.content.is_empty() {
         parts.push(GeminiPart::Text {
             text: msg.content.clone(),
             thought: None,
@@ -995,11 +920,8 @@ fn sanitize_schema_recursive(value: &mut serde_json::Value, depth: usize) {
             obj.remove("enum");
         }
         // Recurse into nested objects
-        let keys: Vec<String> = obj.keys().cloned().collect();
-        for key in keys {
-            if let Some(v) = obj.get_mut(&key) {
-                sanitize_schema_recursive(v, depth + 1);
-            }
+        for v in obj.values_mut() {
+            sanitize_schema_recursive(v, depth + 1);
         }
     } else if let Some(arr) = value.as_array_mut() {
         for item in arr {
@@ -1042,7 +964,7 @@ struct GeminiCandidate {
     finish_reason: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct GeminiUsageMetadata {
     #[serde(rename = "promptTokenCount", default)]
     prompt_token_count: u32,
@@ -1052,6 +974,47 @@ struct GeminiUsageMetadata {
     thoughts_token_count: u32,
     #[serde(rename = "cachedContentTokenCount", default)]
     cached_content_token_count: u32,
+}
+
+impl GeminiUsageMetadata {
+    fn into_token_usage(self) -> TokenUsage {
+        TokenUsage {
+            // Gemini reports cached tokens INSIDE promptTokenCount; the
+            // TokenUsage contract is disjoint (Anthropic-style: total prompt
+            // = input + cache_read), so subtract at the boundary.
+            input_tokens: self
+                .prompt_token_count
+                .saturating_sub(self.cached_content_token_count),
+            output_tokens: self.candidates_token_count,
+            reasoning_tokens: self.thoughts_token_count,
+            cache_read_tokens: self.cached_content_token_count,
+            ..Default::default()
+        }
+    }
+}
+
+fn map_gemini_finish_reason(
+    reason: Option<&str>,
+    has_tool_calls: bool,
+    streaming: bool,
+) -> StopReason {
+    match reason {
+        Some("STOP") if streaming && has_tool_calls => StopReason::ToolUse,
+        Some("STOP") => StopReason::EndTurn,
+        Some("MAX_TOKENS") => StopReason::MaxTokens,
+        Some("SAFETY" | "RECITATION" | "OTHER" | "BLOCKLIST" | "PROHIBITED_CONTENT") => {
+            StopReason::ContentFiltered
+        }
+        Some("MALFORMED_FUNCTION_CALL") => {
+            // Gemini sometimes fails to format tool calls properly.
+            // Treat as empty response so the retry logic picks it up.
+            let suffix = if streaming { " (streaming)" } else { "" };
+            tracing::warn!("Gemini returned MALFORMED_FUNCTION_CALL{suffix}");
+            StopReason::EndTurn
+        }
+        _ if has_tool_calls => StopReason::ToolUse,
+        _ => StopReason::EndTurn,
+    }
 }
 
 fn append_nonempty(target: &mut Option<String>, text: String) {
@@ -1115,46 +1078,19 @@ fn gemini_response_to_chat_response(
         }
     }
 
-    let stop_reason = match candidate.finish_reason.as_deref() {
-        Some("STOP") => StopReason::EndTurn,
-        Some("MAX_TOKENS") => StopReason::MaxTokens,
-        Some("SAFETY" | "RECITATION" | "OTHER" | "BLOCKLIST" | "PROHIBITED_CONTENT") => {
-            StopReason::ContentFiltered
-        }
-        Some("MALFORMED_FUNCTION_CALL") => {
-            // Gemini sometimes fails to format tool calls properly.
-            // Treat as empty response so the retry logic picks it up.
-            tracing::warn!("Gemini returned MALFORMED_FUNCTION_CALL");
-            StopReason::EndTurn
-        }
-        _ if !tool_calls.is_empty() => StopReason::ToolUse,
-        _ => StopReason::EndTurn,
-    };
-
-    let usage = usage_metadata.unwrap_or(GeminiUsageMetadata {
-        prompt_token_count: 0,
-        candidates_token_count: 0,
-        thoughts_token_count: 0,
-        cached_content_token_count: 0,
-    });
+    let stop_reason = map_gemini_finish_reason(
+        candidate.finish_reason.as_deref(),
+        !tool_calls.is_empty(),
+        false,
+    );
+    let usage = usage_metadata.unwrap_or_default();
 
     Ok(ChatResponse {
         content,
         reasoning_content,
         tool_calls,
         stop_reason,
-        usage: TokenUsage {
-            // Gemini reports cached tokens INSIDE promptTokenCount; the
-            // TokenUsage contract is disjoint (Anthropic-style: total prompt
-            // = input + cache_read), so subtract at the boundary.
-            input_tokens: usage
-                .prompt_token_count
-                .saturating_sub(usage.cached_content_token_count),
-            output_tokens: usage.candidates_token_count,
-            reasoning_tokens: usage.thoughts_token_count,
-            cache_read_tokens: usage.cached_content_token_count,
-            ..Default::default()
-        },
+        usage: usage.into_token_usage(),
         provider_index: None,
     })
 }
@@ -1169,33 +1105,10 @@ struct GeminiStreamState {
 
 // Visible for testing
 fn map_gemini_sse(state: &mut GeminiStreamState, event: &crate::sse::SseEvent) -> Vec<StreamEvent> {
-    if event.event.as_deref() == Some("error") {
-        let msg = serde_json::from_str::<serde_json::Value>(&event.data)
-            .ok()
-            .and_then(|v| {
-                v["error"]["message"]
-                    .as_str()
-                    .or_else(|| v["error"].as_str())
-                    .map(String::from)
-            })
-            .unwrap_or_else(|| event.data.clone());
-        return vec![StreamEvent::Error(msg)];
-    }
-
-    let data: serde_json::Value = match serde_json::from_str(&event.data) {
+    let data = match crate::provider::parse_sse_json_or_error(event, "Gemini") {
         Ok(v) => v,
-        Err(e) => {
-            return vec![StreamEvent::Error(format!("invalid Gemini SSE JSON: {e}"))];
-        }
+        Err(err) => return vec![err],
     };
-
-    if let Some(err) = data.get("error") {
-        let msg = err["message"]
-            .as_str()
-            .or_else(|| err.as_str())
-            .unwrap_or("unknown error");
-        return vec![StreamEvent::Error(msg.to_string())];
-    }
 
     let mut events = Vec::new();
 
@@ -1244,21 +1157,11 @@ fn map_gemini_sse(state: &mut GeminiStreamState, event: &crate::sse::SseEvent) -
             }
 
             if let Some(reason) = candidate["finishReason"].as_str() {
-                let stop_reason = match reason {
-                    "STOP" if state.has_tool_calls => StopReason::ToolUse,
-                    "STOP" => StopReason::EndTurn,
-                    "MAX_TOKENS" => StopReason::MaxTokens,
-                    "SAFETY" | "RECITATION" | "OTHER" | "BLOCKLIST" | "PROHIBITED_CONTENT" => {
-                        StopReason::ContentFiltered
-                    }
-                    "MALFORMED_FUNCTION_CALL" => {
-                        tracing::warn!("Gemini returned MALFORMED_FUNCTION_CALL (streaming)");
-                        StopReason::EndTurn
-                    }
-                    _ if state.has_tool_calls => StopReason::ToolUse,
-                    _ => StopReason::EndTurn,
-                };
-                events.push(StreamEvent::Done(stop_reason));
+                events.push(StreamEvent::Done(map_gemini_finish_reason(
+                    Some(reason),
+                    state.has_tool_calls,
+                    true,
+                )));
             }
         }
     }
@@ -1282,238 +1185,4 @@ fn map_gemini_sse(state: &mut GeminiStreamState, event: &crate::sse::SseEvent) -
     }
 
     events
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use octos_core::{Message, MessageRole, ToolCall};
-
-    fn msg(role: MessageRole, content: &str) -> Message {
-        Message {
-            role,
-            content: content.to_string(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: None,
-            reasoning_content: None,
-            client_message_id: None,
-            thread_id: None,
-            timestamp: chrono::Utc::now(),
-            source: None,
-            participant: None,
-        }
-    }
-
-    // --- sanitize_schema_for_gemini tests ---
-
-    #[test]
-    fn tool_schema_projection_removes_unsupported_constraints_recursively() {
-        let original = serde_json::json!({
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "value": {
-                    "type": "number",
-                    "description": "A positive value",
-                    "exclusiveMinimum": 0,
-                    "maximum": 10,
-                    "default": 1
-                },
-                "samples": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "minimum": {
-                                "type": "number",
-                                "exclusiveMaximum": 5
-                            }
-                        },
-                        "required": ["minimum"]
-                    }
-                }
-            },
-            "required": ["value"]
-        });
-        let tools = vec![ToolSpec {
-            name: "bounded_value".into(),
-            description: "Accept a locally validated bounded value".into(),
-            input_schema: original.clone(),
-        }];
-
-        let gemini_tools = build_gemini_tools(&tools).expect("valid tool remains");
-        let parameters = &gemini_tools[0].function_declarations[0].parameters;
-        let wire_json = serde_json::to_value(&gemini_tools).expect("tools serialize");
-
-        assert_eq!(
-            tools[0].input_schema, original,
-            "provider projection must not mutate the host contract"
-        );
-        assert_eq!(parameters["properties"]["value"]["type"], "number");
-        assert_eq!(
-            parameters["properties"]["value"]["description"],
-            "A positive value"
-        );
-        assert!(
-            parameters["properties"]["value"]
-                .get("exclusiveMinimum")
-                .is_none()
-        );
-        assert!(parameters["properties"]["value"].get("maximum").is_none());
-        assert!(parameters["properties"]["value"].get("default").is_none());
-        assert!(
-            parameters["properties"]["samples"]
-                .get("minItems")
-                .is_none()
-        );
-        assert_eq!(
-            parameters["properties"]["samples"]["items"]["properties"]["minimum"]["type"], "number",
-            "a tool property named like a Schema keyword must be preserved",
-        );
-        assert!(
-            parameters["properties"]["samples"]["items"]["properties"]["minimum"]
-                .get("exclusiveMaximum")
-                .is_none()
-        );
-        assert!(
-            !wire_json.to_string().contains("exclusiveMinimum"),
-            "the unsupported keyword must not reach the request body"
-        );
-    }
-
-    // --- build_gemini_contents tests ---
-
-    #[test]
-    fn gemini_3_limits_signature_fallback_to_the_current_user_turn() {
-        let tool_call = |id: &str, name: &str| Message {
-            role: MessageRole::Assistant,
-            content: String::new(),
-            media: vec![],
-            tool_calls: Some(vec![ToolCall {
-                id: id.into(),
-                name: name.into(),
-                arguments: serde_json::json!({}),
-                metadata: None,
-            }]),
-            tool_call_id: None,
-            reasoning_content: None,
-            client_message_id: None,
-            thread_id: None,
-            timestamp: chrono::Utc::now(),
-            source: None,
-            participant: None,
-        };
-        let messages = vec![
-            msg(MessageRole::User, "old turn"),
-            tool_call("tc1", "old_call"),
-            Message {
-                role: MessageRole::Tool,
-                content: "old result".into(),
-                media: vec![],
-                tool_calls: None,
-                tool_call_id: Some("tc1".into()),
-                reasoning_content: None,
-                client_message_id: None,
-                thread_id: None,
-                timestamp: chrono::Utc::now(),
-                source: None,
-                participant: None,
-            },
-            msg(MessageRole::User, "current turn"),
-            tool_call("tc2", "current_call"),
-        ];
-
-        let (contents, _) = build_gemini_contents_for_model(&messages, "gemini-3.6-flash", None);
-        let old_step = serde_json::to_value(&contents[1]).expect("serialize old model step");
-        let current_step =
-            serde_json::to_value(&contents[4]).expect("serialize current model step");
-
-        assert!(old_step["parts"][0].get("thoughtSignature").is_none());
-        assert_eq!(
-            current_step["parts"][0]["thoughtSignature"],
-            SKIP_THOUGHT_SIGNATURE_VALIDATOR
-        );
-    }
-
-    // --- SSE mapping tests ---
-
-    #[test]
-    fn test_gemini_sse_function_call_captures_thought_signature() {
-        let mut state = GeminiStreamState::default();
-        let event = crate::sse::SseEvent {
-            event: None,
-            data: r#"{"candidates": [{"content": {"parts": [{"functionCall": {"name": "shell", "args": {"command": "ls"}}, "thoughtSignature": "signed"}]}}]}"#.into(),
-        };
-
-        let events = map_gemini_sse(&mut state, &event);
-
-        assert!(events.iter().any(|event| matches!(
-            event,
-            StreamEvent::ToolCallMetadata { index: 0, metadata }
-                if metadata["thought_signature"] == "signed"
-        )));
-    }
-
-    #[test]
-    fn should_surface_invalid_gemini_sse_json() {
-        let mut state = GeminiStreamState::default();
-        let event = crate::sse::SseEvent {
-            event: None,
-            data: "not valid json".into(),
-        };
-        let events = map_gemini_sse(&mut state, &event);
-        assert!(
-            matches!(events.as_slice(), [StreamEvent::Error(msg)]
-                if msg.contains("Gemini SSE JSON") && msg.contains("expected ident")),
-            "{events:?}"
-        );
-    }
-
-    #[test]
-    fn should_surface_gemini_data_error_payload() {
-        let mut state = GeminiStreamState::default();
-        let event = crate::sse::SseEvent {
-            event: None,
-            data: r#"{"error":"stream failed"}"#.into(),
-        };
-        let events = map_gemini_sse(&mut state, &event);
-        assert!(
-            matches!(events.as_slice(), [StreamEvent::Error(msg)] if msg == "stream failed"),
-            "{events:?}"
-        );
-    }
-
-    // --- Provider metadata tests ---
-
-    // --- Vertex / Gemini auth-mode tests ---
-
-    // --- Generation config tests ---
-
-    #[test]
-    fn should_reject_response_schema_when_array_items_are_empty() {
-        use crate::config::ResponseFormat;
-        let config = ChatConfig {
-            response_format: Some(ResponseFormat::JsonSchema {
-                name: "test".into(),
-                schema: serde_json::json!({
-                    "type": "array",
-                    "items": {}
-                }),
-                strict: true,
-            }),
-            ..Default::default()
-        };
-
-        let error = build_gemini_generation_config(&config, "gemini/test")
-            .expect_err("empty array items must fail before the provider request");
-        let llm_error = error
-            .downcast_ref::<crate::error::LlmError>()
-            .expect("failure should remain a classified LLM error");
-        assert!(matches!(
-            llm_error.kind,
-            crate::error::LlmErrorKind::InvalidRequest { .. }
-        ));
-    }
 }

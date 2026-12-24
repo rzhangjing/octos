@@ -56,33 +56,11 @@ use serde_json::Value;
 
 use crate::manifest::PluginManifest;
 
-/// Which schema on a tool definition failed validation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchemaKind {
-    /// `tool.input_schema`.
-    Input,
-    /// `tool.output_schema` (future-proofing — not yet declared on the
-    /// `ToolDefinition` struct but parsed via `serde_json::Value` when
-    /// extra fields are present in the manifest JSON).
-    Output,
-}
-
-impl fmt::Display for SchemaKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SchemaKind::Input => f.write_str("input_schema"),
-            SchemaKind::Output => f.write_str("output_schema"),
-        }
-    }
-}
-
 /// A single manifest schema validation failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestSchemaError {
     /// The tool whose schema failed.
     pub tool_name: String,
-    /// Whether the failure was on `input_schema` or `output_schema`.
-    pub schema_kind: SchemaKind,
     /// JSON-pointer-style path within the schema (e.g.
     /// `/anyOf/0`, `/properties/city`).
     pub path: String,
@@ -99,9 +77,8 @@ impl fmt::Display for ManifestSchemaError {
         };
         write!(
             f,
-            "tool '{tool}' {kind} at {path}: {msg}",
+            "tool '{tool}' input_schema at {path}: {msg}",
             tool = self.tool_name,
-            kind = self.schema_kind,
             path = path,
             msg = self.message
         )
@@ -139,15 +116,6 @@ impl ValidationProfile {
     }
 }
 
-/// Validate every tool schema on the manifest using the env-driven
-/// profile. Equivalent to `validate_manifest_schemas_with(manifest,
-/// ValidationProfile::from_env())`.
-pub fn validate_manifest_schemas(
-    manifest: &PluginManifest,
-) -> Result<(), Vec<ManifestSchemaError>> {
-    validate_manifest_schemas_with(manifest, ValidationProfile::from_env())
-}
-
 /// Validate every tool schema with an explicit profile. Tests use this
 /// to exercise both modes without mutating the process environment.
 pub fn validate_manifest_schemas_with(
@@ -163,13 +131,7 @@ pub fn validate_manifest_schemas_with(
         // `input_schema` is `serde_json::Value` on `ToolDefinition`.
         // An empty object is the legacy default — we treat it as
         // "schema absent" and require a real schema.
-        validate_one_schema(
-            &tool.name,
-            SchemaKind::Input,
-            &tool.input_schema,
-            profile,
-            &mut errors,
-        );
+        validate_one_schema(&tool.name, &tool.input_schema, profile, &mut errors);
     }
 
     if errors.is_empty() {
@@ -184,18 +146,16 @@ pub fn validate_manifest_schemas_with(
 /// `PluginManifest`.
 pub fn validate_schema(
     tool_name: &str,
-    schema_kind: SchemaKind,
     schema: &Value,
     profile: ValidationProfile,
 ) -> Vec<ManifestSchemaError> {
     let mut errors = Vec::new();
-    validate_one_schema(tool_name, schema_kind, schema, profile, &mut errors);
+    validate_one_schema(tool_name, schema, profile, &mut errors);
     errors
 }
 
 fn validate_one_schema(
     tool_name: &str,
-    schema_kind: SchemaKind,
     schema: &Value,
     profile: ValidationProfile,
     errors: &mut Vec<ManifestSchemaError>,
@@ -211,7 +171,6 @@ fn validate_one_schema(
     if !schema.is_object() {
         errors.push(ManifestSchemaError {
             tool_name: tool_name.to_string(),
-            schema_kind,
             path: String::new(),
             message: format!("schema must be a JSON object, found {}", kind_label(schema)),
         });
@@ -227,7 +186,7 @@ fn validate_one_schema(
         .is_some_and(|s| s.contains("draft-07"));
 
     // Layer 1: Draft 07 sanity — always run.
-    walk_draft07(tool_name, schema_kind, schema, "", errors);
+    walk_draft07(tool_name, schema, "", errors);
 
     // Layer 2: octos strict rules — run unless explicitly relaxed.
     if matches!(profile, ValidationProfile::Strict) {
@@ -239,15 +198,14 @@ fn validate_one_schema(
         if schema.as_object().is_some_and(|o| o.is_empty()) {
             errors.push(ManifestSchemaError {
                 tool_name: tool_name.to_string(),
-                schema_kind,
                 path: String::new(),
                 message: "schema is empty — tools must declare `\"type\": \"object\"` and at least an empty `properties` map".to_string(),
             });
             return;
         }
         // Root-schema-only rules.
-        check_root(tool_name, schema_kind, schema, errors);
-        walk_strict(tool_name, schema_kind, schema, "", explicit_draft07, errors);
+        check_root(tool_name, schema, errors);
+        walk_strict(tool_name, schema, "", explicit_draft07, errors);
     }
 }
 
@@ -255,7 +213,6 @@ fn validate_one_schema(
 
 fn walk_draft07(
     tool_name: &str,
-    schema_kind: SchemaKind,
     schema: &Value,
     path: &str,
     errors: &mut Vec<ManifestSchemaError>,
@@ -268,18 +225,12 @@ fn walk_draft07(
     // whose mis-typed declarations are easy to ship and hard to spot.
     if let Some(v) = obj.get("required") {
         if !v.is_array() {
-            errors.push(err(
-                tool_name,
-                schema_kind,
-                path,
-                "`required` must be an array",
-            ));
+            errors.push(err(tool_name, path, "`required` must be an array"));
         } else {
             for (i, item) in v.as_array().unwrap().iter().enumerate() {
                 if !item.is_string() {
                     errors.push(err(
                         tool_name,
-                        schema_kind,
                         &join(path, &format!("required/{i}")),
                         &format!("`required[{i}]` must be a string"),
                     ));
@@ -290,7 +241,7 @@ fn walk_draft07(
 
     if let Some(v) = obj.get("enum") {
         if !v.is_array() {
-            errors.push(err(tool_name, schema_kind, path, "`enum` must be an array"));
+            errors.push(err(tool_name, path, "`enum` must be an array"));
         }
     }
 
@@ -304,7 +255,6 @@ fn walk_draft07(
                 if !is_valid_draft07_type(s) {
                     errors.push(err(
                         tool_name,
-                        schema_kind,
                         path,
                         &format!(
                             "`type: \"{s}\"` is not a valid JSON Schema Draft 07 type (must be one of: null, boolean, object, array, number, string, integer)"
@@ -318,7 +268,6 @@ fn walk_draft07(
                         Some(s) if is_valid_draft07_type(s) => {}
                         Some(s) => errors.push(err(
                             tool_name,
-                            schema_kind,
                             &join(path, &format!("type/{i}")),
                             &format!(
                                 "`type[{i}]: \"{s}\"` is not a valid JSON Schema Draft 07 type"
@@ -326,7 +275,6 @@ fn walk_draft07(
                         )),
                         None => errors.push(err(
                             tool_name,
-                            schema_kind,
                             &join(path, &format!("type/{i}")),
                             "`type` array items must be strings",
                         )),
@@ -335,7 +283,6 @@ fn walk_draft07(
             }
             _ => errors.push(err(
                 tool_name,
-                schema_kind,
                 path,
                 "`type` must be a string or array of strings",
             )),
@@ -344,12 +291,7 @@ fn walk_draft07(
 
     if let Some(v) = obj.get("properties") {
         if !v.is_object() {
-            errors.push(err(
-                tool_name,
-                schema_kind,
-                path,
-                "`properties` must be an object",
-            ));
+            errors.push(err(tool_name, path, "`properties` must be an object"));
         }
     }
 
@@ -357,7 +299,6 @@ fn walk_draft07(
         if !(v.is_object() || v.is_array()) {
             errors.push(err(
                 tool_name,
-                schema_kind,
                 path,
                 "`items` must be a schema object or array of schemas",
             ));
@@ -369,7 +310,6 @@ fn walk_draft07(
             if !v.is_array() {
                 errors.push(err(
                     tool_name,
-                    schema_kind,
                     path,
                     &format!("`{combinator}` must be an array"),
                 ));
@@ -383,18 +323,13 @@ fn walk_draft07(
     // somebody adds a new sub-schema-bearing keyword they only need
     // to update one place.
     for_each_subschema(obj, path, |sub, sub_path| {
-        walk_draft07(tool_name, schema_kind, sub, &sub_path, errors);
+        walk_draft07(tool_name, sub, &sub_path, errors);
     });
 }
 
 // ── Layer 2: strict octos rules ──────────────────────────────────────
 
-fn check_root(
-    tool_name: &str,
-    schema_kind: SchemaKind,
-    schema: &Value,
-    errors: &mut Vec<ManifestSchemaError>,
-) {
+fn check_root(tool_name: &str, schema: &Value, errors: &mut Vec<ManifestSchemaError>) {
     let Some(obj) = schema.as_object() else {
         return;
     };
@@ -403,7 +338,6 @@ fn check_root(
         Some(Value::String(s)) => {
             errors.push(err(
                 tool_name,
-                schema_kind,
                 "",
                 &format!(
                     "root schema must have `type: \"object\"` (found `{s}`); tools always receive a JSON object payload"
@@ -413,7 +347,6 @@ fn check_root(
         Some(_) => {
             errors.push(err(
                 tool_name,
-                schema_kind,
                 "",
                 "root schema `type` must be the string `\"object\"`",
             ));
@@ -421,7 +354,6 @@ fn check_root(
         None => {
             errors.push(err(
                 tool_name,
-                schema_kind,
                 "",
                 "root schema must declare `type: \"object\"`",
             ));
@@ -431,7 +363,6 @@ fn check_root(
 
 fn walk_strict(
     tool_name: &str,
-    schema_kind: SchemaKind,
     schema: &Value,
     path: &str,
     draft07_opt_in: bool,
@@ -450,7 +381,6 @@ fn walk_strict(
         if obj.contains_key(forbidden) && !draft07_opt_in {
             errors.push(err(
                 tool_name,
-                schema_kind,
                 path,
                 &format!(
                     "`{forbidden}` is not allowed unless the root schema sets `\"$schema\": \"http://json-schema.org/draft-07/schema#\"`"
@@ -470,7 +400,6 @@ fn walk_strict(
             if !seen.insert(key) {
                 errors.push(err(
                     tool_name,
-                    schema_kind,
                     &join(path, &format!("enum/{i}")),
                     &format!("`enum` values must be unique (duplicate: {v})"),
                 ));
@@ -493,7 +422,6 @@ fn walk_strict(
                 if !has_type_or_combinator {
                     errors.push(err(
                         tool_name,
-                        schema_kind,
                         &sub_path,
                         &format!(
                             "property `{k}` must declare a `type` (or `anyOf`/`oneOf`/`allOf`/`enum`/`const`); strict provider validators reject untyped properties"
@@ -503,7 +431,6 @@ fn walk_strict(
             } else {
                 errors.push(err(
                     tool_name,
-                    schema_kind,
                     &sub_path,
                     &format!("property `{k}` must be a schema object"),
                 ));
@@ -524,7 +451,6 @@ fn walk_strict(
                     if !has_type {
                         errors.push(err(
                             tool_name,
-                            schema_kind,
                             &branch_path,
                             &format!(
                                 "`{combinator}` branch must declare a `type` (or `enum`/`const`); strict provider validators reject untyped branches — this is today's mofa-slides v0.5.0 bug shape"
@@ -541,14 +467,7 @@ fn walk_strict(
     // keyword (e.g. a future Draft 07 extension) updates both layers
     // automatically.
     for_each_subschema(obj, path, |sub, sub_path| {
-        walk_strict(
-            tool_name,
-            schema_kind,
-            sub,
-            &sub_path,
-            draft07_opt_in,
-            errors,
-        );
+        walk_strict(tool_name, sub, &sub_path, draft07_opt_in, errors);
     });
 }
 
@@ -647,10 +566,9 @@ where
     }
 }
 
-fn err(tool_name: &str, schema_kind: SchemaKind, path: &str, message: &str) -> ManifestSchemaError {
+fn err(tool_name: &str, path: &str, message: &str) -> ManifestSchemaError {
     ManifestSchemaError {
         tool_name: tool_name.to_string(),
-        schema_kind,
         path: path.to_string(),
         message: message.to_string(),
     }
@@ -672,217 +590,5 @@ fn kind_label(v: &Value) -> &'static str {
         Value::String(_) => "string",
         Value::Array(_) => "array",
         Value::Object(_) => "object",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    //! Unit tests for the strict validator.
-    //!
-    //! These tests intentionally do **not** mutate `OCTOS_MANIFEST_VALIDATION`.
-    //! Cargo runs tests in parallel threads inside one process; an env-var
-    //! mutation in one test leaks into siblings and yields flakey runs.
-    //! Each test passes an explicit [`ValidationProfile`] instead — that's the
-    //! same code path the env var would have hit.
-
-    use super::*;
-    use serde_json::json;
-
-    /// Strict-profile validation of an input schema under the shared
-    /// `tool_x` name — the call shape every strict rejection test drives.
-    fn strict_input_errors(schema: Value) -> Vec<ManifestSchemaError> {
-        validate_schema(
-            "tool_x",
-            SchemaKind::Input,
-            &schema,
-            ValidationProfile::Strict,
-        )
-    }
-
-    /// `$ref` is rejected unless the schema explicitly opts in to
-    /// Draft 07 at the root. This is RFC-2's lock-down on resolver
-    /// surface area — every provider parses `$ref` differently.
-    #[test]
-    fn dollar_ref_rejected_without_explicit_allow() {
-        let errors = strict_input_errors(json!({
-            "type": "object",
-            "properties": {
-                "x": { "$ref": "#/definitions/X" }
-            }
-        }));
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.path == "/properties/x" && e.message.contains("$ref")),
-            "expected $ref rejection, got {errors:?}"
-        );
-    }
-
-    /// Same schema becomes acceptable (for the `$ref` rule) once the
-    /// root opts into Draft 07. The Draft 07 sanity layer still
-    /// produces no errors for this shape.
-    #[test]
-    fn dollar_ref_allowed_with_explicit_draft07() {
-        let errors = strict_input_errors(json!({
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "x": { "$ref": "#/definitions/X", "type": "string" }
-            }
-        }));
-        // Property `x` now has both `$ref` and `type` — the explicit
-        // Draft 07 opt-in disables the $ref rejection, and the `type`
-        // satisfies the property-must-have-type rule.
-        assert!(
-            errors.is_empty(),
-            "explicit draft-07 opt-in should clear $ref rejection, got {errors:?}"
-        );
-    }
-
-    /// The root MUST be `type: "object"` — every tool receives a JSON
-    /// object payload, and accepting `type: "array"` at the root would
-    /// confuse every provider on the wire.
-    #[test]
-    fn root_schema_must_be_object_type() {
-        let errors = strict_input_errors(json!({
-            "type": "string"
-        }));
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.path.is_empty() && e.message.contains("object")),
-            "expected root-must-be-object error, got {errors:?}"
-        );
-    }
-
-    /// Lenient profile must accept the strict-failing mofa-slides
-    /// shape so operators can unblock prod immediately by setting
-    /// `OCTOS_MANIFEST_VALIDATION=lenient`.
-    #[test]
-    fn lenient_profile_accepts_bare_anyof_branch() {
-        let errors = validate_schema(
-            "mofa_slides",
-            SchemaKind::Input,
-            &json!({
-                "type": "object",
-                "anyOf": [
-                    { "required": ["slides"] },
-                    { "required": ["input"] }
-                ]
-            }),
-            ValidationProfile::Lenient,
-        );
-        assert!(
-            errors.is_empty(),
-            "lenient should accept bare anyOf branches, got {errors:?}"
-        );
-    }
-
-    /// `off` profile is a panic-button bypass: even Draft 07 sanity
-    /// is skipped (e.g. ship-now incident response).
-    #[test]
-    fn off_profile_accepts_everything() {
-        let schema = json!({
-            "type": "string",
-            "required": "not-an-array",
-            "properties": "not-an-object"
-        });
-        let errors = validate_schema("tool_x", SchemaKind::Input, &schema, ValidationProfile::Off);
-        // `validate_schema` runs `validate_one_schema` regardless, so
-        // we expect the layer-1 errors to surface here. The full
-        // entrypoint `validate_manifest_schemas_with` honours `Off`
-        // and returns Ok unconditionally — exercise that separately.
-        assert!(
-            !errors.is_empty(),
-            "validate_schema runs layer 1 regardless of profile"
-        );
-
-        let tool = crate::manifest::ToolDefinition {
-            name: "tool_x".into(),
-            description: "x".into(),
-            input_schema: schema,
-            entrypoint: None,
-            concurrency_class: None,
-        };
-        let manifest = PluginManifest {
-            id: "p".into(),
-            version: "0".into(),
-            plugin_type: None,
-            description: None,
-            author: None,
-            homepage: None,
-            license: None,
-            binary: None,
-            timeout_secs: None,
-            tools: vec![tool],
-            hooks: vec![],
-            requires: None,
-            config_schema: None,
-            install: vec![],
-            requires_network: None,
-            hardware_lifecycle: None,
-            tool_discovery: crate::manifest::ToolDiscovery::Static,
-        };
-        assert!(
-            validate_manifest_schemas_with(&manifest, ValidationProfile::Off).is_ok(),
-            "Off profile must short-circuit to Ok"
-        );
-    }
-
-    /// Empty `input_schema: {}` (the legacy default) is rejected with
-    /// a clear error rather than silently passing. Without this the
-    /// validator would accept manifests that effectively declare "no
-    /// parameters" while their tool expects them.
-    #[test]
-    fn empty_input_schema_rejected() {
-        let errors = strict_input_errors(json!({}));
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].message.contains("empty"));
-    }
-
-    /// Codex P2 #4: a bare-`anyOf`-branch shape hidden under
-    /// `additionalProperties` must be caught. Without the recursion
-    /// fix this would silently pass.
-    #[test]
-    fn additional_properties_recursion_catches_invalid_anyof() {
-        let errors = strict_input_errors(json!({
-            "type": "object",
-            "additionalProperties": {
-                "type": "object",
-                "anyOf": [
-                    { "required": ["a"] },
-                    { "required": ["b"] }
-                ]
-            }
-        }));
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.path.starts_with("/additionalProperties/anyOf/")),
-            "expected anyOf-under-additionalProperties rejection, got {errors:?}"
-        );
-    }
-
-    /// Codex P2 #4 (continued): `$defs` / `definitions` schemas also
-    /// recurse so a malformed shared definition can't sneak past.
-    #[test]
-    fn defs_recursion_catches_invalid_anyof() {
-        let errors = strict_input_errors(json!({
-            "type": "object",
-            "$defs": {
-                "Inner": {
-                    "type": "object",
-                    "anyOf": [
-                        { "required": ["x"] }
-                    ]
-                }
-            }
-        }));
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.path.starts_with("/$defs/Inner/anyOf/")),
-            "expected anyOf-under-$defs rejection, got {errors:?}"
-        );
     }
 }

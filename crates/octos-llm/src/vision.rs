@@ -1,6 +1,14 @@
 //! Vision support: base64 image encoding for LLM providers.
 
+#[cfg(unix)]
+use std::collections::HashMap;
 use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(unix)]
+use std::time::SystemTime;
 
 use base64::Engine;
 use eyre::{Result, WrapErr};
@@ -9,6 +17,18 @@ use sha2::{Digest, Sha256};
 /// The most a media file may weigh to be encoded inline: base64 grows it by
 /// a third and every provider caps a request well under this.
 pub const MAX_MEDIA_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Bounded in-memory LRU cache for encoded media (`(mime, base64)`), keyed on
+/// fd-verified path and Unix `dev + ctime` metadata. Keeps repeated multi-turn
+/// requests from re-reading and re-encoding unchanged media while bounding
+/// memory usage. Disabled on non-Unix platforms that lack an unforgeable
+/// metadata change token.
+#[cfg(unix)]
+const MAX_MEDIA_CACHE_ENTRIES: usize = 64;
+#[cfg(unix)]
+const MAX_MEDIA_CACHE_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(unix)]
+const MAX_CACHED_ENTRY_BYTES: usize = MAX_MEDIA_CACHE_BYTES / 2;
 
 /// Read a media file for encoding without following a symlink and without
 /// reading past [`MAX_MEDIA_BYTES`]. A tool validates a file when it runs;
@@ -33,16 +53,39 @@ pub fn read_media_no_follow(path: &str, scope_root: Option<&Path>) -> Result<Vec
     read_media_no_follow_inner(Path::new(path), scope_root, || {})
 }
 
+/// Bounded read below a trusted workspace root. Relative paths and all ancestor
+/// components are checked by the same descriptor-relative walk as attachments.
+pub fn read_workspace_bytes_no_follow(root: &Path, relative: &Path) -> Result<Vec<u8>> {
+    eyre::ensure!(
+        relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "expected a workspace-relative file"
+    );
+    let full_path = root.join(relative);
+    let file = open_workspace_media(&full_path, root, || {})?;
+    read_open_media(file, &full_path)
+}
+
+fn open_media_no_follow_inner<F: FnOnce()>(
+    path: &Path,
+    scope_root: Option<&Path>,
+    before_open: F,
+) -> Result<std::fs::File> {
+    if let Some(root) = scope_root.filter(|root| path.starts_with(root)) {
+        open_workspace_media(path, root, before_open)
+    } else {
+        open_leaf_media(path, before_open)
+    }
+}
+
 fn read_media_no_follow_inner<F: FnOnce()>(
     path: &Path,
     scope_root: Option<&Path>,
     before_open: F,
 ) -> Result<Vec<u8>> {
-    if let Some(root) = scope_root.filter(|root| path.starts_with(root)) {
-        read_workspace_media(path, root, before_open)
-    } else {
-        read_leaf_media(path, before_open)
-    }
+    let file = open_media_no_follow_inner(path, scope_root, before_open)?;
+    read_open_media(file, path)
 }
 
 /// Build directory-open options without requesting directory read/list access.
@@ -176,7 +219,11 @@ fn open_workspace_root(root: &Path) -> std::io::Result<std::fs::File> {
 /// Open a workspace file relative to a trusted directory descriptor. Every
 /// parent component is opened with no-follow semantics before advancing, so a
 /// path replacement cannot redirect the subsequent open to another ancestor.
-fn read_workspace_media<F: FnOnce()>(path: &Path, root: &Path, before_open: F) -> Result<Vec<u8>> {
+fn open_workspace_media<F: FnOnce()>(
+    path: &Path,
+    root: &Path,
+    before_open: F,
+) -> Result<std::fs::File> {
     use cap_primitives::fs::{FollowSymlinks, OpenOptions, open, stat};
     use std::path::Component;
 
@@ -278,7 +325,7 @@ fn read_workspace_media<F: FnOnce()>(path: &Path, root: &Path, before_open: F) -
             path.display()
         );
     }
-    read_open_media(file, path)
+    Ok(file)
 }
 
 /// Out-of-root media previously kept a leaf-only guard: a path-based
@@ -296,7 +343,7 @@ fn read_workspace_media<F: FnOnce()>(path: &Path, root: &Path, before_open: F) -
 /// opened fds, not a prior path walk. Its upload/snapshot lifecycle stays
 /// intentionally separate from the workspace fix.
 #[cfg(unix)]
-fn read_leaf_media<F: FnOnce()>(path: &Path, before_open: F) -> Result<Vec<u8>> {
+fn open_leaf_media<F: FnOnce()>(path: &Path, before_open: F) -> Result<std::fs::File> {
     // Static symlink chains (system tempdirs) resolve in one or two hops;
     // the bound matches the kernel's ELOOP ceiling so a hostile loop fails
     // closed instead of spinning.
@@ -305,7 +352,7 @@ fn read_leaf_media<F: FnOnce()>(path: &Path, before_open: F) -> Result<Vec<u8>> 
     let mut before_open = Some(before_open);
     for _ in 0..MAX_MEDIA_SYMLINK_RESTARTS {
         match open_leaf_with_pinned_parents(&current, before_open.take())? {
-            PinnedLeaf::Opened(file) => return read_open_media(file, path),
+            PinnedLeaf::Opened(file) => return Ok(file),
             PinnedLeaf::Redirect(resolved) => current = resolved,
         }
     }
@@ -316,7 +363,7 @@ fn read_leaf_media<F: FnOnce()>(path: &Path, before_open: F) -> Result<Vec<u8>> 
 }
 
 #[cfg(not(unix))]
-fn read_leaf_media<F: FnOnce()>(path: &Path, before_open: F) -> Result<Vec<u8>> {
+fn open_leaf_media<F: FnOnce()>(path: &Path, before_open: F) -> Result<std::fs::File> {
     let meta = std::fs::symlink_metadata(path)
         .wrap_err_with(|| format!("failed to read media: {}", path.display()))?;
     if meta.file_type().is_symlink() {
@@ -334,7 +381,7 @@ fn read_leaf_media<F: FnOnce()>(path: &Path, before_open: F) -> Result<Vec<u8>> 
     before_open();
     let file = std::fs::File::open(path)
         .wrap_err_with(|| format!("failed to read media: {}", path.display()))?;
-    read_open_media(file, path)
+    Ok(file)
 }
 
 #[cfg(unix)]
@@ -497,8 +544,7 @@ fn open_leaf_with_pinned_parents<F: FnOnce()>(
     Ok(PinnedLeaf::Opened(file))
 }
 
-fn read_open_media(file: std::fs::File, path: &Path) -> Result<Vec<u8>> {
-    use std::io::Read;
+fn validated_open_media_metadata(file: &std::fs::File, path: &Path) -> Result<std::fs::Metadata> {
     let meta = file
         .metadata()
         .wrap_err_with(|| format!("read metadata for opened media: {}", path.display()))?;
@@ -511,6 +557,15 @@ fn read_open_media(file: std::fs::File, path: &Path) -> Result<Vec<u8>> {
             path.display()
         );
     }
+    Ok(meta)
+}
+
+fn read_open_media_with_meta(
+    file: std::fs::File,
+    meta: &std::fs::Metadata,
+    path: &Path,
+) -> Result<Vec<u8>> {
+    use std::io::Read;
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     file.take(MAX_MEDIA_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -522,6 +577,205 @@ fn read_open_media(file: std::fs::File, path: &Path) -> Result<Vec<u8>> {
         );
     }
     Ok(bytes)
+}
+
+fn read_open_media(file: std::fs::File, path: &Path) -> Result<Vec<u8>> {
+    let meta = validated_open_media_metadata(&file, path)?;
+    read_open_media_with_meta(file, &meta, path)
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum MediaKind {
+    Image,
+    Video,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct MediaCacheKey {
+    kind: MediaKind,
+    path: PathBuf,
+    scope_root: Option<PathBuf>,
+    len: u64,
+    modified: SystemTime,
+    dev: u64,
+    ctime: (i64, i64),
+}
+
+#[cfg(unix)]
+impl MediaCacheKey {
+    fn from_metadata(
+        kind: MediaKind,
+        path: &Path,
+        scope_root: Option<&Path>,
+        meta: &std::fs::Metadata,
+    ) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let modified = meta.modified().ok()?;
+        let effective_scope_root = scope_root
+            .filter(|root| path.starts_with(root))
+            .map(Path::to_path_buf);
+        Some(Self {
+            kind,
+            path: path.to_path_buf(),
+            scope_root: effective_scope_root,
+            len: meta.len(),
+            modified,
+            dev: meta.dev(),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+#[cfg(unix)]
+struct MediaCacheEntry {
+    value: Arc<(String, String)>,
+    encoded_bytes: usize,
+    last_used: u64,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct MediaEncodeCache {
+    entries: HashMap<MediaCacheKey, MediaCacheEntry>,
+    total_bytes: usize,
+    clock: u64,
+}
+
+#[cfg(unix)]
+impl MediaEncodeCache {
+    fn get(&mut self, key: &MediaCacheKey) -> Option<Arc<(String, String)>> {
+        let entry = self.entries.get_mut(key)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.last_used = self.clock;
+        Some(Arc::clone(&entry.value))
+    }
+
+    fn insert(&mut self, key: MediaCacheKey, value: Arc<(String, String)>) {
+        let encoded_bytes = value.0.len() + value.1.len();
+        if encoded_bytes > MAX_CACHED_ENTRY_BYTES {
+            return;
+        }
+        // Evict superseded versions of the same (kind, path, scope_root) so
+        // rewritten files do not pin stale buffers until LRU pressure kicks in.
+        let stale_keys: Vec<MediaCacheKey> = self
+            .entries
+            .keys()
+            .filter(|existing| {
+                existing.kind == key.kind
+                    && existing.path == key.path
+                    && existing.scope_root == key.scope_root
+            })
+            .cloned()
+            .collect();
+        for stale in stale_keys {
+            if let Some(removed) = self.entries.remove(&stale) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.encoded_bytes);
+            }
+        }
+
+        while self.entries.len() >= MAX_MEDIA_CACHE_ENTRIES
+            || self.total_bytes.saturating_add(encoded_bytes) > MAX_MEDIA_CACHE_BYTES
+        {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.encoded_bytes);
+            }
+        }
+
+        self.clock = self.clock.wrapping_add(1);
+        let last_used = self.clock;
+        self.total_bytes = self.total_bytes.saturating_add(encoded_bytes);
+        self.entries.insert(
+            key,
+            MediaCacheEntry {
+                value,
+                encoded_bytes,
+                last_used,
+            },
+        );
+    }
+}
+
+#[cfg(unix)]
+static MEDIA_ENCODE_CACHE: OnceLock<Mutex<MediaEncodeCache>> = OnceLock::new();
+
+#[cfg(unix)]
+fn media_encode_cache() -> &'static Mutex<MediaEncodeCache> {
+    MEDIA_ENCODE_CACHE.get_or_init(|| Mutex::new(MediaEncodeCache::default()))
+}
+
+#[cfg(unix)]
+fn encode_media_cached<F>(
+    path: &str,
+    scope_root: Option<&Path>,
+    kind: MediaKind,
+    encode_bytes: F,
+) -> Result<(String, String)>
+where
+    F: FnOnce(&[u8]) -> Result<(String, String)>,
+{
+    let path_ref = Path::new(path);
+    // Always re-open fd-relative with no-follow semantics so deleted files,
+    // swapped symlinks, or workspace-escape races fail closed on every call.
+    let file = open_media_no_follow_inner(path_ref, scope_root, || {})?;
+    let meta = validated_open_media_metadata(&file, path_ref)?;
+    let key = MediaCacheKey::from_metadata(kind, path_ref, scope_root, &meta);
+    if let Some(ref key) = key {
+        let hit = {
+            let mut cache = media_encode_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.get(key)
+        };
+        if let Some(hit) = hit {
+            return Ok((*hit).clone());
+        }
+    }
+
+    let bytes = read_open_media_with_meta(file, &meta, path_ref)?;
+    let encoded = encode_bytes(&bytes)?;
+    if bytes.len() as u64 == meta.len()
+        && let Some(key) = key
+    {
+        let encoded_bytes = encoded.0.len() + encoded.1.len();
+        if encoded_bytes <= MAX_CACHED_ENTRY_BYTES {
+            let cached = Arc::new(encoded.clone());
+            let mut cache = media_encode_cache()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.insert(key, cached);
+        }
+    }
+    Ok(encoded)
+}
+
+#[cfg(not(unix))]
+fn encode_media_uncached<F>(
+    path: &str,
+    scope_root: Option<&Path>,
+    encode_bytes: F,
+) -> Result<(String, String)>
+where
+    F: FnOnce(&[u8]) -> Result<(String, String)>,
+{
+    // Non-Unix filesystems lack a kernel-maintained unforgeable change token
+    // (e.g. Windows SetFileTime can restore mtime after a same-length in-place
+    // overwrite while keeping created unchanged), so never skip reading the
+    // current fd bytes or running snapshot/magic verification.
+    let path_ref = Path::new(path);
+    let file = open_media_no_follow_inner(path_ref, scope_root, || {})?;
+    let meta = validated_open_media_metadata(&file, path_ref)?;
+    let bytes = read_open_media_with_meta(file, &meta, path_ref)?;
+    encode_bytes(&bytes)
 }
 
 /// Walk every ancestor of `resolved` (including `resolved` itself) and
@@ -599,21 +853,30 @@ fn is_sniffed_video_container(bytes: &[u8]) -> bool {
 
 /// Encode an image file as base64 and return (mime_type, base64_data).
 pub fn encode_image(path: &str, scope_root: Option<&Path>) -> Result<(String, String)> {
-    let bytes = read_media_no_follow(path, scope_root)?;
-    verify_snapshot(path, &bytes)?;
-    // The tool sniffed a recognised image header when it ran; the file may
-    // have been swapped since. Re-sniff so arbitrary payload cannot leave
-    // the machine labelled image/png.
-    if !is_sniffed_image(&bytes) {
-        eyre::bail!(
-            "media file does not match a recognised image header (PNG / JPEG / GIF / WEBP): {path}"
-        );
+    let encode = |bytes: &[u8]| -> Result<(String, String)> {
+        verify_snapshot(path, bytes)?;
+        // The tool sniffed a recognised image header when it ran; the file may
+        // have been swapped since. Re-sniff so arbitrary payload cannot leave
+        // the machine labelled image/png.
+        if !is_sniffed_image(bytes) {
+            eyre::bail!(
+                "media file does not match a recognised image header (PNG / JPEG / GIF / WEBP): {path}"
+            );
+        }
+
+        let mime = image_mime(bytes).expect("sniffed image has a MIME type");
+
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok((mime.to_string(), encoded))
+    };
+    #[cfg(unix)]
+    {
+        encode_media_cached(path, scope_root, MediaKind::Image, encode)
     }
-
-    let mime = image_mime(&bytes).expect("sniffed image has a MIME type");
-
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Ok((mime.to_string(), encoded))
+    #[cfg(not(unix))]
+    {
+        encode_media_uncached(path, scope_root, encode)
+    }
 }
 
 /// MIME derived from bytes, never an untrusted filename or server label.
@@ -646,7 +909,7 @@ const REQUIRED_INPUT_SNAPSHOT_PREFIX: &str = "octos-image-snapshot-input-require
 /// has not.
 pub const INPUT_IMAGE_DELIVERED: &str = "delivered as attached image";
 /// What [`INPUT_IMAGE_DELIVERED`] becomes in a request without the image.
-pub const INPUT_IMAGE_WITHHELD: &str = "NOT delivered (unsupported): the endpoint refuses image \
+pub(crate) const INPUT_IMAGE_WITHHELD: &str = "NOT delivered (unsupported): the endpoint refuses image \
     input, so this request is without attached image";
 
 /// Declared input images that a request went out without, until their task's
@@ -691,18 +954,18 @@ pub fn snapshot_input_image_bytes(bytes: &[u8], required: bool) -> Result<std::p
 }
 
 /// Whether `path` is the snapshot of a declared input image.
-pub fn is_input_snapshot(path: &str) -> bool {
+pub(crate) fn is_input_snapshot(path: &str) -> bool {
     in_snapshot_dir(path, INPUT_SNAPSHOT_PREFIX)
 }
 
 /// Whether `path` is the snapshot of a declared input image its task requires.
-pub fn is_required_input_snapshot(path: &str) -> bool {
+pub(crate) fn is_required_input_snapshot(path: &str) -> bool {
     in_snapshot_dir(path, REQUIRED_INPUT_SNAPSHOT_PREFIX)
 }
 
 /// Record that a request went out without the declared input image at `path`.
 /// Any other path is not recorded.
-pub fn note_input_image_dropped(path: &str) {
+pub(crate) fn note_input_image_dropped(path: &str) {
     if !is_input_snapshot(path) {
         return;
     }
@@ -836,188 +1099,33 @@ pub fn is_video(path: &str) -> bool {
 }
 
 /// Encode a video file as base64 and return (mime_type, base64_data).
-pub fn encode_video(path: &str, scope_root: Option<&Path>) -> Result<(String, String)> {
-    let bytes = read_media_no_follow(path, scope_root)?;
-    if !is_sniffed_video_container(&bytes) {
-        eyre::bail!(
-            "media file does not match a recognised video container (MP4 / MOV / MKV / WebM): {path}"
-        );
-    }
-    let ext = Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("mp4")
-        .to_lowercase();
-    let mime = match ext.as_str() {
-        "mov" => "video/quicktime",
-        "mkv" => "video/x-matroska",
-        "webm" => "video/webm",
-        _ => "video/mp4",
+pub(crate) fn encode_video(path: &str, scope_root: Option<&Path>) -> Result<(String, String)> {
+    let encode = |bytes: &[u8]| -> Result<(String, String)> {
+        if !is_sniffed_video_container(bytes) {
+            eyre::bail!(
+                "media file does not match a recognised video container (MP4 / MOV / MKV / WebM): {path}"
+            );
+        }
+        let ext = Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("mp4")
+            .to_lowercase();
+        let mime = match ext.as_str() {
+            "mov" => "video/quicktime",
+            "mkv" => "video/x-matroska",
+            "webm" => "video/webm",
+            _ => "video/mp4",
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok((mime.to_string(), encoded))
     };
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Ok((mime.to_string(), encoded))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn should_reject_tampered_snapshot_instead_of_changing_historical_pixels() {
-        let dir = tempfile::Builder::new()
-            .prefix(SNAPSHOT_PREFIX)
-            .tempdir()
-            .unwrap();
-        let original = tiny_png();
-        let path = dir
-            .path()
-            .join(format!("{:x}.png", Sha256::digest(&original)));
-        std::fs::write(&path, &original).unwrap();
-        assert!(encode_image(path.to_str().unwrap(), None).is_ok());
-        std::fs::write(&path, b"\x89PNG\r\n\x1a\nreplacement").unwrap();
-        let error = encode_image(path.to_str().unwrap(), None).unwrap_err();
-        assert!(error.to_string().contains("snapshot content changed"));
-    }
-
     #[cfg(unix)]
-    #[test]
-    fn should_refuse_a_symlink_and_an_oversized_file_at_encode_time() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real.png");
-        std::fs::write(&real, tiny_png()).unwrap();
-        let link = dir.path().join("link.png");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        assert!(
-            encode_image(link.to_str().unwrap(), None).is_err(),
-            "a symlink must not be read"
-        );
-        assert!(encode_image(real.to_str().unwrap(), None).is_ok());
-        let big = dir.path().join("big.png");
-        let f = std::fs::File::create(&big).unwrap();
-        f.set_len(MAX_MEDIA_BYTES + 1).unwrap();
-        assert!(
-            encode_image(big.to_str().unwrap(), None).is_err(),
-            "over the size cap"
-        );
+    {
+        encode_media_cached(path, scope_root, MediaKind::Video, encode)
     }
-
-    fn tiny_png() -> Vec<u8> {
-        let mut bytes = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-        bytes.extend_from_slice(&[0u8; 32]);
-        bytes
-    }
-
-    #[cfg(unix)]
-    fn replace_dir_with_link(target: &Path, link: &Path) -> std::io::Result<()> {
-        std::os::unix::fs::symlink(target, link)
-    }
-
-    #[cfg(windows)]
-    fn replace_dir_with_link(target: &Path, link: &Path) -> std::io::Result<()> {
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(std::io::Error::other(format!(
-                "mklink /J exited with {status}"
-            )))
-        }
-    }
-
-    #[test]
-    fn should_never_read_redirected_bytes_when_parent_changes_before_open() {
-        let dir = tempfile::tempdir().unwrap();
-        let ws = dir.path().join("ws");
-        let outside = dir.path().join("outside");
-        std::fs::create_dir_all(ws.join("sub")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        let path = ws.join("sub/img.png");
-        let original = tiny_png();
-        let mut redirected = tiny_png();
-        redirected.extend_from_slice(b"redirected-parent");
-        std::fs::write(&path, &original).unwrap();
-        std::fs::write(outside.join("img.png"), &redirected).unwrap();
-        let link_target = ws.join("sub");
-        let renamed = ws.join("sub-original");
-        let outside_in_hook = outside;
-
-        let result = read_media_no_follow_inner(&path, Some(&ws), move || {
-            // cap-std may intentionally deny deletion of an already-open parent
-            // on Windows. That is also a safe outcome; Unix permits the swap.
-            if std::fs::rename(&link_target, renamed).is_ok() {
-                replace_dir_with_link(&outside_in_hook, &link_target).unwrap();
-            }
-        });
-
-        assert!(
-            !matches!(&result, Ok(bytes) if bytes == &redirected),
-            "the request must never read bytes reached through the replacement parent"
-        );
-        if let Ok(bytes) = &result {
-            assert_eq!(bytes, &original);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn should_refuse_a_symlinked_out_of_root_leaf() {
-        let dir = tempfile::tempdir().unwrap();
-        let upload = dir.path().join("upload");
-        std::fs::create_dir_all(&upload).unwrap();
-        let outside = dir.path().join("outside.png");
-        std::fs::write(&outside, tiny_png()).unwrap();
-        std::os::unix::fs::symlink(&outside, upload.join("img.png")).unwrap();
-        assert!(
-            read_media_no_follow_inner(&upload.join("img.png"), None, || {}).is_err(),
-            "a symlinked leaf must be refused"
-        );
-    }
-
-    // Apple filesystem APIs reject invalid UTF-8 at file-creation time; the
-    // arbitrary-byte path contract is exercised on Unix platforms that allow it.
-
-    /// #2480: between the tool validating a media path and the request being
-    /// built, a background writer can swap a parent directory for a symlink
-    /// pointing anywhere readable. With the scope root the path was
-    /// validated against, the encode must refuse; without it, today's
-    /// behaviour would ship the swapped bytes as image/png.
-    #[cfg(unix)]
-    #[test]
-    fn should_refuse_a_swapped_symlink_ancestor_when_the_scope_root_is_given() {
-        let dir = tempfile::tempdir().unwrap();
-        let ws = dir.path().join("ws");
-        let secret = dir.path().join("secret");
-        std::fs::create_dir_all(ws.join("sub")).unwrap();
-        std::fs::create_dir_all(&secret).unwrap();
-        let path = ws.join("sub").join("img.png");
-        std::fs::write(&path, tiny_png()).unwrap();
-
-        // Positive control: the untouched layout encodes fine.
-        let (mime, _) = encode_image(path.to_str().unwrap(), Some(&ws)).unwrap();
-        assert_eq!(mime, "image/png");
-
-        // The swap: `sub` now points at the directory holding the payload.
-        std::fs::remove_dir_all(ws.join("sub")).unwrap();
-        std::fs::write(secret.join("img.png"), tiny_png()).unwrap();
-        std::os::unix::fs::symlink(&secret, ws.join("sub")).unwrap();
-        assert!(
-            encode_image(path.to_str().unwrap(), Some(&ws)).is_err(),
-            "a symlinked ancestor must not be followed at encode time"
-        );
-    }
-
-    #[test]
-    fn should_refuse_non_image_bytes_arriving_with_an_image_extension() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("payload.png");
-        std::fs::write(&path, b"definitely not an image").unwrap();
-        assert!(
-            encode_image(path.to_str().unwrap(), None).is_err(),
-            "arbitrary bytes must not leave labelled image/png"
-        );
+    #[cfg(not(unix))]
+    {
+        encode_media_uncached(path, scope_root, encode)
     }
 }

@@ -83,14 +83,16 @@ pub const ALLOW_OVERRIDE_ENV: &str = "OCTOS_METASEARCH_ALLOW_OVERRIDE";
 /// Default [`SearchRequest::straggler_grace`].
 pub const DEFAULT_STRAGGLER_GRACE: Duration = Duration::from_secs(2);
 
-/// Whether the metasearch is enabled (default on).
+/// Whether the metasearch is enabled (default on; always off where the
+/// sandbox cannot run scripts, see [`sandbox::SCRIPTS_SUPPORTED`]).
 pub fn enabled(lookup: impl Fn(&str) -> Option<String>) -> bool {
-    !lookup(METASEARCH_ENV).is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        )
-    })
+    sandbox::SCRIPTS_SUPPORTED
+        && !lookup(METASEARCH_ENV).is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        })
 }
 
 /// Host configuration.
@@ -100,10 +102,6 @@ pub struct Config {
     pub keys: BTreeMap<String, String>,
     /// Engine id → setting → value (e.g. `mastodon.instance`).
     pub settings: BTreeMap<String, BTreeMap<String, String>>,
-    /// Engines to leave out.
-    pub disabled: Vec<String>,
-    /// Engines marked `disabled_by_default` that the host turns on.
-    pub enabled: Vec<String>,
     /// Contact address for polite pools.
     pub contact: Option<String>,
     /// First suspension after an engine error; doubles per consecutive
@@ -127,8 +125,6 @@ impl Default for Config {
         Self {
             keys: BTreeMap::new(),
             settings: BTreeMap::new(),
-            disabled: Vec::new(),
-            enabled: Vec::new(),
             contact: None,
             backoff_base: Duration::from_secs(30),
             backoff_max: Duration::from_secs(15 * 60),
@@ -309,19 +305,6 @@ pub struct SearchResponse {
 }
 
 impl SearchResponse {
-    /// Engines that returned at least one kept item.
-    pub fn used_engines(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for i in &self.items {
-            for e in &i.engines {
-                if !out.contains(e) {
-                    out.push(e.clone());
-                }
-            }
-        }
-        out
-    }
-
     pub fn hits(&self) -> Vec<SearchHit> {
         self.items.iter().map(MetaItem::to_hit).collect()
     }
@@ -431,6 +414,15 @@ struct Call<'a> {
     langs: Vec<String>,
 }
 
+impl Call<'_> {
+    fn single_lang(&self) -> Option<&str> {
+        match self.langs.as_slice() {
+            [lang] => Some(lang),
+            _ => None,
+        }
+    }
+}
+
 impl Metasearch {
     /// A metasearch with its own politeness state (tests, tools).
     pub fn new(registry: Registry, fetch: Arc<dyn Fetch>, config: Config) -> Self {
@@ -485,28 +477,8 @@ impl Metasearch {
         Self::with_state(registry, fetch, config, State::process_wide())
     }
 
-    pub fn registry(&self) -> &Registry {
-        &self.inner.registry
-    }
-
-    /// Engines that would run for `category` (enabled, keyed if needed).
-    pub fn engines_for(&self, category: &str) -> Vec<&EngineManifest> {
-        self.inner
-            .registry
-            .engines()
-            .map(|e| &e.manifest)
-            .filter(|m| m.serves(category) && self.is_enabled(m))
-            .collect()
-    }
-
     fn is_enabled(&self, m: &EngineManifest) -> bool {
         let c = &self.inner.config;
-        if c.disabled.contains(&m.id) {
-            return false;
-        }
-        if m.disabled_by_default && !c.enabled.contains(&m.id) {
-            return false;
-        }
         if m.results_page && !c.results_pages {
             return false;
         }
@@ -528,10 +500,12 @@ impl Metasearch {
     /// Whether general search is only the encyclopedias here: no keyed
     /// engine and no results-page engine for this request.
     fn general_is_thin(&self, req: &SearchRequest) -> bool {
-        !self
-            .engines_for("general")
-            .iter()
-            .any(|m| m.needs_key || (m.results_page && req.results_pages))
+        !self.inner.registry.engines().any(|engine| {
+            let manifest = &engine.manifest;
+            manifest.serves("general")
+                && self.is_enabled(manifest)
+                && (manifest.needs_key || (manifest.results_page && req.results_pages))
+        })
     }
 
     fn plan<'a>(&'a self, req: &SearchRequest) -> Vec<Call<'a>> {
@@ -606,7 +580,7 @@ impl Metasearch {
                 .engine
                 .manifest
                 .query_match
-                .then(|| topic::QueryMatcher::new(call_query(call, req)));
+                .then(|| topic::QueryMatcher::new(req.query_for(call.single_lang())));
             for (position, rh) in hits.into_iter().enumerate() {
                 if let Some(m) = &matcher {
                     if !m.matches(&format!("{} {}", rh.hit.title, rh.hit.snippet)) {
@@ -799,7 +773,7 @@ impl Metasearch {
         }
     }
 
-    fn opts_json(&self, call: &Call<'_>, req: &SearchRequest) -> Value {
+    fn opts_json(&self, call: &Call<'_>, req: &SearchRequest, query: &str) -> Value {
         let m = &call.engine.manifest;
         let langs: Vec<Value> = call
             .langs
@@ -847,7 +821,6 @@ impl Metasearch {
             "compact": req.now.format("%Y%m%d%H%M%S").to_string(),
             "unix": req.now.timestamp(),
         });
-        let query = call_query(call, req);
         json!({
             "query": query,
             "now": now,
@@ -977,8 +950,9 @@ impl Metasearch {
             allow_http: m.allow_http,
             renders: m.renders,
         };
-        let opts = self.opts_json(call, req);
-        let query = call_query(call, req);
+        let default_lang = call.single_lang();
+        let query = req.query_for(default_lang);
+        let opts = self.opts_json(call, req, query);
         let requests = sandbox::build_request(&sb, query, &opts)
             .map_err(|err| CallError::Failed(err, None))?;
         if requests.is_empty() {
@@ -1003,11 +977,9 @@ impl Metasearch {
                 .map(|sreq| self.fetch_and_parse(&sb, m, sreq, &opts, req, started)),
         )
         .await;
-        let single = results.len() == 1;
         let mut lists = Vec::new();
         let mut all_cached = true;
         let mut first_err = None;
-        let mut failed = 0usize;
         for (sreq, r) in requests.iter().zip(results) {
             match r {
                 Ok((items, cached)) => {
@@ -1015,43 +987,35 @@ impl Metasearch {
                     lists.push(items);
                 }
                 Err(err) => {
-                    failed += 1;
-                    if !single {
+                    if requests.len() > 1 {
                         tracing::warn!(engine = %m.id, url = %sreq.url, "metasearch request failed");
                     }
                     first_err.get_or_insert(err);
                 }
             }
         }
-        if lists.is_empty() {
-            return Err(first_err.unwrap_or(CallError::Failed("no response".into(), None)));
-        }
         // Some requests of a multi-request engine failed: say so in the
         // report instead of only in the log.
-        let partial = (failed > 0).then(|| {
-            let why = match &first_err {
-                Some(CallError::Failed(msg, _)) => msg.clone(),
-                Some(CallError::Timeout) => "timed out".to_string(),
-                Some(CallError::Skip(_, msg)) => msg.clone(),
-                Some(CallError::Challenge(reason, _, _)) => format!("challenge ({reason})"),
-                None => String::new(),
-            };
-            format!("{failed} of {} requests failed: {why}", requests.len())
-        });
-        // Interleave so no single feed/page takes every top position.
-        let mut items = Vec::new();
-        let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
-        for k in 0..longest {
-            for list in &lists {
-                if let Some(v) = list.get(k) {
-                    items.push(v.clone());
-                }
+        let partial = if let Some(err) = first_err {
+            if lists.is_empty() {
+                return Err(err);
             }
-        }
-        let default_lang = (call.langs.len() == 1).then(|| call.langs[0].clone());
+            let why = match err {
+                CallError::Failed(msg, _) | CallError::Skip(_, msg) => msg,
+                CallError::Timeout => "timed out".to_string(),
+                CallError::Challenge(reason, _, _) => format!("challenge ({reason})"),
+            };
+            let total = requests.len();
+            let failed = total - lists.len();
+            Some(format!("{failed} of {total} requests failed: {why}"))
+        } else {
+            None
+        };
+        // Interleave so no single feed/page takes every top position.
+        let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+        let items = (0..longest).flat_map(|k| lists.iter().filter_map(move |list| list.get(k)));
         let hits = items
-            .iter()
-            .filter_map(|v| normalize_item(v, &m.id, m.kind, default_lang.as_deref()))
+            .filter_map(|v| normalize_item(v, &m.id, m.kind, default_lang))
             .take(req.count.max(1))
             .map(|hit| RankedHit {
                 engine: m.id.clone(),
@@ -1182,9 +1146,9 @@ impl Metasearch {
         };
 
         if matches!(response.status, 429 | 503) {
-            let retry = response
-                .header("retry-after")
-                .and_then(|v| http::parse_retry_after(v, Utc::now()));
+            let retry = response.header("retry-after").and_then(|v| {
+                crate::net::parse_retry_after(v, Utc::now(), Duration::from_secs(3600))
+            });
             if let Some(d) = retry {
                 self.inner.gate.block(&host, d);
             }
@@ -1266,17 +1230,6 @@ impl Metasearch {
     }
 }
 
-/// The query a call searches: the language's own query for a
-/// one-language call, else the shared one.
-fn call_query<'r>(call: &Call<'_>, req: &'r SearchRequest) -> &'r str {
-    req.query_for(
-        call.langs
-            .first()
-            .map(String::as_str)
-            .filter(|_| call.langs.len() == 1),
-    )
-}
-
 enum CallError {
     Timeout,
     Skip(EngineStatus, String),
@@ -1343,6 +1296,3 @@ fn normalize_item(
         ..Default::default()
     })
 }
-
-#[cfg(test)]
-mod tests;

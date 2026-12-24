@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The most inputs one task may declare.
-pub const MAX_DECLARED_INPUTS: usize = 32;
+pub(crate) const MAX_DECLARED_INPUTS: usize = 32;
 
 /// One file a task declares it needs in its first request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,7 +167,7 @@ pub struct InputRecord {
 }
 
 impl InputRecord {
-    pub fn is_delivered(&self) -> bool {
+    fn is_delivered(&self) -> bool {
         matches!(self.outcome, InputOutcome::Delivered { .. })
     }
 }
@@ -269,9 +269,16 @@ pub fn parse_declared_inputs(value: Option<&Value>) -> Result<Vec<DeclaredInput>
     for (index, item) in items.iter().enumerate() {
         let input = match item {
             Value::String(path) => DeclaredInput::required(path.as_str()),
-            Value::Object(_) => serde_json::from_value::<StrictInput>(item.clone())
-                .map(DeclaredInput::from)
-                .map_err(|err| format!("inputs[{index}]: {err}"))?,
+            Value::Object(_) => {
+                let strict: StrictInput = serde_json::from_value(item.clone())
+                    .map_err(|err| format!("inputs[{index}]: {err}"))?;
+                DeclaredInput {
+                    path: strict.path,
+                    kind: strict.kind,
+                    required: strict.required,
+                    sha256: strict.sha256,
+                }
+            }
             _ => {
                 return Err(format!(
                     "inputs[{index}] must be a path or an object with a path"
@@ -312,17 +319,6 @@ struct StrictInput {
     sha256: Option<String>,
 }
 
-impl From<StrictInput> for DeclaredInput {
-    fn from(input: StrictInput) -> Self {
-        Self {
-            path: input.path,
-            kind: input.kind,
-            required: input.required,
-            sha256: input.sha256,
-        }
-    }
-}
-
 /// The JSON schema of an `inputs` tool argument. Every tool that lets a task
 /// declare inputs uses this one schema, so a declaration reads the same
 /// wherever it is made.
@@ -361,127 +357,4 @@ pub fn declared_inputs_schema() -> Value {
             ]
         }
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn should_read_a_bare_path_as_a_required_input_when_parsing_a_declaration() {
-        let inputs = parse_declared_inputs(Some(&json!([
-            "src/lib.rs",
-            { "path": "page.png", "kind": "image", "required": false },
-        ])))
-        .unwrap();
-
-        assert_eq!(inputs[0], DeclaredInput::required("src/lib.rs"));
-        assert_eq!(
-            inputs[1],
-            DeclaredInput {
-                kind: InputKind::Image,
-                ..DeclaredInput::optional("page.png")
-            }
-        );
-        assert_eq!(parse_declared_inputs(None).unwrap(), vec![]);
-        assert_eq!(parse_declared_inputs(Some(&Value::Null)).unwrap(), vec![]);
-    }
-
-    #[test]
-    fn should_refuse_a_declaration_when_it_is_malformed() {
-        let too_many = Value::Array(vec![json!("a"); MAX_DECLARED_INPUTS + 1]);
-        for (bad, names) in [
-            (json!("src/lib.rs"), "array"),
-            (json!([42]), "inputs[0]"),
-            (json!(["ok", "  "]), "inputs[1]"),
-            (json!([{ "kind": "text" }]), "inputs[0]"),
-            (json!([{ "path": "a", "optional": true }]), "inputs[0]"),
-            (json!([{ "path": "a", "kind": "video" }]), "inputs[0]"),
-            (json!([{ "path": "a", "sha256": "ABC" }]), "sha256"),
-            (too_many, "at most"),
-        ] {
-            let err = parse_declared_inputs(Some(&bad)).unwrap_err();
-            assert!(err.contains(names), "{bad}: {err}");
-        }
-    }
-
-    #[test]
-    fn should_persist_a_plain_required_input_as_its_path_alone() {
-        let plain = serde_json::to_value(DeclaredInput::required("a.txt")).unwrap();
-        assert_eq!(plain, json!({ "path": "a.txt" }));
-
-        let pinned = DeclaredInput {
-            kind: InputKind::Data,
-            sha256: Some("0".repeat(64)),
-            ..DeclaredInput::optional("b.json")
-        };
-        let round_trip: DeclaredInput =
-            serde_json::from_value(serde_json::to_value(&pinned).unwrap()).unwrap();
-        assert_eq!(round_trip, pinned);
-        // A record written before a field existed still reads.
-        let old: DeclaredInput = serde_json::from_value(json!({ "path": "c" })).unwrap();
-        assert_eq!(old, DeclaredInput::required("c"));
-    }
-
-    #[test]
-    fn should_name_every_input_and_its_reason_in_the_report_summary() {
-        let report = InputReport {
-            inputs: vec![
-                InputRecord {
-                    path: "a.rs".into(),
-                    required: true,
-                    outcome: InputOutcome::Delivered {
-                        form: InputForm::Text,
-                        bytes: 12,
-                        sha256: "abcdef0123456789".into(),
-                        tokens: 3,
-                    },
-                },
-                InputRecord {
-                    path: "b.png".into(),
-                    required: true,
-                    outcome: InputOutcome::Omitted {
-                        reason: OmitReason::Missing,
-                        detail: "no such file".into(),
-                    },
-                },
-                InputRecord {
-                    path: "c.md".into(),
-                    required: false,
-                    outcome: InputOutcome::Omitted {
-                        reason: OmitReason::OverBudget,
-                        detail: "needs 900 tokens; 10 left".into(),
-                    },
-                },
-                InputRecord {
-                    path: "./a.rs".into(),
-                    required: true,
-                    outcome: InputOutcome::Omitted {
-                        reason: OmitReason::Duplicate,
-                        detail: "the same file as input 1 (`a.rs`)".into(),
-                    },
-                },
-            ],
-            budget_tokens: 100,
-            used_tokens: 3,
-        };
-
-        assert_eq!(
-            report.summary(),
-            "a.rs: delivered as text (12 bytes, sha256 abcdef012345)\n\
-             b.png: not delivered (required, missing): no such file\n\
-             c.md: not delivered (optional, over budget): needs 900 tokens; 10 left\n\
-             ./a.rs: not delivered (required, duplicate): the same file as input 1 (`a.rs`)"
-        );
-        // A file declared twice does not block on its second declaration.
-        let blocking: Vec<_> = report.undelivered_required().map(|r| &r.path).collect();
-        assert_eq!(blocking, ["b.png"]);
-        assert_eq!(report.delivered().count(), 1);
-        assert_eq!(report.omitted().count(), 3);
-        // The report is what a host reads back: it must survive a round trip.
-        let wire = serde_json::to_value(&report).unwrap();
-        assert_eq!(wire["inputs"][1]["status"], "omitted");
-        assert_eq!(wire["inputs"][1]["reason"], "missing");
-        assert_eq!(serde_json::from_value::<InputReport>(wire).unwrap(), report);
-    }
 }

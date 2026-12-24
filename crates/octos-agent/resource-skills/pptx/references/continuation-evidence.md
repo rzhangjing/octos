@@ -2,17 +2,31 @@
 
 Use the native actions documented in [Rust runtime](rust-runtime.md):
 
+In a shared-workspace page fleet, only the coordinator owns/initializes the
+whole-deck continuation policy. Page makers must not race to initialize or
+overwrite the same policy with different owners. Page acceptance uses the
+separate page-first plan; the coordinator tracks per-page findings and replan
+decisions, and records the final integrated check under its whole-deck policy.
+Independent task workspaces may keep their own policies. Do not claim separate
+kernel-enforced page scopes unless the actual host supports and consumes them.
+
 - `evidence_init`: task_id, actual owner_agent, explicit stagnant_attempts and
   relative deliverables. Only a new task initializes policy; do not erase history.
-- `evidence_record`: exact cycle and current review paths after a complete check.
-  To extend a passed batch, add `extend_scope_reason` and keep every previous
-  page in the new cycle. It archives prior evidence and preserves findings and
-  attempt numbers. New or unchecked pages remain unknown; shrinking scope or
-  extending an unfinished batch is rejected. A new current cycle may replace
-  stale source bindings without restoring old source bytes.
-- `evidence_retarget`: revised delivery paths plus reason, preserving the same
-  task and all failure/stagnation history. Use this for obsolete output paths;
-  reinitialization is not a repair operation.
+- `check`: run once per cycle for every native problem; add `"record":true`
+  once content and layout are settled so later attempts are held to those
+  constraints. `evidence_record` is retired and returns `status:"retired"`.
+- For default `per_page` delivery each page reviewer submits the final checks on its own candidate. The coordinator calls `page_assemble`, then `evidence_assembled(assembly,qa)` and reads `evidence_status`. Page previews and signed verdicts remain bound.
+- For delivery with a separate whole-deck review, freeze `require_final_review: true` at admission. Give the assembly receipt and the final
+  `render.json` to the designated independent peer. After inspecting the
+  assembled slides the peer publishes its report using `assembly_review_submit`.
+  The owner passes that verdict to `evidence_assembled` along with the policy's
+  QA output path, then reads `evidence_status` on the next tool turn. Reserve
+  that path for the native action. Give supplemental audits, reviewer
+  observations and the human-readable report separate destinations. Use
+  `help` with topic `evidence_assembled` for the deployed inputs.
+- `evidence_retarget` is retired and returns `status:"retired"`; reinitialization
+  is not a repair operation.
+- `evidence_blocked` records an incomplete coordinator attempt when page admission has exhausted all ready work and each unresolved page has a verified independent blocker. Identical evidence retains its attempt number.
 - `evidence_status`: actual owner_agent; confirms whether the persisted runtime
   observer consumed the exact policy and evidence hashes.
 
@@ -41,7 +55,7 @@ or render bytes invalidate only that page. The record retains supplied reference
 requirements, so removing a design cannot silently bypass the check.
 
 For legacy cycles, run `compare_cycle` into a fresh directory and pass its manifest
-path as `comparisons` on `evidence_record`. This adds evidence without rebuilding
+path as `comparisons` on `review_pack`. This adds evidence without rebuilding
 the deck or rewriting its old receipt. `evidence_status.comparison_coverage` shows
 what remains. See [Rust runtime](rust-runtime.md) for the JSON schema.
 
@@ -71,16 +85,28 @@ process ID or peer nickname. Existing policy/history stays intact while the host
 is repaired. An injected owner alone does not prove that the observer parses and
 consumes the current evidence schema.
 
-`evidence_record` and `evidence_status` return `check_feedback` to separate
-measured violations, review-reported defects and evidence gaps. These counts
-overlap and are not a count of unique visual defects. When the action is
-`resolve_evidence_gaps`, supply the missing correspondence/coverage or report the
-specific tool limitation; do not move correct labels to reduce unknowns. The
-summary never changes acceptance or grants visual approval.
-
 A task/scope migration must preserve the old policy, attempts and unresolved
 findings in an explicit archive with the reason for migration. Do not delete
 history or rename a task just to reset stagnation. A genuinely new diagnostic
 method can be tested, with its result linked back to the unresolved defects.
 
-For new tasks that combine mechanical and independent visual verification, see [review lifecycle](review-lifecycle.md). Freeze the independent reviewer before work; preserve strict legacy policies. Register defects before edits, not only during final evidence_record.
+For new tasks that combine mechanical and independent visual verification, see [review lifecycle](review-lifecycle.md). Freeze the independent reviewer before work; preserve strict legacy policies. Register defects before edits, not only at the final check.
+
+## Durable incomplete-evidence handoff
+
+The host counts final completion claims against checked incomplete evidence
+separately from completed checker attempts. Ordinary polls and legitimate
+external pending work do not consume this counter. At the existing frozen
+`stagnant_attempts` threshold the host persists `completion_blocked: true` and
+yields `[needs_replan] [evidence_stalled]`. Fresh equivalent evidence does not
+clear it; meaningful checked improvement or completion does. Attempt history
+and the policy are preserved. This counter does not count every provider or
+tool transport failure.
+
+On current consumed evidence, `evidence_status` exposes
+`completion_gap_attempts`, `completion_blocked`, and
+`handoff.automatic_retry_allowed: false`. A supervisor must stop automatic
+same-input resumes when blocked, retain the deliverable and QA evidence, and
+report the concrete missing work. Resume with new evidence or a different repair
+plan. A numerical visual score cannot clear native unknowns. Do not rerun
+production merely to convert an existing manual score into a native pass.

@@ -4,8 +4,9 @@
 embedding host, such as an app shell on a phone or desktop. The host starts
 the process, owns its lifecycle, and decides whether an external client (a web
 client or a terminal UI the person runs) may attach to the same agent runtime.
-It is the serve counterpart of [`octos acp --host-managed`](HOST_MANAGED_ACP.md):
-opt-in, fail-closed, and without effect on ordinary `octos serve`.
+It is opt-in, fail-closed, and without effect on ordinary `octos serve`.
+(Its former `octos acp --host-managed` counterpart was removed with the ACP
+agent in #3564.)
 
 The protocol-visible parts are specified in
 [UPCR-2026-036](OCTOS_UI_PROTOCOL_CHANGE_REQUEST_UPCR_2026_036_HOST_MANAGED_SERVE.md).
@@ -30,17 +31,24 @@ by itself.
 - Only these two tokens authenticate. There is no solo login (not even with
   `OCTOS_SOLO_LOGIN`), no trusted-proxy `X-Profile-Id`, no hashed admin-token
   store, no `OCTOS_TEST_TOKEN` and no OTP session.
-- The host writes both tokens as the first two lines of the server's stdin,
-  then keeps stdin open (the lifeline, below). Tokens never go in the
-  environment: any process of the same user can read `/proc/<pid>/environ`,
-  and on Android that includes this app's own tools. `OCTOS_AUTH_TOKEN` and
+- The host writes both tokens as the first two newline-terminated lines
+  (`\n` or `\r\n`) of the server's stdin within **60 seconds**, then keeps
+  stdin open (the lifeline, below). If both lines do not finish arriving
+  within 60s, startup fails with a timeout error naming the `60s` budget.
+  Premature EOF before the host token line, before the external token line,
+  or before either line's terminating newline fails startup rather than
+  silently disabling external access. Tokens never go in the environment:
+  any process of the same user can read `/proc/<pid>/environ`, and on Android
+  that includes this app's own tools. `OCTOS_AUTH_TOKEN` and
   `OCTOS_HOST_EXTERNAL_TOKEN` in the environment, `--auth-token` and the
   config file's `auth_token` are all refused. Tokens must be at least 32
   characters of RFC 7230 `tchar`, and the two must differ.
 - Neither token is printed, logged or returned by a route. The only exception
   is a successful pairing claim, which returns the external token (see
   below).
-- With an empty second line external clients are disabled. To revoke or
+- To disable external clients, write an **explicit empty second line** (for
+  example `printf '%s\n\n' "$HOST_TOKEN"`) and keep stdin open; an empty
+  first line or closing stdin after the first line is rejected. To revoke or
   rotate external access, the host restarts the server with a new external
   token; open external connections end with the process.
 
@@ -169,7 +177,11 @@ In order of preference:
    handshake in which the server selects none of the offered protocols.
 3. `?token=<token>`, kept for compatibility. It is never logged (request
    spans record route templates), but URLs can end up in browser history, so
-   prefer 2.
+   prefer 2. A host can disable this compatibility path entirely by starting
+   the serve with `--disable-query-token`: then `token=` and `_token=` URL
+   auth is refused on every route (401) and only `Authorization` and the
+   bearer subprotocol authenticate. Plain `octos serve` and host-managed
+   serves without the flag keep accepting query tokens.
 
 The subprotocol path works on every `octos serve`, not only host-managed.
 

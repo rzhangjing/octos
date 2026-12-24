@@ -41,7 +41,6 @@ use metrics::counter;
 use octos_core::{TASK_RESULT_SCHEMA_VERSION, TaskId, TokenUsage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, RwLock};
 
 use rmcp::model::{
@@ -58,12 +57,8 @@ use crate::harness_events::HarnessEvent;
 use crate::task_supervisor::{TaskLifecycleState, TaskSupervisor};
 use crate::validators::ValidatorOutcome;
 
-/// MCP protocol version negotiated by `octos mcp-serve`. Stays in sync with
-/// the client implementation in [`crate::mcp`].
-pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
-
 /// The single session-level MCP tool exposed by the server.
-pub const RUN_OCTOS_SESSION_TOOL: &str = "run_octos_session";
+pub(crate) const RUN_OCTOS_SESSION_TOOL: &str = "run_octos_session";
 
 /// Environment variable name that the HTTP transport reads for its bearer token.
 pub const OCTOS_MCP_SERVER_TOKEN_ENV: &str = "OCTOS_MCP_SERVER_TOKEN";
@@ -144,6 +139,16 @@ impl BoundedMcpRequestDecoder {
             Err(_) => Some(McpInbound::InvalidRequest("Invalid request")),
         }
     }
+    fn decode_framed_line(raw: &[u8]) -> Option<McpInbound> {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() {
+            return None;
+        }
+        if line.len() > MAX_MCP_REQUEST_BYTES {
+            return Some(McpInbound::InvalidRequest("request exceeds 1 MiB limit"));
+        }
+        Some(Self::decode_line(line).unwrap_or(McpInbound::Skip))
+    }
 }
 
 impl tokio_util::codec::Decoder for BoundedMcpRequestDecoder {
@@ -177,17 +182,9 @@ impl tokio_util::codec::Decoder for BoundedMcpRequestDecoder {
                     let newline_index = offset + self.next_index;
                     self.next_index = 0;
                     let line = buf.split_to(newline_index + 1);
-                    let line = &line[..line.len() - 1];
-                    let line = line.strip_suffix(b"\r").unwrap_or(line);
-                    if line.is_empty() {
-                        continue;
+                    if let Some(item) = Self::decode_framed_line(&line[..line.len() - 1]) {
+                        return Ok(Some(item));
                     }
-                    if line.len() > MAX_MCP_REQUEST_BYTES {
-                        return Ok(Some(McpInbound::InvalidRequest(
-                            "request exceeds 1 MiB limit",
-                        )));
-                    }
-                    return Ok(Some(Self::decode_line(line).unwrap_or(McpInbound::Skip)));
                 }
                 (false, None) if buf.len() > MAX_MCP_REQUEST_BYTES => {
                     self.is_discarding = true;
@@ -216,16 +213,7 @@ impl tokio_util::codec::Decoder for BoundedMcpRequestDecoder {
             return Ok(None);
         }
         let line = buf.split_to(buf.len());
-        let line = line.strip_suffix(b"\r").unwrap_or(&line);
-        if line.is_empty() {
-            return Ok(None);
-        }
-        if line.len() > MAX_MCP_REQUEST_BYTES {
-            return Ok(Some(McpInbound::InvalidRequest(
-                "request exceeds 1 MiB limit",
-            )));
-        }
-        Ok(Some(Self::decode_line(line).unwrap_or(McpInbound::Skip)))
+        Ok(Self::decode_framed_line(&line))
     }
 }
 
@@ -254,6 +242,21 @@ struct BoundedMcpTransport<R, W> {
     write: Arc<Mutex<Option<rmcp::transport::async_rw::TransportWriter<RoleServer, W>>>>,
 }
 
+async fn write_mcp_frame<W: tokio::io::AsyncWrite + Unpin>(
+    write: &Mutex<Option<rmcp::transport::async_rw::TransportWriter<RoleServer, W>>>,
+    item: rmcp::service::TxJsonRpcMessage<RoleServer>,
+) -> std::io::Result<()> {
+    use futures::SinkExt as _;
+    let mut write = write.lock().await;
+    let Some(write) = write.as_mut() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotConnected,
+            "transport is closed",
+        ));
+    };
+    write.send(item).await.map_err(std::io::Error::from)
+}
+
 impl<R, W> BoundedMcpTransport<R, W>
 where
     R: tokio::io::AsyncRead + Send + Unpin + 'static,
@@ -270,21 +273,14 @@ where
     }
 
     async fn reject(&mut self, reason: &'static str) -> std::io::Result<()> {
-        use futures::SinkExt as _;
-        let mut write = self.write.lock().await;
-        let Some(write) = write.as_mut() else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotConnected,
-                "transport is closed",
-            ));
-        };
-        write
-            .send(rmcp::service::TxJsonRpcMessage::<RoleServer>::error(
+        write_mcp_frame(
+            &self.write,
+            rmcp::service::TxJsonRpcMessage::<RoleServer>::error(
                 ErrorData::invalid_request(reason, None),
                 None,
-            ))
-            .await
-            .map_err(std::io::Error::from)
+            ),
+        )
+        .await
     }
 }
 
@@ -300,17 +296,7 @@ where
         item: rmcp::service::TxJsonRpcMessage<RoleServer>,
     ) -> impl Future<Output = std::io::Result<()>> + Send + 'static {
         let write = self.write.clone();
-        async move {
-            use futures::SinkExt as _;
-            let mut write = write.lock().await;
-            let Some(write) = write.as_mut() else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotConnected,
-                    "transport is closed",
-                ));
-            };
-            write.send(item).await.map_err(std::io::Error::from)
-        }
+        async move { write_mcp_frame(&write, item).await }
     }
 
     async fn receive(&mut self) -> Option<rmcp::service::RxJsonRpcMessage<RoleServer>> {
@@ -454,51 +440,6 @@ impl McpServer {
     {
         let sink: EventSink = Arc::new(f);
         *self.event_sink.write().await = Some(sink);
-    }
-
-    /// Handle a single JSON-RPC request and return the JSON-RPC response.
-    ///
-    /// `transport` is the label reported in emitted `McpServerCall` events
-    /// (`stdio` or `http`).
-    pub async fn handle_request(&self, request: &Value, transport: &str) -> Value {
-        let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let method = request.get("method").and_then(Value::as_str).unwrap_or("");
-
-        match method {
-            "initialize" => json_rpc_result(id, build_initialize_response(self)),
-            "tools/list" => json_rpc_result(id, build_tools_list_response(self)),
-            "tools/call" => {
-                let empty = Value::Object(Default::default());
-                let params = request.get("params").unwrap_or(&empty);
-                self.handle_tools_call(id, params, transport).await
-            }
-            "notifications/initialized" | "ping" => {
-                // MCP notifications don't require a reply.
-                json!({"jsonrpc": "2.0", "id": id, "result": {}})
-            }
-            other => render_mcp_error(
-                id,
-                McpServerError::ProtocolError(format!("unknown method '{other}'")),
-            ),
-        }
-    }
-
-    async fn handle_tools_call(&self, id: Value, params: &Value, transport: &str) -> Value {
-        let tool_name = params
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if tool_name != RUN_OCTOS_SESSION_TOOL {
-            return render_mcp_error(id, McpServerError::UnknownTool(tool_name.to_string()));
-        }
-
-        let result = dispatch_run_octos_session(&*self.dispatch, &self.supervisor, params).await;
-        let sink = self.event_sink.read().await.clone();
-        emit_call_outcome(&sink, transport, &result);
-        match result {
-            Ok(value) => json_rpc_result(id, value),
-            Err(err) => render_mcp_error(id, err),
-        }
     }
 
     /// Build the rmcp Streamable HTTP tower service for this server.
@@ -734,18 +675,20 @@ fn run_octos_session_schema() -> Value {
     })
 }
 
-/// Convert the shared dispatch result (`{content:[{text}], isError}`) into a
-/// typed rmcp [`CallToolResult`], preserving the tool-level error flag so the
-/// caller's MCP client renders failures with their recovery hints.
-fn value_to_call_tool_result(value: Value) -> CallToolResult {
-    let text = value
+fn first_content_text(value: &Value) -> Option<&str> {
+    value
         .get("content")
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
         .and_then(|entry| entry.get("text"))
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+}
+
+/// Convert the shared dispatch result (`{content:[{text}], isError}`) into a
+/// typed rmcp [`CallToolResult`], preserving the tool-level error flag so the
+/// caller's MCP client renders failures with their recovery hints.
+fn value_to_call_tool_result(value: Value) -> CallToolResult {
+    let text = first_content_text(&value).unwrap_or("").to_string();
     let is_error = value
         .get("isError")
         .and_then(Value::as_bool)
@@ -809,48 +752,6 @@ fn emit_call_outcome(
     .increment(1);
 }
 
-/// Build the `initialize` response. Public so transports outside this module
-/// (notably the CLI integration layer) can reuse it.
-pub fn build_initialize_response(_server: &McpServer) -> Value {
-    json!({
-        "protocolVersion": MCP_PROTOCOL_VERSION,
-        "capabilities": {
-            "tools": {"listChanged": false},
-        },
-        "serverInfo": {
-            "name": "octos",
-            "version": env!("CARGO_PKG_VERSION"),
-        },
-    })
-}
-
-/// Build the `tools/list` response advertising the single session-level tool.
-pub fn build_tools_list_response(_server: &McpServer) -> Value {
-    json!({
-        "tools": [{
-            "name": RUN_OCTOS_SESSION_TOOL,
-            "description": "Run a complete octos session. The caller supplies a workspace contract name and an input payload; octos runs its normal loop to completion (including workspace-contract enforcement) and returns the resulting artifact. Internal tool calls and progress events are not streamed to the caller.",
-            "inputSchema": run_octos_session_schema()
-        }]
-    })
-}
-
-/// Render an [`McpServerError`] into a JSON-RPC error envelope.
-pub fn render_mcp_error(id: Value, error: McpServerError) -> Value {
-    let (code, message) = match &error {
-        McpServerError::ProtocolError(msg) => (-32600, msg.clone()),
-        McpServerError::UnknownTool(name) => (-32601, format!("unknown tool: {name}")),
-        McpServerError::InvalidParams(msg) => (-32602, msg.clone()),
-        McpServerError::SessionFailed(msg) => (-32000, msg.clone()),
-        McpServerError::Unauthorized => (-32001, "authentication required".into()),
-    };
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {"code": code, "message": message}
-    })
-}
-
 /// Parse `Authorization: Bearer <token>`, returning the raw token.
 ///
 /// Accepts mixed case `Bearer` (case-insensitive) per RFC 6750 §2.1. Returns
@@ -870,7 +771,7 @@ pub fn parse_bearer_token(header: Option<&str>) -> Option<String> {
 
 /// Dispatch a `run_octos_session` call by forwarding to the trait, then
 /// format the outcome into the standard MCP `tools/call` result.
-pub async fn dispatch_run_octos_session(
+pub(crate) async fn dispatch_run_octos_session(
     dispatch: &dyn McpSessionDispatch,
     supervisor: &TaskSupervisor,
     params: &Value,
@@ -956,8 +857,7 @@ fn build_run_session_result(contract: &str, outcome: &McpSessionOutcome) -> Valu
     }
 
     let is_error = outcome.final_state == TaskLifecycleState::Failed;
-    let text = serde_json::to_string(&Value::Object(body))
-        .unwrap_or_else(|_| "{\"error\":\"serialize failed\"}".into());
+    let text = Value::Object(body).to_string();
     json!({
         "content": [{"type": "text", "text": text}],
         "isError": is_error,
@@ -976,28 +876,14 @@ fn lifecycle_label(state: TaskLifecycleState) -> &'static str {
 }
 
 fn extract_outcome_from_result(result: &Value) -> (String, Option<String>, Option<String>) {
-    let text = result
-        .get("content")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|entry| entry.get("text"))
-        .and_then(Value::as_str)
-        .unwrap_or("{}");
-    let parsed: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-    let outcome = parsed
-        .get("final_state")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown")
-        .to_string();
-    let contract = parsed
-        .get("contract")
-        .and_then(Value::as_str)
-        .map(|s| s.to_string());
-    let error = parsed
-        .get("error")
-        .and_then(Value::as_str)
-        .map(|s| s.to_string());
-    (outcome, contract, error)
+    let parsed: Value =
+        serde_json::from_str(first_content_text(result).unwrap_or("{}")).unwrap_or(Value::Null);
+    let str_field = |k: &str| parsed.get(k).and_then(Value::as_str).map(str::to_string);
+    (
+        str_field("final_state").unwrap_or_else(|| "unknown".into()),
+        str_field("contract"),
+        str_field("error"),
+    )
 }
 
 fn caller_id_for_transport(transport: &str) -> String {
@@ -1008,24 +894,6 @@ fn caller_id_for_transport(transport: &str) -> String {
         "http" => "http-bearer".into(),
         other => format!("unknown:{other}"),
     }
-}
-
-/// Fingerprint a token (SHA-256, hex, truncated to 12 chars) for event logs.
-/// The raw token NEVER appears in events or metrics.
-pub fn fingerprint_token(token: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(token.as_bytes());
-    let digest = hasher.finalize();
-    let hex: String = digest
-        .iter()
-        .take(6)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("sha256:{hex}")
-}
-
-fn json_rpc_result(id: Value, result: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
 struct SupervisorObserver<'a> {
@@ -1066,36 +934,3 @@ impl SessionLifecycleObserver for SupervisorObserver<'_> {
 }
 
 // ---- simple pass-through observer wrapper for the Arc<Mutex<_>> flavour ----
-
-/// Lock-based observer that records lifecycle transitions into a shared
-/// vector. Exposed for integration tests.
-pub struct RecordingObserver {
-    states: Mutex<Vec<TaskLifecycleState>>,
-}
-
-impl RecordingObserver {
-    pub fn new() -> Self {
-        Self {
-            states: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub async fn states(&self) -> Vec<TaskLifecycleState> {
-        self.states.lock().await.clone()
-    }
-}
-
-impl Default for RecordingObserver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SessionLifecycleObserver for RecordingObserver {
-    fn mark_state(&self, state: TaskLifecycleState) {
-        // Lock is always local; blocking for microseconds is acceptable.
-        if let Ok(mut guard) = self.states.try_lock() {
-            guard.push(state);
-        }
-    }
-}

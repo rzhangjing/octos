@@ -62,24 +62,15 @@ impl AuthStore {
         // writes 0600, but a file we only ever READ would stay world/group
         // readable forever — tighten it best-effort whenever we open it.
         #[cfg(unix)]
+        if let Ok(meta) = std::fs::metadata(&path)
+            && std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            if let Ok(meta) = std::fs::metadata(&path) {
-                if meta.permissions().mode() & 0o077 != 0 {
-                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-                }
-            }
+            let _ = std::fs::set_permissions(
+                &path,
+                std::os::unix::fs::PermissionsExt::from_mode(0o600),
+            );
         }
-        let data = Self::auth_data_from_read(auth_home, &path, std::fs::read_to_string(&path))?;
-        Ok(Self { path, data })
-    }
-
-    fn auth_data_from_read(
-        auth_home: &Path,
-        path: &Path,
-        result: std::io::Result<String>,
-    ) -> Result<AuthData> {
-        match result {
+        let data = match std::fs::read_to_string(&path) {
             Ok(content) => serde_json::from_str(&content).map_err(|error| {
                 // serde data errors may quote the offending credential value.
                 // Preserve actionable JSON category/location without content.
@@ -90,28 +81,26 @@ impl AuthStore {
                     error.line(),
                     error.column()
                 )
-            }),
+            })?,
             // Windows maps a non-directory path component to NotFound too.
             // Only a store beneath a real directory (or an entirely absent
             // home) is genuinely missing; an existing non-directory home or
             // an unreadable home must retain the original read failure.
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound
-                    && Self::auth_store_may_be_absent(auth_home) =>
+                    && match std::fs::metadata(auth_home) {
+                        Ok(m) => m.is_dir(),
+                        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                    } =>
             {
-                Ok(AuthData::default())
+                AuthData::default()
             }
-            Err(error) => Err(error)
-                .wrap_err_with(|| format!("failed to read auth store at {}", path.display())),
-        }
-    }
-
-    fn auth_store_may_be_absent(auth_home: &Path) -> bool {
-        match std::fs::metadata(auth_home) {
-            Ok(metadata) => metadata.is_dir(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Err(_) => false,
-        }
+            Err(error) => {
+                return Err(error)
+                    .wrap_err_with(|| format!("failed to read auth store at {}", path.display()));
+            }
+        };
+        Ok(Self { path, data })
     }
 
     /// Get credential for a provider.
@@ -139,166 +128,10 @@ impl AuthStore {
         self.data.credentials.iter().map(|(k, v)| (k.as_str(), v))
     }
 
-    /// Save to disk with restrictive permissions.
+    /// Save to disk atomically with restrictive (`0600`) permissions set at creation time.
     fn save(&self) -> Result<()> {
-        let dir = self
-            .path
-            .parent()
-            .ok_or_else(|| eyre::eyre!("auth store path has no parent directory"))?;
-        std::fs::create_dir_all(dir)?;
-
         let json = serde_json::to_string_pretty(&self.data)?;
-
-        // Create file with 0600 permissions atomically (no race window)
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&self.path)?;
-            file.write_all(json.as_bytes())?;
-        }
-
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&self.path, &json)?;
-        }
-
+        crate::config_context::atomic_write_file(&self.path, json.as_bytes(), Some(0o600))?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    #[cfg(unix)]
-    #[test]
-    fn save_writes_0600() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let tmp = TempDir::new().unwrap();
-        let auth_home = tmp.path().join("octos");
-        let mut store = AuthStore::at(&auth_home).unwrap();
-        store
-            .set(
-                "anthropic",
-                AuthCredential {
-                    access_token: "tok".into(),
-                    refresh_token: None,
-                    expires_at: None,
-                    provider: "anthropic".into(),
-                    auth_method: "paste_token".into(),
-                },
-            )
-            .unwrap();
-        let mode = std::fs::metadata(auth_home.join("auth.json"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn at_tightens_loose_permissions_on_open() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let tmp = TempDir::new().unwrap();
-        let auth_home = tmp.path().join("octos");
-        std::fs::create_dir_all(&auth_home).unwrap();
-        let path = auth_home.join("auth.json");
-        // Simulate a legacy / hand-copied store that is world-readable.
-        std::fs::write(&path, "{\"credentials\":{}}").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-        // Opening it must tighten the perms to 0600 (no plain-read leaving creds
-        // world/group readable).
-        let _store = AuthStore::at(&auth_home).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "at() must tighten a loose auth.json to 0600");
-    }
-
-    #[test]
-    fn should_not_treat_windows_not_found_under_file_auth_home_as_missing_store() {
-        let tmp = TempDir::new().unwrap();
-        let auth_home = tmp.path().join("auth-home");
-        std::fs::write(&auth_home, b"not-a-directory").unwrap();
-        let path = auth_home.join("auth.json");
-
-        // Windows reports ERROR_PATH_NOT_FOUND as NotFound when a path
-        // component is a regular file. That is a broken auth-home layout,
-        // not an absent credential store.
-        let error = AuthStore::auth_data_from_read(
-            &auth_home,
-            &path,
-            Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "simulated Windows path-not-found",
-            )),
-        )
-        .unwrap_err();
-        let detail = format!("{error:#}");
-        assert!(detail.contains("failed to read auth store"), "{detail}");
-        assert!(detail.contains(&path.display().to_string()), "{detail}");
-    }
-
-    #[test]
-    fn should_keep_not_found_as_missing_for_directory_or_absent_auth_home() {
-        let tmp = TempDir::new().unwrap();
-        for auth_home in [tmp.path().to_path_buf(), tmp.path().join("absent")] {
-            let path = auth_home.join("auth.json");
-            let data = AuthStore::auth_data_from_read(
-                &auth_home,
-                &path,
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "simulated missing auth.json",
-                )),
-            )
-            .unwrap();
-            assert!(data.credentials.is_empty());
-        }
-    }
-
-    #[test]
-    fn test_persistence() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("auth.json");
-
-        // Write
-        {
-            let mut store = AuthStore {
-                path: path.clone(),
-                data: AuthData::default(),
-            };
-            store
-                .set(
-                    "test",
-                    AuthCredential {
-                        access_token: "persisted".to_string(),
-                        refresh_token: Some("refresh".to_string()),
-                        expires_at: None,
-                        provider: "test".to_string(),
-                        auth_method: "oauth".to_string(),
-                    },
-                )
-                .unwrap();
-        }
-
-        // Read back
-        {
-            let content = std::fs::read_to_string(&path).unwrap();
-            let data: AuthData = serde_json::from_str(&content).unwrap();
-            assert_eq!(data.credentials["test"].access_token, "persisted");
-            assert_eq!(
-                data.credentials["test"].refresh_token.as_deref(),
-                Some("refresh")
-            );
-        }
     }
 }

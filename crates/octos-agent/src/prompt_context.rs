@@ -30,13 +30,16 @@ impl PromptContextPhase {
 }
 
 /// Metadata describing the model prompt being prepared.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PromptContextRequest {
     pub phase: PromptContextPhase,
     pub iteration: u32,
     pub provider_name: String,
     pub model_id: String,
     pub context_window: u32,
+    /// When set, a summary call made while preparing the prompt gives up as
+    /// soon as this is cancelled.
+    pub cancel: Option<tokio_util::sync::CancellationToken>,
 }
 
 /// Summary returned by a prompt context bridge invocation.
@@ -76,4 +79,10 @@ pub trait PromptContextManager: Send + Sync {
     /// route prediction. Implementations may rotate their epoch here; the
     /// default keeps non-OUP callers unchanged.
     fn observe_effective_provider_route(&self, _provider_name: &str, _model_id: &str) {}
+
+    /// Token usage of model calls made while preparing prompts (compaction
+    /// summaries) since the last call, handed out once so the turn counts it.
+    fn take_compaction_usage(&self) -> octos_llm::TokenUsage {
+        octos_llm::TokenUsage::default()
+    }
 }

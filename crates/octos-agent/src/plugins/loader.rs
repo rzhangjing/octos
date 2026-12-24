@@ -105,8 +105,8 @@ struct LoadedPluginTool {
 /// Optional knobs for plugin loading beyond `extra_env` and `work_dir`.
 ///
 /// Add new fields here when introducing host→plugin config injection so the
-/// existing `load_into` and `load_into_with_work_dir` signatures stay stable
-/// for callers that don't need the new functionality.
+/// loader signatures stay stable for callers that don't need the new
+/// functionality.
 #[derive(Debug, Default, Clone)]
 pub struct PluginLoadOptions<'a> {
     /// Per-process working directory for plugin executions.
@@ -116,28 +116,14 @@ pub struct PluginLoadOptions<'a> {
     /// without the opt-in never receive this struct.
     pub synthesis_config: Option<SynthesisConfig>,
     /// Strict signature policy. When `true`, plugins without a declared
-    /// `manifest.sha256` are REJECTED at load time (instead of the legacy
-    /// "warn and proceed" path) AND every invocation re-hashes the verified
-    /// executable bytes and compares against the load-time hash before
-    /// spawning. When `false` (the default), the legacy permissive flow is
-    /// preserved for backward compatibility.
+    /// `manifest.sha256` are REJECTED at load time instead of loading with
+    /// a warning.
     pub require_signed: bool,
-    /// Override the directory used to store the verified-hash ledger.
-    /// When `None`, the loader resolves to `~/.octos/cache/verified/` so
-    /// the ledger lives outside the skill source tree (writing into the
-    /// source dir taints ownership when the daemon runs as a different
-    /// uid — see 2026-05 fleet skill-dir-root-ownership bug). Tests pass
-    /// a tempdir here for isolation; production callers leave this `None`.
-    ///
-    /// IMPORTANT: only the hash ledger lives here. The plugin binary
-    /// itself executes from its skill source directory so that the
-    /// plugin's asset-resolution (which walks from `exe_parent` to find
-    /// sibling assets like `<skill>/styles/`) keeps working. PR #1319's
-    /// original revision additionally copied the binary bytes into this
-    /// directory and ran from there, which broke asset-bearing plugins
-    /// like `mofa-slides` (#1325). The hash file alone is sufficient to
-    /// solve the skill-dir-ownership goal.
-    pub verified_cache_dir: Option<PathBuf>,
+    /// Names removed from the environment a plugin inherits from the host
+    /// process, before `extra_env` is applied: a profile's own values still
+    /// reach the plugin through `extra_env`. A tenant profile lists the host's
+    /// provider credentials here so its skills never inherit them.
+    pub remove_inherited_env: Vec<String>,
 }
 
 impl PluginLoadResult {
@@ -188,51 +174,10 @@ impl PluginLoadResult {
 pub struct PluginLoader;
 
 impl PluginLoader {
-    /// Scan directories for plugins and register tools into the registry.
-    ///
-    /// Each plugin is a directory containing:
-    /// - `manifest.json` — plugin metadata and tool definitions
-    /// - An executable file (same name as directory, or `main`)
-    ///
-    /// `extra_env` is injected into plugin processes. Secret-like entries
-    /// (API keys, passwords, tokens, secrets) are only injected when the tool
-    /// manifest explicitly allowlists that environment variable.
-    ///
-    /// Returns a `PluginLoadResult` with tool count and any resolved extras
-    /// (MCP servers, hooks, prompt fragments).
-    pub fn load_into(
-        registry: &mut ToolRegistry,
-        dirs: &[PathBuf],
-        extra_env: &[(String, String)],
-    ) -> Result<PluginLoadResult> {
-        Self::load_into_with_work_dir(registry, dirs, extra_env, None)
-    }
-
-    /// Like `load_into`, but sets a working directory for plugin processes.
-    pub fn load_into_with_work_dir(
-        registry: &mut ToolRegistry,
-        dirs: &[PathBuf],
-        extra_env: &[(String, String)],
-        work_dir: Option<&Path>,
-    ) -> Result<PluginLoadResult> {
-        Self::load_into_with_options(
-            registry,
-            dirs,
-            extra_env,
-            PluginLoadOptions {
-                work_dir,
-                synthesis_config: None,
-                require_signed: false,
-                verified_cache_dir: None,
-            },
-        )
-    }
-
     /// Full-featured loader that accepts arbitrary [`PluginLoadOptions`].
     ///
     /// New host-controlled config (e.g. `synthesis_config`) is plumbed
-    /// through here so older `load_into` callers keep working without
-    /// signature churn.
+    /// through here without signature churn for existing callers.
     pub fn load_into_with_options(
         registry: &mut ToolRegistry,
         dirs: &[PathBuf],
@@ -270,16 +215,7 @@ impl PluginLoader {
         // `runtime/profile.rs::ProfileFactory`), so a stale per-profile
         // install would shadow a freshly-deployed global skill. We hit
         // this twice in 2026 (yangmi, douwentao) before consolidating.
-        let mut sources: Vec<octos_plugin::PluginSource> = Vec::with_capacity(dirs.len());
-        for dir in dirs {
-            if !dir.exists() {
-                continue;
-            }
-            sources.push(octos_plugin::PluginSource {
-                path: dir.clone(),
-                origin: octos_plugin::PluginOrigin::User,
-            });
-        }
+        let sources: Vec<PathBuf> = dirs.iter().filter(|dir| dir.exists()).cloned().collect();
         let extra_env_map: std::collections::HashMap<String, String> = extra_env
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -343,9 +279,13 @@ impl PluginLoader {
                             n -= 1;
                             continue;
                         }
-                        let risk =
-                            octos_core::ui_protocol::manifest_tool_risk(loaded.risk.as_deref());
-                        octos_core::ui_protocol::register_tool_approval_risk(name.clone(), risk);
+                        let risk = octos_ui_protocol::ui_protocol::manifest_tool_risk(
+                            loaded.risk.as_deref(),
+                        );
+                        octos_ui_protocol::ui_protocol::register_tool_approval_risk(
+                            name.clone(),
+                            risk,
+                        );
                         result.tool_names.push(name.clone());
                         registry.mark_as_plugin(&name);
                         registry.register(tool);
@@ -507,7 +447,7 @@ impl PluginLoader {
     }
 
     /// Load a single plugin directory and return its tools and extras.
-    pub fn load_plugin(
+    pub(crate) fn load_plugin(
         plugin_dir: &Path,
         extra_env: &[(String, String)],
     ) -> Result<(Vec<PluginTool>, SkillExtras)> {
@@ -519,7 +459,7 @@ impl PluginLoader {
     /// Returns `(tools, extras)`. If the manifest declares no tools but has
     /// extras (MCP servers, hooks, prompts), the executable search is skipped
     /// and an empty tool vec is returned alongside the resolved extras.
-    pub fn load_plugin_with_work_dir(
+    pub(crate) fn load_plugin_with_work_dir(
         plugin_dir: &Path,
         extra_env: &[(String, String)],
         work_dir: Option<&Path>,
@@ -531,14 +471,14 @@ impl PluginLoader {
                 work_dir,
                 synthesis_config: None,
                 require_signed: false,
-                verified_cache_dir: None,
+                remove_inherited_env: Vec::new(),
             },
         )
     }
 
     /// Full-featured single-plugin loader that accepts arbitrary
     /// [`PluginLoadOptions`].
-    pub fn load_plugin_with_options(
+    pub(crate) fn load_plugin_with_options(
         plugin_dir: &Path,
         extra_env: &[(String, String)],
         options: PluginLoadOptions<'_>,
@@ -556,10 +496,17 @@ impl PluginLoader {
         extra_env: &[(String, String)],
         options: PluginLoadOptions<'_>,
     ) -> Result<(Vec<LoadedPluginTool>, SkillExtras, Vec<LoadedSkillAction>)> {
+        if plugin_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(octos_plugin::is_retired_slides_skill)
+        {
+            eyre::bail!("The legacy slides package was retired; install pptx-runtime");
+        }
         let work_dir = options.work_dir;
         let synthesis_config = options.synthesis_config;
         let require_signed = options.require_signed;
-        let verified_cache_dir = options.verified_cache_dir.clone();
+        let remove_inherited_env = options.remove_inherited_env;
         // A dev skill (`octos skills dev`) runs from source that lives
         // elsewhere: refresh its manifest copy and launcher before reading
         // them. Unsigned source has no place under strict signing.
@@ -573,16 +520,10 @@ impl PluginLoader {
             }
             source_runtime::sync_dev_skill(plugin_dir, &dev)?;
         }
-        let manifest_path = plugin_dir.join("manifest.json");
-        let content = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| eyre::eyre!("no manifest.json: {e}"))?;
-        // Section C (codex review round-5 P1.1): compute manifest digest at
-        // load time so the pre-spawn re-hash gate can detect manifest
-        // tampering between load and invocation. Strict mode propagates
-        // this hash to `PluginTool` below; permissive mode discards it.
-        let manifest_load_hash = format!("{:x}", Sha256::digest(content.as_bytes()));
-        let manifest: PluginManifest = serde_json::from_str(&content)
-            .map_err(|e| eyre::eyre!("invalid manifest.json: {e}"))?;
+        let manifest = read_plugin_manifest(plugin_dir)?;
+        if octos_plugin::is_retired_slides_skill(&manifest.name) {
+            eyre::bail!("{} was retired; install pptx-runtime", manifest.name);
+        }
         validate_manifest_tool_schemas(&manifest)?;
 
         // Section B (codex review P1.2 + follow-up): under strict signing,
@@ -695,21 +636,10 @@ impl PluginLoader {
             );
         }
 
-        // Read executable content once for hash verification. The
-        // hash is recorded in the verified-hash ledger (cache) so a
-        // restart can short-circuit re-hashing when the in-place
-        // binary is unchanged. The pre-spawn re-hash gate in
-        // `PluginTool::execute` re-reads this same on-disk path and
-        // compares against `load_time_hash` to close the load->exec
-        // TOCTOU window.
+        // Verify the executable against the publisher hash in manifest.sha256.
         let exe_bytes = std::fs::read(&executable)
             .map_err(|e| eyre::eyre!("cannot read plugin executable: {e}"))?;
 
-        // Section C: capture the SHA-256 of the verified bytes so the
-        // pre-spawn re-hash gate (in `tool.rs::execute`) can compare against
-        // exactly what we approved at load time. The hash is computed once
-        // here and never recomputed — re-hashing only happens at invocation
-        // time, on the verified-exe path on disk.
         let load_time_hash = format!("{:x}", Sha256::digest(&exe_bytes));
 
         match &manifest.sha256 {
@@ -726,18 +656,7 @@ impl PluginLoader {
                 );
             }
             None => {
-                // Section B: when `require_signed` is on, reject the plugin
-                // immediately instead of the legacy "warn and proceed". The
-                // operator opted into strict integrity and an undeclared
-                // hash means we cannot prove the bytes on disk came from a
-                // known good source.
-                if require_signed {
-                    eyre::bail!(
-                        "plugin '{}' rejected: `plugins.require_signed` is enabled \
-                         and manifest.json has no `sha256` field",
-                        manifest.name,
-                    );
-                }
+                // `require_signed && manifest.sha256.is_none()` already bailed above.
                 warn!(
                     plugin = %manifest.name,
                     version = %manifest.version,
@@ -747,50 +666,12 @@ impl PluginLoader {
             }
         }
 
-        // Write a verified-hash ledger entry OUTSIDE the skill source dir
-        // recording "we hashed the in-place binary at time T and got hash
-        // H". The ledger lives at `<verified_cache_dir>/<plugin>/hash.txt`
-        // (production: `~/.octos/cache/verified/<plugin>/hash.txt`). The
-        // plugin executes from its skill source directory unchanged so
-        // asset-resolution (sibling `<skill>/styles/`, `<skill>/templates/`,
-        // etc. that plugins like `mofa-slides` walk via `exe_parent`) keeps
-        // working.
-        //
-        // The original 2026-05 ownership taint bug came from writing INTO
-        // the skill dir (`.<name>_verified` sibling); moving the metadata
-        // out alone is enough to fix that. PR #1319 additionally copied
-        // the binary bytes here and ran from the cache copy — that broke
-        // asset-bearing plugins (#1325 — mofa-slides "no styles installed
-        // on this deployment"). The binary-copy did not actually defend
-        // against the threat model either: an attacker with write access
-        // to the skill dir can swap the binary BEFORE the loader hashes,
-        // in which case we cache the wrong hash anyway. The pre-spawn
-        // re-hash gate in `PluginTool::execute` re-reads the in-place
-        // binary and compares against `load_time_hash`, which is what
-        // closes the load->exec TOCTOU window in practice.
-        let verified_hash_path =
-            resolve_verified_hash_path(verified_cache_dir.as_deref(), manifest.canonical_id())?;
-        if let Some(parent) = verified_hash_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                eyre::eyre!("cannot create verified cache dir {}: {e}", parent.display())
-            })?;
-        }
-        // Best-effort ledger refresh: write the current hash so a future
-        // load (same process or a restart) can short-circuit re-hashing
-        // when nothing has changed. Failure to write the ledger MUST NOT
-        // block plugin load — the gate keys on the in-memory
-        // `verified_exe_sha256` we've already computed.
-        if let Err(err) = std::fs::write(&verified_hash_path, &load_time_hash) {
-            warn!(
-                plugin = %manifest.name,
-                cache_path = %verified_hash_path.display(),
-                error = %err,
-                "failed to write verified-hash ledger (continuing — load not blocked)"
-            );
-        }
-
         // Collect env vars to filter out
-        let blocked_env: Vec<String> = BLOCKED_ENV_VARS.iter().map(|s| s.to_string()).collect();
+        let blocked_env: Vec<String> = BLOCKED_ENV_VARS
+            .iter()
+            .map(|s| s.to_string())
+            .chain(remove_inherited_env)
+            .collect();
 
         // Cancellation-safety (codex review of 7c3e5eac): clamp a manifest
         // `timeout_secs` to the registry's per-tool backstop
@@ -818,27 +699,18 @@ impl PluginLoader {
         // manifest.tools. Schema validation has already rejected provider-
         // incompatible tool schemas; tools that fail registration hygiene
         // below are skipped, so drop them from spawn_only metadata too.
-        let spawn_only_names: Vec<String> = manifest
+        let mut spawn_only_names = Vec::new();
+        let mut spawn_only_msgs = std::collections::HashMap::new();
+        for t in manifest
             .tools
             .iter()
             .filter(|t| t.spawn_only && t.validate_for_registration().is_ok())
-            .map(|t| t.name.clone())
-            .collect();
-        let spawn_only_msgs: std::collections::HashMap<String, String> = manifest
-            .tools
-            .iter()
-            .filter(|t| {
-                t.spawn_only
-                    && t.spawn_only_message.is_some()
-                    && t.validate_for_registration().is_ok()
-            })
-            .map(|t| {
-                (
-                    t.name.clone(),
-                    t.spawn_only_message.clone().unwrap_or_default(),
-                )
-            })
-            .collect();
+        {
+            spawn_only_names.push(t.name.clone());
+            if let Some(msg) = &t.spawn_only_message {
+                spawn_only_msgs.insert(t.name.clone(), msg.clone());
+            }
+        }
 
         let plugin_name = manifest.canonical_id().to_string();
         // RFC-1: snapshot the dispatcher metadata BEFORE `manifest.tools`
@@ -955,10 +827,7 @@ impl PluginLoader {
                 let manifest_risk = def.risk.clone();
                 let def = apply_builtin_env_allowlist(&plugin_name, def);
                 // Run the plugin from its original skill source dir path
-                // — NOT from the cache. The pre-spawn re-hash gate in
-                // `PluginTool::execute` re-reads this same path and
-                // compares against `load_time_hash` (closes the
-                // load->exec TOCTOU window). Executing in place keeps
+                // — NOT from the cache. Executing in place keeps
                 // plugin asset-resolution intact: skills like mofa-slides
                 // walk from `exe_parent` to find sibling `styles/` /
                 // `templates/` directories that don't exist in the cache
@@ -971,28 +840,6 @@ impl PluginLoader {
                     .with_timeout(timeout);
                 if let Some((source, project_id)) = vertex_token_source.clone() {
                     tool = tool.with_vertex_token_source(source, project_id);
-                }
-                // Section C (codex review P2): stash the load-time hash ONLY
-                // when the operator opted into integrity for this plugin —
-                // either the manifest declared `sha256` (the author signaled
-                // care) OR `require_signed = true` (the host signaled care).
-                // For legacy unsigned plugins under permissive mode we skip
-                // the rehash gate entirely so we don't add a full executable
-                // read to every invocation and so the verified-copy refresh
-                // path stays cheap. Under strict mode the rehash gate fires
-                // unconditionally (`require_signed` propagated to the tool).
-                if manifest.sha256.is_some() || require_signed {
-                    tool = tool.with_verified_sha256(load_time_hash.clone(), require_signed);
-                }
-                // Section C (codex review round-5 P1.1): also stash the
-                // manifest digest under strict mode so a runtime manifest
-                // swap (changing `risk`, `env`, schemas) is detected at
-                // the pre-spawn gate.
-                if require_signed {
-                    tool = tool.with_manifest_sha256(
-                        manifest_load_hash.clone(),
-                        manifest_path.clone(),
-                    );
                 }
                 if let Some(dir) = work_dir {
                     tool = tool.with_work_dir(dir.to_path_buf());
@@ -1122,7 +969,6 @@ fn validate_manifest_tool_schemas_with(
     for tool in &manifest.tools {
         errors.extend(octos_plugin::validate_schema(
             &tool.name,
-            octos_plugin::SchemaKind::Input,
             &tool.input_schema,
             profile,
         ));
@@ -1147,9 +993,7 @@ fn validate_manifest_tool_schemas_with(
 
 fn apply_builtin_env_allowlist(plugin_name: &str, mut def: PluginToolDef) -> PluginToolDef {
     let envs = match (plugin_name, def.name.as_str()) {
-        ("mofa-slides", "mofa_slides") | ("mofa-infographic", "mofa_infographic") => {
-            GENERATIVE_SKILL_ENV_ALLOWLIST
-        }
+        ("mofa-infographic", "mofa_infographic") => GENERATIVE_SKILL_ENV_ALLOWLIST,
         _ => return def,
     };
 
@@ -1161,17 +1005,19 @@ fn apply_builtin_env_allowlist(plugin_name: &str, mut def: PluginToolDef) -> Plu
     def
 }
 
+fn read_plugin_manifest(plugin_dir: &Path) -> Result<PluginManifest> {
+    let content = std::fs::read_to_string(plugin_dir.join("manifest.json"))
+        .map_err(|e| eyre::eyre!("no manifest.json: {e}"))?;
+    serde_json::from_str(&content).map_err(|e| eyre::eyre!("invalid manifest.json: {e}"))
+}
+
 /// Ensure a plugin directory has a runnable executable for manifests that
 /// declare tools. Returns `true` if a fallback executable was created.
 pub(crate) fn ensure_plugin_executable(plugin_dir: &Path) -> Result<bool> {
-    let manifest_path = plugin_dir.join("manifest.json");
-    if !manifest_path.exists() {
+    if !plugin_dir.join("manifest.json").exists() {
         return Ok(false);
     }
-    let content = std::fs::read_to_string(&manifest_path)
-        .map_err(|e| eyre::eyre!("no manifest.json: {e}"))?;
-    let manifest: PluginManifest =
-        serde_json::from_str(&content).map_err(|e| eyre::eyre!("invalid manifest.json: {e}"))?;
+    let manifest = read_plugin_manifest(plugin_dir)?;
     ensure_plugin_executable_for_manifest(plugin_dir, &manifest)
 }
 
@@ -1179,7 +1025,7 @@ fn ensure_plugin_executable_for_manifest(
     plugin_dir: &Path,
     manifest: &PluginManifest,
 ) -> Result<bool> {
-    if manifest.tools.is_empty() {
+    if manifest.tools.is_empty() || octos_plugin::is_retired_slides_skill(&manifest.name) {
         return Ok(false);
     }
     let main_path = plugin_dir.join("main");
@@ -1327,85 +1173,6 @@ fi
 exec "$BIN" "$@"
 "#
     )
-}
-
-/// Resolve where to store the verified-hash ledger entry for a plugin.
-///
-/// The cache directory layout is `<base>/<plugin_name>/hash.txt`, where
-/// `hash.txt` contains the SHA-256 (lowercase hex) of the plugin
-/// executable as last hashed by the loader. The directory is a ledger
-/// only — the binary itself stays in the skill source directory so
-/// asset-bearing plugins (`<skill>/styles/`, `<skill>/templates/`, etc.)
-/// keep working. See the comment block at the call site for the full
-/// rationale.
-///
-/// Resolution order:
-/// 1. Explicit `override_dir` from [`PluginLoadOptions::verified_cache_dir`]
-///    (used by tests to isolate from the real cache).
-/// 2. Under `cargo test`, a process-scoped tempdir auto-cleaned at exit —
-///    keeps the test suite from polluting `~/.octos/cache/verified/` and
-///    avoids cross-test races on shared plugin names.
-/// 3. `~/.octos/cache/verified/` derived from `dirs::home_dir()`.
-/// 4. `std::env::temp_dir().join("octos-verified")` as a last resort when
-///    HOME is unavailable (e.g. sandbox).
-///
-/// Returns `<base>/<plugin_name>/hash.txt`. The caller is responsible
-/// for `create_dir_all` on the parent before writing.
-fn resolve_verified_hash_path(override_dir: Option<&Path>, plugin_name: &str) -> Result<PathBuf> {
-    // Guard against a plugin name with path separators that would let a
-    // malicious manifest escape the cache root. The manifest loader already
-    // validates this for tool registration, but we belt-and-brace here so
-    // future call sites that bypass tool validation still land in a safe
-    // subdir.
-    if plugin_name.contains('/')
-        || plugin_name.contains('\\')
-        || plugin_name == "."
-        || plugin_name == ".."
-        || plugin_name.is_empty()
-    {
-        eyre::bail!("plugin name {plugin_name:?} not safe for cache path");
-    }
-    let base = if let Some(dir) = override_dir {
-        dir.to_path_buf()
-    } else if cfg!(test) {
-        // Tests that don't care about the verified-hash location still go
-        // through this default path; keep them out of the user's real
-        // cache (and let TempDir auto-cleanup at process exit).
-        test_default_cache_dir()
-    } else if let Some(home) = dirs::home_dir() {
-        home.join(".octos").join("cache").join("verified")
-    } else {
-        std::env::temp_dir().join("octos-verified")
-    };
-    Ok(base.join(plugin_name).join("hash.txt"))
-}
-
-/// Process-scoped tempdir for tests that don't explicitly pass a
-/// `verified_cache_dir`. Created once on first access; auto-cleaned when
-/// the test process exits. Without this, every test would write into the
-/// dev machine's real `~/.octos/cache/verified/` and tests reusing the
-/// same plugin name in parallel would race.
-#[cfg(test)]
-fn test_default_cache_dir() -> PathBuf {
-    use std::sync::OnceLock;
-    static TEST_CACHE: OnceLock<tempfile::TempDir> = OnceLock::new();
-    TEST_CACHE
-        .get_or_init(|| {
-            tempfile::Builder::new()
-                .prefix("octos-verified-test-")
-                .tempdir()
-                .expect("create test verified cache tempdir")
-        })
-        .path()
-        .to_path_buf()
-}
-
-/// Non-test stub so the default branch in `resolve_verified_hash_path`
-/// compiles outside `cfg(test)` without a `cfg!(test)` flicker.
-#[cfg(not(test))]
-#[allow(dead_code)]
-fn test_default_cache_dir() -> PathBuf {
-    PathBuf::new()
 }
 
 /// Check if a path is a regular executable file (Unix).

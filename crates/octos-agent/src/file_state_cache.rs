@@ -17,8 +17,6 @@
 //! - `clear` drops every entry and resets `total_size_bytes` to 0.
 //! - A new model context starts with `empty_for_new_context`: another
 //!   context's read records are not evidence that this context saw the body.
-//! - `clone_for_subagent` is a legacy independent snapshot operation; copied
-//!   entries are valid only when the same visible read results are retained.
 //!
 //! The cache is intentionally wrapped in internal mutability (a single
 //! `Mutex`) so tools can consult it through an `Arc<FileStateCache>` without
@@ -31,10 +29,10 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 /// Default maximum number of cached entries. Matches Claude Code's 100.
-pub const DEFAULT_MAX_ENTRIES: usize = 100;
+pub(crate) const DEFAULT_MAX_ENTRIES: usize = 100;
 
 /// Default maximum total cached bytes. Matches Claude Code's 25 MB.
-pub const DEFAULT_MAX_TOTAL_BYTES: usize = 25 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_TOTAL_BYTES: usize = 25 * 1024 * 1024;
 
 /// Prefix used for the typed "file unchanged" tool-result placeholder.
 ///
@@ -42,12 +40,12 @@ pub const DEFAULT_MAX_TOTAL_BYTES: usize = 25 * 1024 * 1024;
 /// `"[FILE_UNCHANGED] No changes since last read: {path} (cached view
 /// {start}..{end}). Use the previous tool result."` — see
 /// [`format_file_unchanged_stub`].
-pub const FILE_UNCHANGED_STUB_PREFIX: &str = "[FILE_UNCHANGED]";
+pub(crate) const FILE_UNCHANGED_STUB_PREFIX: &str = "[FILE_UNCHANGED]";
 
 /// Format the canonical `FILE_UNCHANGED_STUB` output used by file tools.
 ///
 /// `view_range` is optional — pass `None` for a full-file view.
-pub fn format_file_unchanged_stub(path: &Path, view_range: Option<(u64, u64)>) -> String {
+pub(crate) fn format_file_unchanged_stub(path: &Path, view_range: Option<(u64, u64)>) -> String {
     match view_range {
         Some((start, end)) => format!(
             "{} No changes since last read: {} (cached view {}..{}). Use the previous tool result.",
@@ -134,8 +132,7 @@ impl Inner {
 
 /// LRU cache of file-state entries with mtime-based invalidation.
 ///
-/// Cloning yields a deep snapshot; it does not establish what another model
-/// context has seen. Use [`FileStateCache::empty_for_new_context`] for children.
+/// Use [`FileStateCache::empty_for_new_context`] for independent child contexts.
 #[derive(Debug)]
 pub struct FileStateCache {
     max_entries: usize,
@@ -160,28 +157,6 @@ impl FileStateCache {
         FileStateCacheBuilder::default()
     }
 
-    /// Maximum number of cached entries.
-    pub fn max_entries(&self) -> usize {
-        self.max_entries
-    }
-
-    /// Maximum total cached bytes across all entries.
-    pub fn max_total_bytes(&self) -> usize {
-        self.max_total_bytes
-    }
-
-    /// Total bytes currently cached.
-    pub fn total_size_bytes(&self) -> usize {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.total_size_bytes
-    }
-
-    /// Number of cached entries.
-    pub fn len(&self) -> usize {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.entries.len()
-    }
-
     /// Whether the cache currently has no recorded entries.
     pub fn is_empty(&self) -> bool {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -201,16 +176,6 @@ impl FileStateCache {
         let entry = stored.clone();
         inner.bump_to_back(path);
         Some(entry)
-    }
-
-    /// Look up `path` without mtime validation.
-    ///
-    /// Useful for diagnostics and for the "did we ever see this file" check
-    /// an integration test needs. Most callers should prefer [`Self::get`]
-    /// which enforces the mtime invariant.
-    pub fn peek(&self, path: &Path) -> Option<CacheEntry> {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.entries.get(path).cloned()
     }
 
     /// Insert or update an entry, bumping it to the most-recent LRU slot and
@@ -322,26 +287,6 @@ impl FileStateCache {
         }
     }
 
-    /// Return a deep-copied snapshot (legacy method name).
-    ///
-    /// The child's writes/invalidations do not race the parent. The caps are
-    /// copied verbatim. This does NOT make the read claims valid for a new
-    /// transcript. Independent spawned contexts must use
-    /// [`Self::empty_for_new_context`] instead.
-    pub fn clone_for_subagent(&self) -> Self {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let snapshot = Inner {
-            entries: inner.entries.clone(),
-            order: inner.order.clone(),
-            total_size_bytes: inner.total_size_bytes,
-        };
-        Self {
-            max_entries: self.max_entries,
-            max_total_bytes: self.max_total_bytes,
-            inner: Mutex::new(snapshot),
-        }
-    }
-
     /// Cheap 64-bit FNV-1a hash of a byte slice.
     ///
     /// Good enough for cache identity — we're not protecting against
@@ -363,7 +308,7 @@ impl FileStateCache {
     ///
     /// The check is deliberately cheap: if the first 4 KB is valid UTF-8 and
     /// contains no `\0` byte, we treat it as text.
-    pub fn is_text_cacheable(content: &[u8]) -> bool {
+    pub(crate) fn is_text_cacheable(content: &[u8]) -> bool {
         let prefix_len = content.len().min(4096);
         let prefix = &content[..prefix_len];
         if prefix.contains(&0u8) {
@@ -381,7 +326,7 @@ impl FileStateCache {
     ];
 
     /// Whether `path`'s extension is in the known-binary deny list.
-    pub fn has_binary_extension(path: &Path) -> bool {
+    pub(crate) fn has_binary_extension(path: &Path) -> bool {
         path.extension()
             .and_then(|e| e.to_str())
             .map(|ext| {
@@ -389,12 +334,6 @@ impl FileStateCache {
                 Self::NON_TEXT_EXTS.iter().any(|&b| b == lower)
             })
             .unwrap_or(false)
-    }
-}
-
-impl Clone for FileStateCache {
-    fn clone(&self) -> Self {
-        self.clone_for_subagent()
     }
 }
 
@@ -418,12 +357,6 @@ impl FileStateCacheBuilder {
     /// Maximum number of cached entries (must be >= 1).
     pub fn max_entries(mut self, value: usize) -> Self {
         self.max_entries = value.max(1);
-        self
-    }
-
-    /// Maximum total cached bytes (must be >= 1).
-    pub fn max_total_bytes(mut self, value: usize) -> Self {
-        self.max_total_bytes = value.max(1);
         self
     }
 

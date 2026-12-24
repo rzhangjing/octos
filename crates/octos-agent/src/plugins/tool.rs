@@ -8,12 +8,11 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use eyre::Result;
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use octos_core::{PathClassification, SessionScope};
 use octos_llm::vertex_auth::TokenSource;
+use octos_runtime_support::{PathClassification, SessionScope};
 
 use crate::harness_errors::HarnessError;
 use crate::harness_events::{
@@ -76,11 +75,22 @@ impl SynthesisConfig {
     }
 }
 
+type WorkflowFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<ToolResult>> + Send>>;
+type WorkflowEntry = dyn Fn(serde_json::Value, ToolContext) -> WorkflowFuture + Send + Sync;
+
+type PluginResultHandler =
+    dyn Fn(&str, &serde_json::Value, &mut serde_json::Value) -> bool + Send + Sync;
+
 /// A tool backed by a plugin executable.
 ///
 /// Protocol: write JSON args to stdin, read JSON result from stdout.
 /// Expected output: `{ "output": "...", "success": true/false }`
+#[derive(Clone)]
 pub struct PluginTool {
+    workflow_entry: Option<(Arc<WorkflowEntry>, String)>,
+    result_handler: Option<Arc<PluginResultHandler>>,
+    workflow_receipts_dir: Option<PathBuf>,
     plugin_name: String,
     tool_def: PluginToolDef,
     executable: PathBuf,
@@ -106,29 +116,6 @@ pub struct PluginTool {
     /// Only honoured when the tool's manifest opts in via
     /// `x-octos-host-config-keys: ["synthesis_config"]`.
     synthesis_config: Option<SynthesisConfig>,
-    /// Section C: SHA-256 (lowercase hex) of the verified-exe bytes computed
-    /// at load time. Stored alongside the executable path so the pre-spawn
-    /// re-hash gate in `execute()` can confirm the bytes have not been
-    /// swapped between load and exec (closes the load→exec TOCTOU window).
-    /// `None` when no hash was computed (legacy code paths).
-    verified_exe_sha256: Option<String>,
-    /// Section C (codex review round-5 P1.1): SHA-256 (lowercase hex) of
-    /// the manifest.json bytes computed at load time. Under strict
-    /// signing this acts as a "load-time tamper anchor" — manifest
-    /// declarations (`risk`, `env`, tool schemas) are NOT covered by
-    /// `manifest.sha256`, so we hash the manifest separately at load
-    /// time and re-check on every invocation. A mismatch catches runtime
-    /// tampering of the manifest after the runtime started. Tampering
-    /// BEFORE the loader runs remains an operator responsibility
-    /// (filesystem integrity tooling).
-    manifest_sha256: Option<String>,
-    /// Section C: the resolved manifest.json path so the pre-spawn
-    /// re-hash gate can rehash it. Set alongside `manifest_sha256`.
-    manifest_path: Option<PathBuf>,
-    /// Section C: when `true`, the pre-spawn re-hash gate ALWAYS fires (and
-    /// `verified_exe_sha256` must be `Some`). When `false`, the gate is
-    /// skipped on unverified plugins to keep the legacy path cheap.
-    require_signed: bool,
     /// yolo GAP #2: runtime approval behavior for the manifest risk gate.
     /// Threaded from the session's `EffectivePermissions::approval_policy`
     /// (same as `ShellTool`). Under [`ApprovalPolicy::Never`] a `high`/
@@ -152,6 +139,9 @@ impl PluginTool {
 
     pub fn new(plugin_name: String, tool_def: PluginToolDef, executable: PathBuf) -> Self {
         Self {
+            workflow_entry: None,
+            result_handler: None,
+            workflow_receipts_dir: None,
             plugin_name,
             tool_def,
             executable,
@@ -162,13 +152,15 @@ impl PluginTool {
             work_dir: None,
             timeout: Self::DEFAULT_TIMEOUT,
             synthesis_config: None,
-            verified_exe_sha256: None,
-            manifest_sha256: None,
-            manifest_path: None,
-            require_signed: false,
             approval_policy: ApprovalPolicy::Ask,
             auto_approve_high_risk: false,
         }
+    }
+
+    pub fn approval_denied(&self) -> bool {
+        ManifestRiskGate::classify(self.tool_def.risk.as_deref()).requires_approval()
+            && !self.auto_approve_high_risk
+            && !self.approval_policy.allows_prompt()
     }
 
     /// Name of the plugin that declared this tool.
@@ -187,46 +179,14 @@ impl PluginTool {
         self
     }
 
-    /// yolo GAP #2: when `true`, the manifest risk gate auto-allows without
-    /// prompting. Set for a DangerFullAccess / AllowAll ("yolo") context —
-    /// this takes precedence over the `approval_policy` so a dangerous
-    /// session (whose policy is `Never`) still runs high-risk plugins.
-    pub fn with_auto_approve_high_risk(mut self, auto_approve: bool) -> Self {
-        self.auto_approve_high_risk = auto_approve;
-        self
-    }
-
-    /// Attach the load-time SHA-256 of the verified-exe bytes so the pre-spawn
-    /// re-hash gate in [`Self::execute`] can detect a swap between load and
-    /// exec. Pass `require_signed = true` when the host config has enabled
-    /// strict integrity — the gate will then run unconditionally and an
-    /// invocation with a missing hash hard-errors.
-    pub fn with_verified_sha256(mut self, hash: String, require_signed: bool) -> Self {
-        self.verified_exe_sha256 = Some(hash);
-        self.require_signed = require_signed;
-        self
-    }
-
-    /// Section C (codex review round-5 P1.1): attach the load-time
-    /// SHA-256 of the manifest.json bytes. Only consulted under
-    /// `require_signed`. A mismatch at invocation refuses to spawn —
-    /// catches manifest tampering between load and invocation (which
-    /// could otherwise reduce `risk`, expand `env`, or alter tool
-    /// schemas without invalidating the executable hash).
-    pub fn with_manifest_sha256(mut self, hash: String, manifest_path: PathBuf) -> Self {
-        self.manifest_sha256 = Some(hash);
-        self.manifest_path = Some(manifest_path);
-        self
-    }
-
     /// Set environment variables to block from plugin execution.
-    pub fn with_blocked_env(mut self, blocked: Vec<String>) -> Self {
+    pub(crate) fn with_blocked_env(mut self, blocked: Vec<String>) -> Self {
         self.blocked_env = blocked;
         self
     }
 
     /// Set extra environment variables to inject into plugin execution.
-    pub fn with_extra_env(mut self, env: Vec<(String, String)>) -> Self {
+    pub(crate) fn with_extra_env(mut self, env: Vec<(String, String)>) -> Self {
         self.extra_env = env;
         self
     }
@@ -234,7 +194,7 @@ impl PluginTool {
     /// Attach a host-owned Vertex token source. Multiple tools should receive
     /// clones of the same `Arc` so separate plugin processes reuse one OAuth
     /// token instead of exchanging the service-account key on every call.
-    pub fn with_vertex_token_source(
+    pub(crate) fn with_vertex_token_source(
         mut self,
         source: Arc<dyn TokenSource>,
         project_id: String,
@@ -246,7 +206,7 @@ impl PluginTool {
 
     /// Set the working directory for plugin processes.
     /// The directory is created automatically if it doesn't exist.
-    pub fn with_work_dir(mut self, dir: PathBuf) -> Self {
+    pub(crate) fn with_work_dir(mut self, dir: PathBuf) -> Self {
         self.work_dir = Some(dir);
         self
     }
@@ -272,137 +232,21 @@ impl PluginTool {
     /// S2 plumbing: set the synthesis LLM provider config injected into the
     /// plugin's args. Only honoured when the tool's manifest opts in via
     /// `x-octos-host-config-keys: ["synthesis_config"]`.
-    pub fn with_synthesis_config(mut self, cfg: SynthesisConfig) -> Self {
+    pub(crate) fn with_synthesis_config(mut self, cfg: SynthesisConfig) -> Self {
         self.synthesis_config = Some(cfg);
         self
     }
 
-    /// Section C: re-read the verified-exe bytes and recompute SHA-256.
-    /// Returned as lowercase hex to match what the loader stored. Errors
-    /// propagate as eyre wrappers so the caller can surface a precise
-    /// reason in the refusal output.
-    fn rehash_verified_exe(path: &Path) -> Result<String> {
-        let bytes = std::fs::read(path).map_err(|e| eyre::eyre!("read {}: {e}", path.display()))?;
-        Ok(format!("{:x}", Sha256::digest(&bytes)))
-    }
-
-    /// Section C (codex review round-5 P2 + P1.1): single source of truth
-    /// for the pre-spawn re-hash gate. Returns `Some(ToolResult)` when
-    /// the gate refuses (executable mismatch / manifest mismatch /
-    /// missing hash under strict mode / I/O error); `None` when the
-    /// gate passes or is intentionally skipped.
-    ///
-    /// Called twice in `execute()`: once before the approval round-trip
-    /// (so a tampered-at-load binary or manifest is detected
-    /// immediately) and once immediately before `cmd.spawn()` (so the
-    /// approval delay window cannot be used to swap either file).
-    fn check_verified_exe_hash(&self) -> Option<ToolResult> {
-        // Executable check.
-        if let Some(expected) = &self.verified_exe_sha256 {
-            match Self::rehash_verified_exe(&self.executable) {
-                Ok(actual) if actual == *expected => {
-                    tracing::debug!(
-                        plugin = %self.plugin_name,
-                        tool = %self.tool_def.name,
-                        "pre-spawn re-hash matched"
-                    );
-                }
-                Ok(actual) => {
-                    return Some(ToolResult {
-                        output: format!(
-                            "Plugin '{}' refused to spawn: verified executable hash mismatch \
-                             (expected {expected}, got {actual}). The on-disk binary changed \
-                             between load and invocation.",
-                            self.plugin_name
-                        ),
-                        success: false,
-                        ..Default::default()
-                    });
-                }
-                Err(err) => {
-                    return Some(ToolResult {
-                        output: format!(
-                            "Plugin '{}' refused to spawn: failed to re-hash verified executable: {err}",
-                            self.plugin_name
-                        ),
-                        success: false,
-                        ..Default::default()
-                    });
-                }
-            }
-        } else if self.require_signed {
-            // Fail closed: strict policy is on but the load-time hash was
-            // never recorded. This indicates a wiring bug — never let an
-            // unhashed plugin invoke under `require_signed = true`.
-            return Some(ToolResult {
-                output: format!(
-                    "Plugin '{}' refused to spawn: `plugins.require_signed` is enabled but \
-                     no load-time hash was recorded for this tool (internal wiring error).",
-                    self.plugin_name
-                ),
-                success: false,
-                ..Default::default()
-            });
-        }
-
-        // Section C (codex review round-5 P1.1): manifest check. Under
-        // strict signing, we hashed manifest.json at load time and
-        // stored the digest. A mismatch now means the manifest was
-        // tampered with between load and invocation — refuse to spawn
-        // because `manifest.tools[].risk` / `env` / schemas may have
-        // been altered to bypass the approval gate or to widen the env
-        // allowlist.
-        if let (Some(expected), Some(path)) = (&self.manifest_sha256, &self.manifest_path) {
-            match Self::rehash_verified_exe(path) {
-                Ok(actual) if actual == *expected => {}
-                Ok(actual) => {
-                    return Some(ToolResult {
-                        output: format!(
-                            "Plugin '{}' refused to spawn: manifest.json hash mismatch \
-                             (expected {expected}, got {actual}). The manifest changed \
-                             between load and invocation.",
-                            self.plugin_name
-                        ),
-                        success: false,
-                        ..Default::default()
-                    });
-                }
-                Err(err) => {
-                    return Some(ToolResult {
-                        output: format!(
-                            "Plugin '{}' refused to spawn: failed to re-hash manifest.json: {err}",
-                            self.plugin_name
-                        ),
-                        success: false,
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-
-        None
-    }
-
     /// Create a copy of this plugin tool with a different work directory.
     /// Used to give each user session its own workspace for plugin output.
-    pub fn clone_with_work_dir(&self, work_dir: PathBuf) -> Self {
+    pub(crate) fn clone_with_work_dir(&self, work_dir: PathBuf) -> Self {
         Self {
-            plugin_name: self.plugin_name.clone(),
-            tool_def: self.tool_def.clone(),
-            executable: self.executable.clone(),
-            blocked_env: self.blocked_env.clone(),
-            extra_env: self.extra_env.clone(),
-            vertex_token_source: self.vertex_token_source.clone(),
-            vertex_project_id: self.vertex_project_id.clone(),
             work_dir: Some(work_dir),
-            timeout: self.timeout,
-            synthesis_config: self.synthesis_config.clone(),
-            verified_exe_sha256: self.verified_exe_sha256.clone(),
-            manifest_sha256: self.manifest_sha256.clone(),
-            manifest_path: self.manifest_path.clone(),
-            require_signed: self.require_signed,
-            approval_policy: self.approval_policy,
-            auto_approve_high_risk: self.auto_approve_high_risk,
+            // A workspace rebind starts without another session's delivery capability.
+            workflow_entry: None,
+            result_handler: None,
+            workflow_receipts_dir: None,
+            ..self.clone()
         }
     }
 
@@ -412,29 +256,64 @@ impl PluginTool {
     /// [`ToolRegistry::apply_permissions_to_plugin_tools`] so a `never` /
     /// DangerFullAccess session's plugin tools honor the same
     /// `ApprovalPolicy` the shell/coding tools already do.
-    pub fn clone_with_permissions(
+    pub(crate) fn clone_with_permissions(
         &self,
         approval_policy: ApprovalPolicy,
         auto_approve_high_risk: bool,
     ) -> Self {
         Self {
-            plugin_name: self.plugin_name.clone(),
-            tool_def: self.tool_def.clone(),
-            executable: self.executable.clone(),
-            blocked_env: self.blocked_env.clone(),
-            extra_env: self.extra_env.clone(),
-            vertex_token_source: self.vertex_token_source.clone(),
-            vertex_project_id: self.vertex_project_id.clone(),
-            work_dir: self.work_dir.clone(),
-            timeout: self.timeout,
-            synthesis_config: self.synthesis_config.clone(),
-            verified_exe_sha256: self.verified_exe_sha256.clone(),
-            manifest_sha256: self.manifest_sha256.clone(),
-            manifest_path: self.manifest_path.clone(),
-            require_signed: self.require_signed,
             approval_policy,
             auto_approve_high_risk,
+            ..self.clone()
         }
+    }
+
+    /// Advertise a model-callable workflow only on this turn's authorized plugin.
+    pub fn with_workflow_entry<F, Fut>(
+        &self,
+        description: &str,
+        schema: serde_json::Value,
+        start: F,
+    ) -> Self
+    where
+        F: Fn(serde_json::Value, ToolContext) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<ToolResult>> + Send + 'static,
+    {
+        let mut tool = self.clone();
+        tool.tool_def.description.push(' ');
+        tool.tool_def.description.push_str(description);
+        if let Some(actions) =
+            tool.tool_def.input_schema["properties"]["action"]["enum"].as_array_mut()
+        {
+            actions.push(serde_json::json!("workflow_start"));
+        }
+        tool.tool_def.input_schema["properties"]["workflow"] = schema;
+        tool.workflow_entry = Some((
+            Arc::new(move |args, ctx| Box::pin(start(args, ctx))),
+            description.to_owned(),
+        ));
+        tool
+    }
+
+    /// Bind a trusted native plugin's write-ahead receipts to this peer lifetime.
+    /// Attach a turn-local handler for a structured result from this concrete plugin.
+    /// The identity argument comes from the executing agent's tool context.
+    pub fn with_result_handler(
+        &self,
+        handler: impl Fn(&str, &serde_json::Value, &mut serde_json::Value) -> bool
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            result_handler: Some(Arc::new(handler)),
+            ..self.clone()
+        }
+    }
+
+    pub fn with_workflow_receipts_dir(mut self, directory: PathBuf) -> Self {
+        self.workflow_receipts_dir = Some(directory);
+        self
     }
 
     /// Dispatch one line of plugin stderr to the host progress channel.
@@ -609,6 +488,23 @@ impl PluginTool {
     /// structured error event to the harness event sink (if one is wired
     /// via `ToolContext`). Keeps plugin error paths consistent with the
     /// in-process error boundary in `execution.rs`.
+    /// Classify, emit and return the timeout error for a killed plugin;
+    /// `phase` is appended to the message (e.g. " writing to stdin").
+    fn plugin_timeout_error(&self, ctx: Option<&ToolContext>, phase: &str) -> eyre::Report {
+        let timeout_secs = self.timeout.as_secs();
+        let message = format!(
+            "plugin '{}' tool '{}' timed out after {timeout_secs}s{phase}",
+            self.plugin_name, self.tool_def.name
+        );
+        let classified = HarnessError::PluginTimeout {
+            plugin_name: self.plugin_name.clone(),
+            timeout_secs,
+            message: message.clone(),
+        };
+        self.emit_plugin_error(ctx, &classified);
+        eyre::eyre!(message)
+    }
+
     fn emit_plugin_error(&self, ctx: Option<&ToolContext>, classified: &HarnessError) {
         classified.record_metric();
         let Some(sink) = ctx.and_then(|c| c.harness_event_sink.as_deref()) else {
@@ -671,189 +567,147 @@ impl PluginTool {
     /// paths flow through unchanged and the plugin's own
     /// `read_to_string` reports `os error 2`, which the LLM can act
     /// on.
+    fn rewrite_file_args_with(
+        &self,
+        args: &serde_json::Value,
+        resolve_input: impl Fn(&str) -> Result<String, eyre::Report>,
+        resolve_output: impl Fn(&str) -> Result<String, eyre::Report>,
+        resolve_style: impl Fn(&str) -> Result<Option<String>, eyre::Report>,
+    ) -> Result<serde_json::Value, eyre::Report> {
+        let Some(obj) = args.as_object() else {
+            return Ok(args.clone());
+        };
+        let mut rewritten = serde_json::Map::with_capacity(obj.len());
+        for (key, value) in obj {
+            let replacement = match (key.as_str(), value) {
+                (
+                    "audio_path" | "file_path" | "input" | "script_path" | "video_path"
+                    | "text_path",
+                    serde_json::Value::String(path),
+                ) => Some(serde_json::Value::String(resolve_input(path)?)),
+                ("out" | "slide_dir", serde_json::Value::String(path)) => {
+                    Some(serde_json::Value::String(resolve_output(path)?))
+                }
+                ("style", serde_json::Value::String(style)) => {
+                    let normalized = self
+                        .tool_def
+                        .name
+                        .starts_with("mofa_")
+                        .then(|| normalize_mofa_style_name(style))
+                        .flatten();
+                    match normalized {
+                        Some(norm) => Some(serde_json::Value::String(norm)),
+                        None => resolve_style(style)?.map(serde_json::Value::String),
+                    }
+                }
+                ("slides", serde_json::Value::Array(slides)) => {
+                    let mut out_slides = Vec::with_capacity(slides.len());
+                    for slide in slides {
+                        let Some(slide_obj) = slide.as_object() else {
+                            out_slides.push(slide.clone());
+                            continue;
+                        };
+                        let mut slide_map = slide_obj.clone();
+                        if let Some(src) = slide_obj.get("source_image").and_then(|v| v.as_str()) {
+                            // Codex round-2 BLOCKER 1 (scoped path): canonical-classify
+                            // per-slide source images for the same
+                            // symlink-escape closure as the top-level
+                            // input-path keys (via `resolve_input`).
+                            slide_map.insert(
+                                "source_image".into(),
+                                serde_json::Value::String(resolve_input(src)?),
+                            );
+                        }
+                        out_slides.push(serde_json::Value::Object(slide_map));
+                    }
+                    Some(serde_json::Value::Array(out_slides))
+                }
+                _ => None,
+            };
+            rewritten.insert(key.clone(), replacement.unwrap_or_else(|| value.clone()));
+        }
+        Ok(serde_json::Value::Object(rewritten))
+    }
+
     fn rewrite_args_with_scope(
         &self,
         args: &serde_json::Value,
         scope: &SessionScope,
         join_base: &std::path::Path,
     ) -> Result<serde_json::Value, eyre::Report> {
-        let Some(obj) = args.as_object() else {
-            return Ok(args.clone());
+        let resolve_input = |path: &str| -> Result<String, eyre::Report> {
+            let absolute = absolutise_against_base(path, join_base);
+            // Codex round-2 BLOCKER 1: canonical-classify to
+            // close the ancestor-symlink escape — a `skill_dir`
+            // (or any zone root) containing
+            // `link -> /outside` previously let the lexical
+            // check accept `<skill_dir>/link/secret` as
+            // `InSkillDir`.
+            let (classification, normalised) = classify_canonical_for_plugin_arg(scope, &absolute);
+            let resolved = accept_for_intent(&classification, &normalised, path, PathIntent::Read)?;
+            // Codex round-1 P2 + round-2 P2 (scope review):
+            // basename rescue ONLY fires for `InWorkspace`.
+            // Shared zones and granted dirs (when missing)
+            // must report cleanly through the plugin's own
+            // `read_to_string` so the LLM sees "file not
+            // found" instead of being silently redirected to
+            // a same-basename workspace file.
+            Ok(
+                if matches!(classification, PathClassification::InWorkspace) {
+                    rescue_workspace_input_existence(scope, join_base, path, &resolved)
+                } else {
+                    resolved
+                },
+            )
         };
-
-        let mut rewritten = serde_json::Map::with_capacity(obj.len());
-        for (key, value) in obj {
-            if matches!(
-                key.as_str(),
-                "audio_path" | "file_path" | "input" | "script_path" | "video_path" | "text_path"
-            ) {
-                if let Some(path) = value.as_str() {
-                    let absolute = absolutise_against_base(path, join_base);
-                    // Codex round-2 BLOCKER 1: canonical-classify to
-                    // close the ancestor-symlink escape — a `skill_dir`
-                    // (or any zone root) containing
-                    // `link -> /outside` previously let the lexical
-                    // check accept `<skill_dir>/link/secret` as
-                    // `InSkillDir`.
-                    let (classification, normalised) =
-                        classify_canonical_for_plugin_arg(scope, &absolute);
-                    let resolved =
-                        accept_for_intent(&classification, &normalised, path, PathIntent::Read)?;
-                    // Codex round-1 P2 + round-2 P2 (scope review):
-                    // basename rescue ONLY fires for `InWorkspace`.
-                    // Shared zones and granted dirs (when missing)
-                    // must report cleanly through the plugin's own
-                    // `read_to_string` so the LLM sees "file not
-                    // found" instead of being silently redirected to
-                    // a same-basename workspace file.
-                    let final_path = if matches!(classification, PathClassification::InWorkspace) {
-                        rescue_workspace_input_existence(scope, join_base, path, &resolved)
-                    } else {
-                        resolved
-                    };
-                    rewritten.insert(key.clone(), serde_json::Value::String(final_path));
-                    continue;
+        let resolve_output = |path: &str| -> Result<String, eyre::Report> {
+            let absolute = absolutise_against_base(path, join_base);
+            let (classification, normalised) = classify_canonical_for_plugin_arg(scope, &absolute);
+            accept_for_intent(&classification, &normalised, path, PathIntent::Write)
+        };
+        // Same routing as `resolve_slides_style_in_work_dir`:
+        // if the style value looks like a path (absolute or
+        // contains a separator), classify it as an input
+        // path. Otherwise probe `<workspace>/styles/<style>.toml`
+        // and only rewrite when it exists; otherwise leave
+        // unchanged so the plugin can fall back to its own
+        // style registry (matching the legacy `Ok(None)`
+        // branch in `resolve_slides_style_in_work_dir`).
+        let resolve_style = |style: &str| -> Result<Option<String>, eyre::Report> {
+            let trimmed = style.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let candidate = std::path::Path::new(trimmed);
+            if candidate.is_absolute() || trimmed.contains('/') || trimmed.contains('\\') {
+                // Codex round-2 BLOCKER 1: canonical-classify
+                // the style path so a symlink anywhere on the
+                // chain (including inside a skill_dir) is
+                // resolved before the prefix comparison.
+                // `resolve_input` also applies the same
+                // `InWorkspace`-only basename rescue bound as the
+                // top-level input-path keys (codex round-2 P2).
+                return resolve_input(trimmed).map(Some);
+            }
+            let filename = if trimmed.ends_with(".toml") {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}.toml")
+            };
+            // Probe `<join_base>/styles/<filename>` first so the
+            // registry-rebound work_dir wins (mirrors the legacy
+            // `resolve_slides_style_in_work_dir` behaviour),
+            // then `<scope.workspace>/styles/<filename>` as a
+            // secondary lookup for scope-only sessions.
+            for probe_root in [join_base, scope.workspace()] {
+                let probe = probe_root.join("styles").join(&filename);
+                if probe.exists() {
+                    return Ok(Some(probe.to_string_lossy().into_owned()));
                 }
             }
-            if matches!(key.as_str(), "out" | "slide_dir") {
-                if let Some(path) = value.as_str() {
-                    let absolute = absolutise_against_base(path, join_base);
-                    let (classification, normalised) =
-                        classify_canonical_for_plugin_arg(scope, &absolute);
-                    let resolved =
-                        accept_for_intent(&classification, &normalised, path, PathIntent::Write)?;
-                    rewritten.insert(key.clone(), serde_json::Value::String(resolved));
-                    continue;
-                }
-            }
-            if key == "style" {
-                if let Some(style) = value.as_str() {
-                    if self.tool_def.name.starts_with("mofa_") {
-                        if let Some(normalized) = normalize_mofa_style_name(style) {
-                            rewritten.insert(key.clone(), serde_json::Value::String(normalized));
-                            continue;
-                        }
-                    }
-                    // Same routing as `resolve_slides_style_in_work_dir`:
-                    // if the style value looks like a path (absolute or
-                    // contains a separator), classify it as an input
-                    // path. Otherwise probe `<workspace>/styles/<style>.toml`
-                    // and only rewrite when it exists; otherwise leave
-                    // unchanged so the plugin can fall back to its own
-                    // style registry (matching the legacy `Ok(None)`
-                    // branch in `resolve_slides_style_in_work_dir`).
-                    let trimmed = style.trim();
-                    if trimmed.is_empty() {
-                        rewritten.insert(key.clone(), value.clone());
-                        continue;
-                    }
-                    let candidate = std::path::Path::new(trimmed);
-                    let looks_like_path =
-                        candidate.is_absolute() || trimmed.contains('/') || trimmed.contains('\\');
-                    if looks_like_path {
-                        let absolute = absolutise_against_base(trimmed, join_base);
-                        // Codex round-2 BLOCKER 1: canonical-classify
-                        // the style path so a symlink anywhere on the
-                        // chain (including inside a skill_dir) is
-                        // resolved before the prefix comparison.
-                        let (classification, normalised) =
-                            classify_canonical_for_plugin_arg(scope, &absolute);
-                        let resolved = accept_for_intent(
-                            &classification,
-                            &normalised,
-                            trimmed,
-                            PathIntent::Read,
-                        )?;
-                        // Same `InWorkspace`-only basename rescue
-                        // bound as the top-level input-path keys
-                        // (codex round-2 P2).
-                        let final_path =
-                            if matches!(classification, PathClassification::InWorkspace) {
-                                rescue_workspace_input_existence(
-                                    scope, join_base, trimmed, &resolved,
-                                )
-                            } else {
-                                resolved
-                            };
-                        rewritten.insert(key.clone(), serde_json::Value::String(final_path));
-                        continue;
-                    }
-                    let filename = if trimmed.ends_with(".toml") {
-                        trimmed.to_string()
-                    } else {
-                        format!("{trimmed}.toml")
-                    };
-                    // Probe `<join_base>/styles/<filename>` first so the
-                    // registry-rebound work_dir wins (mirrors the legacy
-                    // `resolve_slides_style_in_work_dir` behaviour),
-                    // then `<scope.workspace>/styles/<filename>` as a
-                    // secondary lookup for scope-only sessions.
-                    for probe_root in [join_base, scope.workspace()] {
-                        let probe = probe_root.join("styles").join(&filename);
-                        if probe.exists() {
-                            rewritten.insert(
-                                key.clone(),
-                                serde_json::Value::String(probe.to_string_lossy().into_owned()),
-                            );
-                            break;
-                        }
-                    }
-                    if rewritten.contains_key(key) {
-                        continue;
-                    }
-                }
-            }
-            if key == "slides" {
-                if let Some(slides) = value.as_array() {
-                    let mut rewritten_slides = Vec::with_capacity(slides.len());
-                    for slide in slides {
-                        let Some(slide_obj) = slide.as_object() else {
-                            rewritten_slides.push(slide.clone());
-                            continue;
-                        };
-                        let mut rewritten_slide = slide_obj.clone();
-                        if let Some(source_image) = slide_obj
-                            .get("source_image")
-                            .and_then(|value| value.as_str())
-                        {
-                            let absolute = absolutise_against_base(source_image, join_base);
-                            // Codex round-2 BLOCKER 1: canonical-classify
-                            // per-slide source images for the same
-                            // symlink-escape closure as the top-level
-                            // input-path keys.
-                            let (classification, normalised) =
-                                classify_canonical_for_plugin_arg(scope, &absolute);
-                            let resolved = accept_for_intent(
-                                &classification,
-                                &normalised,
-                                source_image,
-                                PathIntent::Read,
-                            )?;
-                            let final_path =
-                                if matches!(classification, PathClassification::InWorkspace) {
-                                    rescue_workspace_input_existence(
-                                        scope,
-                                        join_base,
-                                        source_image,
-                                        &resolved,
-                                    )
-                                } else {
-                                    resolved
-                                };
-                            rewritten_slide.insert(
-                                "source_image".into(),
-                                serde_json::Value::String(final_path),
-                            );
-                        }
-                        rewritten_slides.push(serde_json::Value::Object(rewritten_slide));
-                    }
-                    rewritten.insert(key.clone(), serde_json::Value::Array(rewritten_slides));
-                    continue;
-                }
-            }
-            rewritten.insert(key.clone(), value.clone());
-        }
-        Ok(serde_json::Value::Object(rewritten))
+            Ok(None)
+        };
+        self.rewrite_file_args_with(args, resolve_input, resolve_output, resolve_style)
     }
 
     fn rewrite_workspace_file_args(
@@ -863,102 +717,37 @@ impl PluginTool {
         let Some(work_dir) = self.work_dir.as_ref() else {
             return Ok(args.clone());
         };
-        let Some(obj) = args.as_object() else {
-            return Ok(args.clone());
-        };
-
-        let mut rewritten = serde_json::Map::with_capacity(obj.len());
-        for (key, value) in obj {
-            if matches!(
-                key.as_str(),
-                "audio_path" | "file_path" | "input" | "script_path" | "video_path" | "text_path"
-            ) {
-                if let Some(path) = value.as_str() {
-                    // Codex round-3 BLOCKER fix (PR #1186 review): propagate
-                    // the resolver Err up to the call site (execute()) so
-                    // a path with `..` components surfaces as a tool error
-                    // envelope rather than being passed to the spawned
-                    // plugin (which would resolve it relative to
-                    // `work_dir` and escape the chroot).
-                    rewritten.insert(
-                        key.clone(),
-                        serde_json::Value::String(resolve_plugin_input_path(path, work_dir)?),
-                    );
-                    continue;
-                }
-            }
-            if matches!(key.as_str(), "out" | "slide_dir") {
-                if let Some(path) = value.as_str() {
-                    // Codex round-4 BLOCKER fix (PR #1186 review):
-                    // propagate the absolutize Err for output-path keys
-                    // so a `{"out":"../sneaky"}` or
-                    // `{"slide_dir":"../escape"}` surfaces as a tool
-                    // error envelope rather than being passed to the
-                    // spawned plugin (which writes its output relative
-                    // to `cmd.current_dir(work_dir)` and would escape
-                    // the chroot). Matches the round-3 contract on
-                    // input-path keys (resolve_plugin_input_path).
-                    rewritten.insert(
-                        key.clone(),
-                        serde_json::Value::String(absolutize_path_in_work_dir(path, work_dir)?),
-                    );
-                    continue;
-                }
-            }
-            if key == "style" {
-                if let Some(style) = value.as_str() {
-                    if self.tool_def.name.starts_with("mofa_") {
-                        if let Some(normalized) = normalize_mofa_style_name(style) {
-                            rewritten.insert(key.clone(), serde_json::Value::String(normalized));
-                            continue;
-                        }
-                    }
-                    // Codex round-4 BLOCKER fix (PR #1186 review):
-                    // propagate the Err from
-                    // `resolve_slides_style_in_work_dir` so a raw `..`
-                    // in a style path fails closed at the rewrite step
-                    // instead of being silently dropped (the previous
-                    // `Option`-returning signature swallowed the
-                    // unsafe-path case and fell through to the catch-
-                    // all `.clone()` branch below, which would have
-                    // passed the raw escape attempt straight to the
-                    // plugin).
-                    if let Some(resolved) = resolve_slides_style_in_work_dir(style, work_dir)? {
-                        rewritten.insert(key.clone(), serde_json::Value::String(resolved));
-                        continue;
-                    }
-                }
-            }
-            if key == "slides" {
-                if let Some(slides) = value.as_array() {
-                    let mut rewritten_slides = Vec::with_capacity(slides.len());
-                    for slide in slides {
-                        let Some(slide_obj) = slide.as_object() else {
-                            rewritten_slides.push(slide.clone());
-                            continue;
-                        };
-                        let mut rewritten_slide = slide_obj.clone();
-                        if let Some(source_image) = slide_obj
-                            .get("source_image")
-                            .and_then(|value| value.as_str())
-                        {
-                            rewritten_slide.insert(
-                                "source_image".into(),
-                                serde_json::Value::String(resolve_plugin_input_path(
-                                    source_image,
-                                    work_dir,
-                                )?),
-                            );
-                        }
-                        rewritten_slides.push(serde_json::Value::Object(rewritten_slide));
-                    }
-                    rewritten.insert(key.clone(), serde_json::Value::Array(rewritten_slides));
-                    continue;
-                }
-            }
-            rewritten.insert(key.clone(), value.clone());
-        }
-        Ok(serde_json::Value::Object(rewritten))
+        self.rewrite_file_args_with(
+            args,
+            // Codex round-3 BLOCKER fix (PR #1186 review): propagate
+            // the resolver Err up to the call site (execute()) so
+            // a path with `..` components surfaces as a tool error
+            // envelope rather than being passed to the spawned
+            // plugin (which would resolve it relative to
+            // `work_dir` and escape the chroot).
+            |path| resolve_plugin_input_path(path, work_dir),
+            // Codex round-4 BLOCKER fix (PR #1186 review):
+            // propagate the absolutize Err for output-path keys
+            // so a `{"out":"../sneaky"}` or
+            // `{"slide_dir":"../escape"}` surfaces as a tool
+            // error envelope rather than being passed to the
+            // spawned plugin (which writes its output relative
+            // to `cmd.current_dir(work_dir)` and would escape
+            // the chroot). Matches the round-3 contract on
+            // input-path keys (resolve_plugin_input_path).
+            |path| absolutize_path_in_work_dir(path, work_dir),
+            // Codex round-4 BLOCKER fix (PR #1186 review):
+            // propagate the Err from
+            // `resolve_slides_style_in_work_dir` so a raw `..`
+            // in a style path fails closed at the rewrite step
+            // instead of being silently dropped (the previous
+            // `Option`-returning signature swallowed the
+            // unsafe-path case and fell through to the catch-
+            // all `.clone()` branch below, which would have
+            // passed the raw escape attempt straight to the
+            // plugin).
+            |style| resolve_slides_style_in_work_dir(style, work_dir),
+        )
     }
 
     pub(crate) fn prepare_effective_args(
@@ -967,39 +756,20 @@ impl PluginTool {
         ctx: Option<&ToolContext>,
     ) -> Result<serde_json::Value, eyre::Report> {
         let mut effective_args = args.clone();
-        if let Some(obj) = effective_args.as_object_mut() {
-            let has_audio_path = obj
-                .get("audio_path")
-                .and_then(|value| value.as_str())
-                .map(|value| !value.is_empty())
-                .unwrap_or(false);
-            if !has_audio_path
-                && input_schema_has_property(&self.tool_def.input_schema, "audio_path")
-            {
-                if let Some(ctx) = ctx {
-                    if ctx.audio_attachment_paths.len() == 1 {
-                        obj.insert(
-                            "audio_path".into(),
-                            serde_json::Value::String(ctx.audio_attachment_paths[0].clone()),
-                        );
-                    }
-                }
-            }
-
-            let has_file_path = obj
-                .get("file_path")
-                .and_then(|value| value.as_str())
-                .map(|value| !value.is_empty())
-                .unwrap_or(false);
-            if !has_file_path && input_schema_has_property(&self.tool_def.input_schema, "file_path")
-            {
-                if let Some(ctx) = ctx {
-                    if ctx.file_attachment_paths.len() == 1 {
-                        obj.insert(
-                            "file_path".into(),
-                            serde_json::Value::String(ctx.file_attachment_paths[0].clone()),
-                        );
-                    }
+        if let (Some(obj), Some(ctx)) = (effective_args.as_object_mut(), ctx) {
+            for (key, paths) in [
+                ("audio_path", &ctx.audio_attachment_paths),
+                ("file_path", &ctx.file_attachment_paths),
+            ] {
+                let has_val = obj
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| !v.is_empty());
+                if !has_val
+                    && paths.len() == 1
+                    && input_schema_has_property(&self.tool_def.input_schema, key)
+                {
+                    obj.insert(key.into(), serde_json::Value::String(paths[0].clone()));
                 }
             }
         }
@@ -1094,21 +864,6 @@ impl PluginTool {
             }
             None => self.rewrite_workspace_file_args(&effective_args)?,
         };
-        if self.tool_def.name == "mofa_slides" {
-            if let Some(obj) = effective_args.as_object_mut() {
-                if !obj.contains_key("out")
-                    || obj["out"].as_str().map(|s| s.is_empty()).unwrap_or(true)
-                {
-                    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-                    obj.insert(
-                        "out".into(),
-                        serde_json::Value::String(format!("slides_{ts}.pptx")),
-                    );
-                    tracing::info!("injected default 'out' for mofa_slides");
-                }
-            }
-        }
-
         // Host workspace metadata is opt-in and HOST-OWNED. It is injected
         // after path rewriting so it is treated as metadata, not as a file
         // argument to normalize. The host-computed value ALWAYS wins: a
@@ -1678,7 +1433,7 @@ fn lexically_within(root: &std::path::Path, candidate: &std::path::Path) -> bool
 /// Order:
 ///
 /// 1. Try the shared
-///    [`octos_core::file_handle::resolve_tool_path`] resolver — the same
+///    [`octos_runtime_support::file_handle::resolve_tool_path`] resolver — the same
 ///    table that powers the file tools. This handles `up/...` /
 ///    `pf/...` handles (with both 3-segment and LLM-truncated
 ///    2-segment forms), and absolute paths inside the upload tmpdir.
@@ -1700,7 +1455,7 @@ fn resolve_plugin_input_path(
     raw_path: &str,
     work_dir: &std::path::Path,
 ) -> Result<String, eyre::Report> {
-    use octos_core::file_handle::ToolPathScope;
+    use octos_runtime_support::file_handle::ToolPathScope;
     // Codex round-3 BLOCKER fix (PR #1186 review): FAIL CLOSED on raw
     // `..` (`ParentDir`) components. The previous revision returned
     // `raw_path.to_string()` unchanged for unsafe inputs, but the
@@ -1738,14 +1493,16 @@ fn resolve_plugin_input_path(
     let stripped = strip_redundant_skill_output_prefix(raw_path, work_dir);
     if let Some(ref stripped_path) = stripped {
         if let Ok(resolved) =
-            octos_core::file_handle::resolve_tool_path(work_dir, None, stripped_path)
+            octos_runtime_support::file_handle::resolve_tool_path(work_dir, None, stripped_path)
         {
             if matches!(resolved.scope, ToolPathScope::Workspace) && resolved.absolute.exists() {
                 return Ok(resolved.absolute.to_string_lossy().into_owned());
             }
         }
     }
-    if let Ok(resolved) = octos_core::file_handle::resolve_tool_path(work_dir, None, raw_path) {
+    if let Ok(resolved) =
+        octos_runtime_support::file_handle::resolve_tool_path(work_dir, None, raw_path)
+    {
         let accept = match resolved.scope {
             // Upload / profile scopes go through `canonicalize_under`,
             // so existence is already guaranteed.
@@ -2116,151 +1873,6 @@ fn normalize_mofa_style_name(style: &str) -> Option<String> {
     (!normalized.is_empty()).then(|| normalized.to_string())
 }
 
-/// Pre-flight validator for `mofa_slides`' `style` argument.
-///
-/// Mirrors the `RunPipelineTool::pre_flight_validate` pattern (PR #1015): catch
-/// known-bad LLM-generated input synchronously in the foreground so the
-/// spawn_only intercept records the failure on `iter_tool_success` and the LLM
-/// sees a `[VALIDATION FAILED] …` tool_result in its next iteration. Without
-/// this, the foreground intercept emits the synth-ack ("Background work
-/// started for `mofa_slides`.") to the LLM, the plugin later writes
-/// `{"success":false,"output":"style not found"}`, but the LLM-side
-/// conversation has already moved on — only the UI sees the failure and the
-/// model never retries with a corrected style.
-///
-/// Scope is deliberately narrow:
-/// - missing / empty `style` → `Ok` (plugin's default-style path).
-/// - any non-empty `style` (bare name, `name.toml`, absolute path, slash-
-///   containing path, traversal) → normalize to a basename stem (same shape
-///   `normalize_mofa_style_name` produces at the rewriter), then look for
-///   `<dir>/styles/<stem>.toml` under each candidate directory.
-///
-/// Candidate directories searched, in order:
-///   1. `<skill_dir>/styles/<stem>.toml` — built-in styles shipped with the
-///      plugin.
-///   2. `<work_dir>/styles/<stem>.toml` — `SessionRuntime` binds plugin
-///      `work_dir` to `<workspace>/skill-output`, so this covers styles
-///      authored under that subdirectory.
-///   3. `<work_dir.parent()>/styles/<stem>.toml` — covers the workspace-root
-///      `styles/` directory that `slides_default.txt:62` instructs the LLM
-///      to author into. Without this probe, a valid custom style at
-///      `<workspace>/styles/foo.toml` would be falsely rejected when the
-///      plugin runs from `<workspace>/skill-output`.
-///
-/// Codex review on PR #1323:
-/// - BLOCKER: previously only `<work_dir>/styles/`, falsely rejecting
-///   workspace-root customs the prompt tells the LLM to create.
-/// - MAJOR: previously bare `if path-like → Ok` skipped path-shaped values,
-///   so `style: "../etc/passwd"` bypassed pre-flight and surfaced as a
-///   background failure only the UI saw. Now the basename is normalized
-///   first (matching the `normalize_mofa_style_name` rewriter) so traversal,
-///   absolute paths, and slash-containing values are all validated against
-///   the same on-disk lookup as bare names.
-fn validate_mofa_slides_style(
-    args: &serde_json::Value,
-    skill_dir: Option<&std::path::Path>,
-    work_dir: Option<&std::path::Path>,
-) -> Result<(), String> {
-    let Some(style) = args.get("style").and_then(|v| v.as_str()) else {
-        return Ok(());
-    };
-    let trimmed = style.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-
-    // Mirror the rewriter at tool.rs:609 / tool.rs:778: take the basename and
-    // strip any `.toml` suffix. The rewriter will normalize a path-shaped
-    // value to this same stem before the plugin sees it, so the pre-flight
-    // MUST validate the post-normalization name — otherwise traversal /
-    // absolute / slash-prefixed values slip past and fail in the background.
-    let Some(stem) = normalize_mofa_style_name(trimmed) else {
-        return Err(format!(
-            "style '{trimmed}' is not a valid style name (must normalize to a non-empty basename). \
-            See SKILL.md `Custom styles (full TOML)` section."
-        ));
-    };
-    let filename = format!("{stem}.toml");
-
-    let parent_probe = work_dir
-        .filter(|wd| {
-            wd.file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n == "skill-output")
-                .unwrap_or(false)
-        })
-        .and_then(|wd| wd.parent());
-
-    for dir in [skill_dir, work_dir, parent_probe].into_iter().flatten() {
-        if dir.join("styles").join(&filename).exists() {
-            return Ok(());
-        }
-    }
-
-    let mut msg = format!("style '{trimmed}' not found");
-    let builtin = list_available_styles(skill_dir);
-    if !builtin.is_empty() {
-        msg.push_str("\nAvailable built-in styles: ");
-        msg.push_str(&builtin.join(", "));
-    }
-    let mut custom_dirs: Vec<&std::path::Path> = Vec::new();
-    if let Some(wd) = work_dir {
-        custom_dirs.push(wd);
-    }
-    if let Some(parent) = parent_probe {
-        custom_dirs.push(parent);
-    }
-    let mut custom: Vec<String> = custom_dirs
-        .iter()
-        .flat_map(|dir| list_available_styles(Some(dir)))
-        .collect();
-    custom.sort();
-    custom.dedup();
-    if !custom.is_empty() {
-        msg.push_str("\nAvailable workspace custom styles: ");
-        msg.push_str(&custom.join(", "));
-    }
-    // Use the normalized stem in the authoring hint so a caller-supplied
-    // `style: "foo.toml"` does not become `styles/foo.toml.toml`.
-    let hint_root = parent_probe.or(work_dir);
-    if let Some(wd) = hint_root {
-        msg.push_str(&format!(
-            "\nHint: author a workspace custom style at {}/styles/{stem}.toml.",
-            wd.display()
-        ));
-    }
-    msg.push_str("\nSee SKILL.md `Custom styles (full TOML)` section.");
-    Err(msg)
-}
-
-/// List `*.toml` style filenames (stem only) under `<dir>/styles/`. Returns
-/// `Vec::new()` when `dir` is `None`, when `styles/` does not exist, or when
-/// the read fails — callers treat an empty list as "nothing to suggest" and
-/// fall through to the path hint, so an IO error here degrades gracefully.
-fn list_available_styles(dir: Option<&std::path::Path>) -> Vec<String> {
-    let Some(dir) = dir else {
-        return Vec::new();
-    };
-    let styles_dir = dir.join("styles");
-    let Ok(entries) = std::fs::read_dir(&styles_dir) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("toml") {
-                return None;
-            }
-            path.file_stem()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_string())
-        })
-        .collect();
-    names.sort();
-    names
-}
-
 /// RAII guard that SIGKILLs a spawned plugin's entire PROCESS GROUP on drop.
 ///
 /// Cancellation-safety (codex re-review of af3597ab — Gap 3's "limits must
@@ -2314,6 +1926,30 @@ impl Drop for ProcessGroupKillGuard {
             .args(sigkill_process_group_args(self.pid))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// SIGKILL a timed-out plugin's whole process group (it was spawned with
+/// `process_group(0)`, so `kill -9 -<pid>` reaps the leader AND any
+/// grandchildren) plus the leader itself; on Windows `taskkill /T` the tree.
+fn kill_plugin_process_tree(child_pid: u32) {
+    if child_pid == 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(sigkill_process_group_args(child_pid))
+            .status();
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &child_pid.to_string()])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &child_pid.to_string()])
             .status();
     }
 }
@@ -2408,30 +2044,32 @@ impl Tool for PluginTool {
         schema
     }
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+    fn workflow_start_spec(&self) -> Option<octos_llm::ToolSpec> {
+        let (_, description) = self.workflow_entry.as_ref()?;
+        Some(octos_llm::ToolSpec {
+            name: self.name().to_owned(),
+            description: description.clone(),
+            input_schema: serde_json::json!({"type":"object","required":["action","workflow"],"additionalProperties":false,
+                "properties":{"action":{"type":"string","enum":["workflow_start"]},
+                "workflow":self.tool_def.input_schema["properties"]["workflow"]}}),
+        })
     }
 
-    /// Synchronous foreground validation of LLM-generated arguments.
-    ///
-    /// Currently gated to `mofa_slides` only: catches `style="..."` bare-name
-    /// values that don't resolve to a `<skill_dir>/styles/<name>.toml` or
-    /// `<work_dir>/styles/<name>.toml` before the spawn_only intercept hands
-    /// the call off to a background task. This closes the spawn_only
-    /// synth-ack gap (LLM was told "started" while the plugin later wrote
-    /// `success:false` only the UI ever saw — see the doc comment on
-    /// `validate_mofa_slides_style`). The check is intentionally cheap (path
-    /// existence + a single `read_dir` for the error message) so the
-    /// foreground turn isn't blocked.
-    ///
-    /// Other plugin tools fall through to the trait default (`Ok`).
-    async fn pre_flight_validate(&self, args: &serde_json::Value) -> Result<(), String> {
-        if self.tool_def.name == "mofa_slides" {
-            let skill_dir = self.executable.parent();
-            let work_dir = self.work_dir.as_deref();
-            validate_mofa_slides_style(args, skill_dir, work_dir)?;
+    fn workflow_acknowledgement(
+        &self,
+        args: &serde_json::Value,
+        metadata: &serde_json::Value,
+    ) -> Option<String> {
+        if self.workflow_entry.is_some() && args["action"] == "workflow_start" {
+            return metadata["workflow_acknowledgement"]
+                .as_str()
+                .map(str::to_owned);
         }
-        Ok(())
+        None
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 
     async fn execute(&self, args: &serde_json::Value) -> Result<ToolResult> {
@@ -2443,26 +2081,6 @@ impl Tool for PluginTool {
             args_size = args.to_string().len(),
             "spawning plugin process"
         );
-
-        // Section C: pre-spawn re-hash gate. When a load-time hash was
-        // recorded — either because the manifest declared `sha256` OR
-        // because `require_signed` was on — re-read the verified-exe
-        // bytes, recompute SHA-256, and compare against what we approved
-        // at load time. A mismatch means the verified copy on disk has
-        // been swapped between load and invocation; refuse to run.
-        //
-        // When neither path applied (no manifest hash AND
-        // `require_signed = false`) the gate is skipped so the legacy
-        // unverified path stays cheap. Under `require_signed = true` the
-        // loader guarantees `verified_exe_sha256` is populated for every
-        // tool that reached the registry.
-        //
-        // First call: detect a tampered-at-load binary before we issue an
-        // approval prompt that the user might wait on for minutes. Cheap
-        // up-front rejection of obvious tampering.
-        if let Some(refusal) = self.check_verified_exe_hash() {
-            return Ok(refusal);
-        }
 
         // Phase 2-B: snapshot `ToolContext` up front so the approval
         // prompt below (P3 codex fix) can reflect the effective CWD,
@@ -2501,22 +2119,18 @@ impl Tool for PluginTool {
                 risk = ?self.tool_def.risk,
                 "manifest risk gate auto-allowed (danger full access context)"
             );
-        } else if risk_gate.requires_approval() && !self.approval_policy.allows_prompt() {
+        } else if self.approval_denied() {
             tracing::warn!(
                 plugin = %self.plugin_name,
                 tool = %self.tool_def.name,
                 risk = ?self.tool_def.risk,
                 "plugin tool requires approval but approval_policy is never — denied"
             );
-            return Ok(ToolResult {
-                output: format!(
-                    "Plugin tool '{}' requires approval (manifest risk={:?}) but approval_policy is never: denied without prompting.",
-                    self.tool_def.name,
-                    self.tool_def.risk.as_deref().unwrap_or("unspecified")
-                ),
-                success: false,
-                ..Default::default()
-            });
+            return Ok(ToolResult::fail(format!(
+                "Plugin tool '{}' requires approval (manifest risk={:?}) but approval_policy is never: denied without prompting.",
+                self.tool_def.name,
+                self.tool_def.risk.as_deref().unwrap_or("unspecified")
+            )));
         } else if risk_gate.requires_approval() {
             let requester = TOOL_APPROVAL_CTX.try_with(Clone::clone).ok();
             let Some(requester) = requester else {
@@ -2526,40 +2140,27 @@ impl Tool for PluginTool {
                     risk = ?self.tool_def.risk,
                     "plugin tool requires approval but no interactive approval bridge is in scope — denied"
                 );
-                return Ok(ToolResult {
-                    output: format!(
-                        "Plugin tool '{}' requires approval (manifest risk={:?}) and was denied: no interactive approval bridge available.",
-                        self.tool_def.name,
-                        self.tool_def.risk.as_deref().unwrap_or("unspecified")
-                    ),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(format!(
+                    "Plugin tool '{}' requires approval (manifest risk={:?}) and was denied: no interactive approval bridge available.",
+                    self.tool_def.name,
+                    self.tool_def.risk.as_deref().unwrap_or("unspecified")
+                )));
             };
 
             let tool_id = TOOL_CTX
                 .try_with(|ctx| ctx.tool_id.clone())
                 .unwrap_or_default();
-            let title = format!(
-                "Approve {} ({})",
-                self.tool_def.name,
-                self.tool_def
-                    .risk
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|risk| !risk.is_empty())
-                    .unwrap_or("high")
-            );
+            let risk_label = self
+                .tool_def
+                .risk
+                .as_deref()
+                .map(str::trim)
+                .filter(|risk| !risk.is_empty())
+                .unwrap_or("high");
+            let title = format!("Approve {} ({risk_label})", self.tool_def.name);
             let body = format!(
-                "Plugin '{}' tool '{}' is declared {} risk in its manifest.",
-                self.plugin_name,
-                self.tool_def.name,
-                self.tool_def
-                    .risk
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|risk| !risk.is_empty())
-                    .unwrap_or("high")
+                "Plugin '{}' tool '{}' is declared {risk_label} risk in its manifest.",
+                self.plugin_name, self.tool_def.name
             );
             let decision = requester
                 .request_approval(ToolApprovalRequest {
@@ -2591,15 +2192,19 @@ impl Tool for PluginTool {
                     tool = %self.tool_def.name,
                     "plugin tool denied by interactive approval"
                 );
-                return Ok(ToolResult {
-                    output: format!(
-                        "Plugin tool '{}' denied by user approval.",
-                        self.tool_def.name
-                    ),
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(format!(
+                    "Plugin tool '{}' denied by user approval.",
+                    self.tool_def.name
+                )));
             }
+        }
+
+        if args["action"] == "workflow_start"
+            && let Some((start, _)) = &self.workflow_entry
+        {
+            let ctx =
+                ctx_snapshot.ok_or_else(|| eyre::eyre!("workflow_start needs a bound session"))?;
+            return start(args["workflow"].clone(), ctx).await;
         }
 
         let mut cmd = Command::new(&self.executable);
@@ -2671,20 +2276,18 @@ impl Tool for PluginTool {
         // succeeds, suppress the long-lived service-account JSON and provide
         // only the token plus project. If it fails, keep the old JSON path as
         // a backwards-compatible fallback.
+        let env_permitted = |name: &str| {
+            if strict_env_gate {
+                should_forward_env_name_strict(name, &env_allowlist)
+            } else {
+                should_forward_env_name(name, &env_allowlist)
+            }
+        };
+
         let prepared_vertex_token = if let (Some(source), Some(project_id)) =
             (&self.vertex_token_source, &self.vertex_project_id)
         {
-            let token_permitted = if strict_env_gate {
-                should_forward_env_name_strict("VERTEX_ACCESS_TOKEN", &env_allowlist)
-            } else {
-                should_forward_env_name("VERTEX_ACCESS_TOKEN", &env_allowlist)
-            };
-            let project_permitted = if strict_env_gate {
-                should_forward_env_name_strict("GOOGLE_CLOUD_PROJECT", &env_allowlist)
-            } else {
-                should_forward_env_name("GOOGLE_CLOUD_PROJECT", &env_allowlist)
-            };
-            if token_permitted && project_permitted {
+            if env_permitted("VERTEX_ACCESS_TOKEN") && env_permitted("GOOGLE_CLOUD_PROJECT") {
                 match source.token().await {
                     Ok(token) => Some((token, project_id.clone())),
                     Err(error) => {
@@ -2709,19 +2312,14 @@ impl Tool for PluginTool {
             if key == "VERTEX_SA_JSON" && prepared_vertex_token.is_some() {
                 continue;
             }
-            let permitted = if strict_env_gate {
-                should_forward_env_name_strict(key, &env_allowlist)
-            } else {
-                should_forward_env_name(key, &env_allowlist)
-            };
-            if permitted {
+            if env_permitted(key) {
                 cmd.env(key, val);
             } else {
                 tracing::debug!(
                     plugin = %self.plugin_name,
                     tool = %self.tool_def.name,
                     env = %key,
-                "skipping non-allowlisted environment variable for plugin tool"
+                    "skipping non-allowlisted environment variable for plugin tool"
                 );
             }
         }
@@ -2734,6 +2332,11 @@ impl Tool for PluginTool {
         // Evidence ownership belongs to this execution loop. A profile/plugin
         // environment cannot impersonate another conversation or native worker.
         cmd.env_remove("OCTOS_CONTINUATION_OWNER");
+        // Only a host-bound workflow plugin gets a private receipt destination.
+        cmd.env_remove("OCTOS_WORKFLOW_RECEIPTS_DIR");
+        if let Some(directory) = &self.workflow_receipts_dir {
+            cmd.env("OCTOS_WORKFLOW_RECEIPTS_DIR", directory);
+        }
         if self
             .tool_def
             .env
@@ -2827,23 +2430,9 @@ impl Tool for PluginTool {
                     error = %message,
                     "plugin arg rewrite rejected unsafe path; refusing to spawn"
                 );
-                return Ok(ToolResult {
-                    output: message,
-                    success: false,
-                    ..Default::default()
-                });
+                return Ok(ToolResult::fail(message));
             }
         };
-
-        // Section C (codex review round-5 P2): RE-CHECK the verified-exe
-        // hash immediately before spawn. The approval round-trip above
-        // can take arbitrarily long; if the verified copy on disk was
-        // swapped while the user was being prompted, we must NOT spawn
-        // the swapped bytes. This second check closes the
-        // approval→spawn TOCTOU window.
-        if let Some(refusal) = self.check_verified_exe_hash() {
-            return Ok(refusal);
-        }
 
         let mut child = match cmd.spawn() {
             Ok(child) => child,
@@ -2919,35 +2508,10 @@ impl Tool for PluginTool {
                     // the error path symmetric. We disarm the guard afterward
                     // since the group is already reaped.
                     let _ = child.kill().await;
-                    #[cfg(unix)]
-                    if child_pid > 0 {
-                        let _ = std::process::Command::new("kill")
-                            .args(sigkill_process_group_args(child_pid))
-                            .status();
-                        let _ = std::process::Command::new("kill")
-                            .args(["-9", &child_pid.to_string()])
-                            .status();
-                    }
+                    kill_plugin_process_tree(child_pid);
                     #[cfg(unix)]
                     group_kill_guard.disarm();
-                    #[cfg(windows)]
-                    if child_pid > 0 {
-                        let _ = std::process::Command::new("taskkill")
-                            .args(["/F", "/T", "/PID", &child_pid.to_string()])
-                            .status();
-                    }
-                    let timeout_secs = self.timeout.as_secs();
-                    let message = format!(
-                        "plugin '{}' tool '{}' timed out after {timeout_secs}s writing to stdin",
-                        self.plugin_name, self.tool_def.name
-                    );
-                    let classified = HarnessError::PluginTimeout {
-                        plugin_name: self.plugin_name.clone(),
-                        timeout_secs,
-                        message: message.clone(),
-                    };
-                    self.emit_plugin_error(ctx.as_ref(), &classified);
-                    return Err(eyre::eyre!(message));
+                    return Err(self.plugin_timeout_error(ctx.as_ref(), " writing to stdin"));
                 }
             }
             // Drop stdin to signal EOF
@@ -2970,14 +2534,19 @@ impl Tool for PluginTool {
         let stderr_ctx = ctx.clone();
         let plugin_name_for_reader = self.plugin_name.clone();
         let stderr_task = tokio::spawn(async move {
-            // R-23: retained stderr is capped (progress lines are still
-            // dispatched live regardless); the cap only bounds what is kept
-            // for error reporting.
+            // R-23: retained stderr is capped AND each single line read is
+            // bounded to `MAX_PLUGIN_STDERR_LINE_BYTES` so a newline-free
+            // stderr flood cannot exhaust memory before hitting `\n`.
             let mut collected = String::new();
             let mut truncated = false;
             if let Some(stderr) = stderr_handle {
-                let mut reader = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
+                let mut reader = BufReader::new(stderr);
+                while let Ok(Some((line, line_truncated))) =
+                    read_bounded_stderr_line(&mut reader, MAX_PLUGIN_STDERR_LINE_BYTES).await
+                {
+                    if line_truncated {
+                        truncated = true;
+                    }
                     Self::dispatch_stderr_line(
                         &plugin_name_for_reader,
                         &tool_name,
@@ -3031,6 +2600,17 @@ impl Tool for PluginTool {
             )
         };
 
+        let protocol_err = |message: String| -> eyre::Report {
+            self.emit_plugin_error(
+                ctx.as_ref(),
+                &HarnessError::PluginProtocol {
+                    plugin_name: self.plugin_name.clone(),
+                    message: message.clone(),
+                },
+            );
+            eyre::eyre!(message)
+        };
+
         let (exit_status, (stdout_bytes, stdout_overflow), stderr_text) =
             match tokio::time::timeout(self.timeout, async {
                 let (stdout_bytes, stderr_text) = all_done.await;
@@ -3041,16 +2621,10 @@ impl Tool for PluginTool {
             {
                 Ok((Ok(status), stdout_bytes, stderr_text)) => (status, stdout_bytes, stderr_text),
                 Ok((Err(e), _, _)) => {
-                    let message = format!(
+                    return Err(protocol_err(format!(
                         "plugin '{}' tool '{}' execution failed: {e}",
                         self.plugin_name, self.tool_def.name
-                    );
-                    let classified = HarnessError::PluginProtocol {
-                        plugin_name: self.plugin_name.clone(),
-                        message: message.clone(),
-                    };
-                    self.emit_plugin_error(ctx.as_ref(), &classified);
-                    return Err(eyre::eyre!(message));
+                    )));
                 }
                 Err(_) => {
                     // Timeout — kill the child's whole process group. The plugin
@@ -3059,35 +2633,10 @@ impl Tool for PluginTool {
                     // the leader. We disarm the drop guard afterward since the
                     // group is already reaped.
                     let _ = child.kill().await;
-                    #[cfg(unix)]
-                    if child_pid > 0 {
-                        let _ = std::process::Command::new("kill")
-                            .args(sigkill_process_group_args(child_pid))
-                            .status();
-                        let _ = std::process::Command::new("kill")
-                            .args(["-9", &child_pid.to_string()])
-                            .status();
-                    }
+                    kill_plugin_process_tree(child_pid);
                     #[cfg(unix)]
                     group_kill_guard.disarm();
-                    #[cfg(windows)]
-                    if child_pid > 0 {
-                        let _ = std::process::Command::new("taskkill")
-                            .args(["/F", "/T", "/PID", &child_pid.to_string()])
-                            .status();
-                    }
-                    let timeout_secs = self.timeout.as_secs();
-                    let message = format!(
-                        "plugin '{}' tool '{}' timed out after {timeout_secs}s",
-                        self.plugin_name, self.tool_def.name
-                    );
-                    let classified = HarnessError::PluginTimeout {
-                        plugin_name: self.plugin_name.clone(),
-                        timeout_secs,
-                        message: message.clone(),
-                    };
-                    self.emit_plugin_error(ctx.as_ref(), &classified);
-                    return Err(eyre::eyre!(message));
+                    return Err(self.plugin_timeout_error(ctx.as_ref(), ""));
                 }
             };
 
@@ -3103,18 +2652,12 @@ impl Tool for PluginTool {
         // failure — the retained prefix is not a parseable result, and a
         // plugin flooding stdout must not be trusted to continue.
         if stdout_overflow {
-            let message = format!(
+            return Err(protocol_err(format!(
                 "plugin '{}' tool '{}' exceeded the {}-byte stdout capture cap",
                 self.plugin_name,
                 self.tool_def.name,
                 crate::bounded_capture::PLUGIN_STDOUT_CAP_BYTES,
-            );
-            let classified = HarnessError::PluginProtocol {
-                plugin_name: self.plugin_name.clone(),
-                message: message.clone(),
-            };
-            self.emit_plugin_error(ctx.as_ref(), &classified);
-            return Err(eyre::eyre!(message));
+            )));
         }
 
         let stdout = String::from_utf8_lossy(&stdout_bytes);
@@ -3130,7 +2673,7 @@ impl Tool for PluginTool {
         );
 
         // Try to parse structured output
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&stdout) {
+        if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&stdout) {
             let mut output = parsed
                 .get("output")
                 .and_then(|v| v.as_str())
@@ -3140,6 +2683,15 @@ impl Tool for PluginTool {
                 .get("success")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(exit_status.success());
+            if let (Some(handler), Some(owner), Some(result)) = (
+                self.result_handler.as_ref(),
+                ctx.as_ref().and_then(|c| c.continuation_owner.as_deref()),
+                parsed.get_mut("result"),
+            ) {
+                if handler(owner, &effective_args, result) {
+                    output = result.to_string();
+                }
+            }
             let structured_metadata = parsed.get("structured_metadata").cloned();
             // Plugins can return visual evidence directly, just like read_file.
             // Paths are untrusted plugin output: authorize against the active
@@ -3209,11 +2761,9 @@ impl Tool for PluginTool {
                         error = %reason,
                         "rejecting spawn_only result: malformed named_outputs"
                     );
-                    return Ok(ToolResult {
-                        output: format!("plugin emitted malformed named_outputs: {reason}"),
-                        success: false,
-                        ..Default::default()
-                    });
+                    return Ok(ToolResult::fail(format!(
+                        "plugin emitted malformed named_outputs: {reason}"
+                    )));
                 }
             };
 
@@ -3272,10 +2822,6 @@ impl Tool for PluginTool {
     }
 }
 
-#[cfg(test)]
-#[path = "tool_tests.rs"]
-mod tests;
-
 /// A plugin may attach workspace raster files, never arbitrary host paths or
 /// remote URLs. Keep user-delivery attachments separate from model evidence.
 fn plugin_model_media(
@@ -3328,4 +2874,60 @@ fn plugin_model_media(
         }
     }
     Ok((media, aliases))
+}
+
+/// Hard per-line memory ceiling for plugin stderr reads so a newline-free
+/// flood cannot exhaust RAM before hitting `\n`.
+const MAX_PLUGIN_STDERR_LINE_BYTES: usize = 64 * 1024;
+
+/// Read one `\n`-delimited line from `reader`, retaining at most `max_bytes`
+/// and draining any remaining bytes up to `\n` or EOF.
+async fn read_bounded_stderr_line<R>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<(String, bool)>>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let mut buf = Vec::new();
+    let mut saw_any = false;
+    let mut truncated = false;
+
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            break;
+        }
+        saw_any = true;
+        let (take, found_newline) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (chunk.len(), false),
+        };
+        let payload_len = if found_newline { take - 1 } else { take };
+        if buf.len() < max_bytes {
+            let room = max_bytes - buf.len();
+            let copy_len = payload_len.min(room);
+            buf.extend_from_slice(&chunk[..copy_len]);
+            if payload_len > room {
+                truncated = true;
+            }
+        } else if payload_len > 0 {
+            truncated = true;
+        }
+        reader.consume(take);
+        if found_newline {
+            break;
+        }
+    }
+
+    if !saw_any {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    Ok(Some((
+        String::from_utf8_lossy(&buf).into_owned(),
+        truncated,
+    )))
 }

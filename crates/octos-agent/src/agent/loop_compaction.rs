@@ -10,29 +10,22 @@ use octos_core::Message;
 use super::Agent;
 use super::message_repair::{
     normalize_system_messages, normalize_tool_call_ids, repair_message_order, repair_tool_pairs,
-    synthesize_missing_tool_results, truncate_old_tool_results,
+    synthesize_missing_tool_results,
 };
 use super::turn_state::{LoopRepairReason, LoopTurnState};
 
 /// Prepare a conversation turn for the next model call.
 ///
-/// This keeps the existing behavior stable while centralizing the order of the
-/// cleanup passes:
-/// 1. trim to the context window
-/// 2. normalize system messages
-/// 3. repair tool ordering/pairs
-/// 4. synthesize missing tool results as a last resort
-/// 5. truncate old tool outputs
-/// 6. normalize tool call IDs
+/// Cleanup passes, in order: normalize system messages, repair tool
+/// ordering/pairs, synthesize missing tool results as a last resort,
+/// normalize tool call IDs. Compaction and tool-output aging happen later, in
+/// `Agent::prepare_prompt_with_context_manager`.
 pub(crate) fn prepare_conversation_messages(
     agent: &Agent,
     messages: &mut Vec<Message>,
     turn: &mut LoopTurnState,
 ) {
     let visible_tool_results = agent.cached_tool_result_visibility(messages);
-    if agent.trim_to_context_window(messages) {
-        turn.record_repair(LoopRepairReason::ContextTrimmed);
-    }
     if normalize_system_messages(messages) {
         turn.record_repair(LoopRepairReason::SystemMessagesNormalized);
     }
@@ -45,16 +38,6 @@ pub(crate) fn prepare_conversation_messages(
     if synthesize_missing_tool_results(messages) {
         turn.record_repair(LoopRepairReason::MissingToolResultsSynthesized);
     }
-    // With a caller-owned ContextManager the bridge replaces the vector with
-    // its canonical frame before the model call, so this truncation cannot
-    // affect the final prompt — but it mutates frame-derived rows (the
-    // envelope retains bounded tool pages, above the 800-char cut here)
-    // and breaks the bridge's contiguous coverage match,
-    // which then re-records the whole conversation as duplicates. Tool-output
-    // bounding is the ContextManager's job there (ToolOutputPolicy).
-    if agent.prompt_context_manager.is_none() && truncate_old_tool_results(messages) {
-        turn.record_repair(LoopRepairReason::OldToolResultsTruncated);
-    }
     if normalize_tool_call_ids(messages) {
         turn.record_repair(LoopRepairReason::ToolCallIdsNormalized);
     }
@@ -63,218 +46,22 @@ pub(crate) fn prepare_conversation_messages(
 
 /// Prepare a task turn for the next model call.
 ///
-/// Task loops need context trimming, system-message normalization, and
-/// tool-call ID normalization. The system-message pass matters once the
+/// Task loops need system-message normalization and tool-call ID
+/// normalization. The system-message pass matters once the
 /// opt-in verifier is enabled (#1365): the verifier appends a mid-transcript
 /// `System` note after assistant/tool rows, and providers that require a
 /// single leading system prompt would reject the next task request without
 /// this normalization (codex pre-merge P2). The chat path already runs it via
 /// `prepare_conversation_messages`; mirror it here.
 pub(crate) fn prepare_task_messages(
-    agent: &Agent,
+    _agent: &Agent,
     messages: &mut Vec<Message>,
     turn: &mut LoopTurnState,
 ) {
-    if agent.trim_to_context_window(messages) {
-        turn.record_repair(LoopRepairReason::ContextTrimmed);
-    }
     if normalize_system_messages(messages) {
         turn.record_repair(LoopRepairReason::SystemMessagesNormalized);
     }
     if normalize_tool_call_ids(messages) {
         turn.record_repair(LoopRepairReason::ToolCallIdsNormalized);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use async_trait::async_trait;
-    use eyre::Result;
-    use octos_core::{AgentId, MessageRole, ToolCall};
-    use octos_llm::{ChatConfig, ChatResponse, LlmProvider, ToolSpec};
-    use octos_memory::EpisodeStore;
-    use std::sync::Arc;
-    use std::time::Instant;
-    use tempfile::TempDir;
-
-    use crate::tools::ToolRegistry;
-
-    struct SmallWindowProvider {
-        window: u32,
-    }
-
-    #[async_trait]
-    impl LlmProvider for SmallWindowProvider {
-        async fn chat(
-            &self,
-            _messages: &[Message],
-            _tools: &[ToolSpec],
-            _config: &ChatConfig,
-        ) -> Result<ChatResponse> {
-            eyre::bail!("not used in compaction tests");
-        }
-
-        fn context_window(&self) -> u32 {
-            self.window
-        }
-
-        fn model_id(&self) -> &str {
-            "mock-model"
-        }
-
-        fn provider_name(&self) -> &str {
-            "mock"
-        }
-    }
-
-    fn sys(content: &str) -> Message {
-        Message {
-            role: MessageRole::System,
-            content: content.to_string(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: None,
-            reasoning_content: None,
-            client_message_id: None,
-            thread_id: None,
-            timestamp: chrono::Utc::now(),
-            source: None,
-            participant: None,
-        }
-    }
-
-    fn user(content: &str) -> Message {
-        Message {
-            role: MessageRole::User,
-            content: content.to_string(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: None,
-            reasoning_content: None,
-            client_message_id: None,
-            thread_id: None,
-            timestamp: chrono::Utc::now(),
-            source: None,
-            participant: None,
-        }
-    }
-
-    fn assistant(content: &str) -> Message {
-        Message {
-            role: MessageRole::Assistant,
-            content: content.to_string(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: None,
-            reasoning_content: None,
-            client_message_id: None,
-            thread_id: None,
-            timestamp: chrono::Utc::now(),
-            source: None,
-            participant: None,
-        }
-    }
-
-    fn assistant_with_tools(tool_ids: &[&str]) -> Message {
-        Message {
-            role: MessageRole::Assistant,
-            content: String::new(),
-            media: vec![],
-            tool_calls: Some(
-                tool_ids
-                    .iter()
-                    .map(|id| ToolCall {
-                        id: id.to_string(),
-                        name: "test_tool".to_string(),
-                        arguments: serde_json::json!({}),
-                        metadata: None,
-                    })
-                    .collect(),
-            ),
-            tool_call_id: None,
-            reasoning_content: None,
-            client_message_id: None,
-            thread_id: None,
-            timestamp: chrono::Utc::now(),
-            source: None,
-            participant: None,
-        }
-    }
-
-    fn tool_result_msg(id: &str, content: &str) -> Message {
-        Message {
-            role: MessageRole::Tool,
-            content: content.to_string(),
-            media: vec![],
-            tool_calls: None,
-            tool_call_id: Some(id.to_string()),
-            reasoning_content: None,
-            client_message_id: None,
-            thread_id: None,
-            timestamp: chrono::Utc::now(),
-            source: None,
-            participant: None,
-        }
-    }
-
-    async fn setup_agent(window: u32) -> (TempDir, Agent) {
-        let dir = TempDir::new().unwrap();
-        let provider: Arc<dyn LlmProvider> = Arc::new(SmallWindowProvider { window });
-        let tools = ToolRegistry::with_builtins(dir.path());
-        let memory = Arc::new(EpisodeStore::open(dir.path().join("memory")).await.unwrap());
-        let agent = Agent::new(AgentId::new("test-agent"), provider, tools, memory);
-        (dir, agent)
-    }
-
-    #[tokio::test]
-    async fn should_preserve_tool_result_validity_after_compaction() {
-        let (_dir, agent) = setup_agent(300).await;
-        let mut turn = LoopTurnState::new(Instant::now());
-        let huge = "y".repeat(5_000);
-        let mut messages = vec![
-            sys("prompt"),
-            user("old filler 1"),
-            assistant("old reply 1"),
-            user("old filler 2"),
-            assistant("old reply 2"),
-            assistant_with_tools(&["call_recent"]),
-            tool_result_msg("call_recent", &huge),
-            user("current question"),
-        ];
-
-        prepare_conversation_messages(&agent, &mut messages, &mut turn);
-
-        let assistant_idx = messages
-            .iter()
-            .position(|m| {
-                m.role == MessageRole::Assistant
-                    && m.tool_calls
-                        .as_ref()
-                        .is_some_and(|calls| calls.iter().any(|c| c.id == "call_recent"))
-            })
-            .expect("missing recent assistant tool call");
-        assert_eq!(
-            messages[assistant_idx + 1].role,
-            MessageRole::Tool,
-            "recent tool result must remain adjacent to its assistant"
-        );
-        assert_eq!(
-            messages[assistant_idx + 1].tool_call_id.as_deref(),
-            Some("call_recent")
-        );
-        assert!(
-            messages[assistant_idx + 1]
-                .content
-                .contains("[... truncated for brevity]"),
-            "recent oversized tool output should be budgeted deterministically"
-        );
-
-        assert!(
-            messages
-                .iter()
-                .all(|m| m.role != MessageRole::Tool || m.tool_call_id.is_some())
-        );
     }
 }

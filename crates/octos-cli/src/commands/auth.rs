@@ -2,10 +2,11 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use colored::Colorize;
 use eyre::Result;
 use octos_agent::bridge::work_secret::{WorkSecret, WorkSecretGrantRecord, WorkSecretGrantStore};
+use serde::Serialize;
 
 use super::Executable;
 use crate::auth::{AuthStore, keychain, oauth, token};
@@ -22,6 +23,43 @@ fn open_global_auth_store() -> Result<AuthStore> {
     let ctx = resolve_config_context(None);
     run_migrations(&ctx);
     AuthStore::open(&ctx)
+}
+
+/// Status filter for `octos auth list-work-secrets`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum WorkSecretStatusFilter {
+    /// Include active, expired, and revoked grants (preserves audit history).
+    All,
+    /// Include only currently valid, non-revoked, non-expired grants.
+    Active,
+    /// Include only non-revoked grants past their expiry time.
+    Expired,
+    /// Include only explicitly revoked grants.
+    Revoked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkSecretGrantStatus {
+    Active,
+    Expired,
+    Revoked,
+}
+
+#[derive(Debug, Serialize)]
+struct WorkSecretGrantJson {
+    session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_id: Option<String>,
+    status: WorkSecretGrantStatus,
+    token_hash_prefix: String,
+    token_hash: String,
+    api_base_url: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    ttl: String,
 }
 
 /// Manage authentication for LLM providers.
@@ -139,12 +177,29 @@ pub enum AuthAction {
 
     /// List issued work secret grants (hashes only; the token is never stored).
     ///
+    /// Grants are sorted by expiry, creation time, session id, and token hash.
+    /// Revoked grants remain listed by default for audit visibility; pass
+    /// `--status active` to exclude expired and revoked entries. Re-issuing
+    /// for the same session replaces its earlier grant in place.
+    ///
     /// See docs/OCTOS_WORK_SECRET_SESSION_INGRESS.md.
     #[command(name = "list-work-secrets")]
     ListWorkSecrets {
         /// Data directory that `octos serve` uses.
         #[arg(long)]
         data_dir: Option<PathBuf>,
+        /// Filter grants by lifecycle status (default: all).
+        #[arg(long, value_enum, default_value_t = WorkSecretStatusFilter::All)]
+        status: WorkSecretStatusFilter,
+        /// Filter to grants bound to this exact profile id.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Filter to grants bound to this exact session id.
+        #[arg(long)]
+        session: Option<String>,
+        /// Emit machine-readable JSON instead of formatted text.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -185,7 +240,19 @@ impl AuthCommand {
                 token_or_secret,
                 data_dir,
             } => revoke_work_secret(&token_or_secret, data_dir),
-            AuthAction::ListWorkSecrets { data_dir } => list_work_secrets(data_dir),
+            AuthAction::ListWorkSecrets {
+                data_dir,
+                status,
+                profile,
+                session,
+                json,
+            } => list_work_secrets(
+                data_dir,
+                status,
+                profile.as_deref(),
+                session.as_deref(),
+                json,
+            ),
         }
     }
 }
@@ -291,21 +358,12 @@ fn profile_references_key(profile: &crate::profiles::UserProfile, name: &str) ->
     if profile.config.env_vars.contains_key(name) {
         return true;
     }
-    let llm = profile.config.llm.as_ref();
-    let primary_route_env = llm
-        .and_then(|l| l.primary.as_ref())
-        .and_then(|sel| sel.route.as_ref())
-        .and_then(|r| r.api_key_env.as_deref());
-    if primary_route_env == Some(name) {
-        return true;
-    }
-    if llm
-        .map(|l| {
-            l.fallbacks
-                .iter()
-                .any(|sel| sel.route.as_ref().and_then(|r| r.api_key_env.as_deref()) == Some(name))
-        })
-        .unwrap_or(false)
+    if let Some(llm) = profile.config.llm.as_ref()
+        && llm
+            .primary
+            .iter()
+            .chain(&llm.fallbacks)
+            .any(|sel| sel.route.as_ref().and_then(|r| r.api_key_env.as_deref()) == Some(name))
     {
         return true;
     }
@@ -322,31 +380,25 @@ fn profile_references_key(profile: &crate::profiles::UserProfile, name: &str) ->
 /// `deny(unsafe_code)` rules out a hand-rolled termios arm). Non-tty
 /// (piped tests / `echo | octos`) → plain read via the injected reader:
 /// echo is moot off-terminal, and tests drive this arm deterministically.
-fn read_secret_line<R: std::io::BufRead>(reader: R, prompt: &str) -> std::io::Result<String> {
+fn read_secret_line<R: std::io::BufRead>(mut reader: R, prompt: &str) -> std::io::Result<String> {
     use std::io::Write as _;
-    #[cfg(unix)]
-    if unsafe_tty_check() {
-        print!("{prompt}");
-        std::io::stdout().flush()?;
-        return rpassword::read_password();
-    }
-    let mut reader = reader;
     print!("{prompt}");
     std::io::stdout().flush()?;
+    // #2234/45c — tty probe without unsafe: `rpassword`'s public API has no
+    // isatty, but /dev/tty reachability is a faithful proxy — when stdin is
+    // redirected, opening the CONTROLLING tty succeeds while reading stdin
+    // would come from the pipe (the case tests inject). Simple heuristic: a
+    // Stdio `is_terminal()` (std, 1.70+, safe).
+    #[cfg(unix)]
+    {
+        use std::io::IsTerminal as _;
+        if std::io::stdin().is_terminal() {
+            return rpassword::read_password();
+        }
+    }
     let mut buf = String::new();
     reader.read_line(&mut buf)?;
     Ok(buf.trim().to_string())
-}
-
-/// #2234/45c — tty probe without unsafe: `rpassword`'s public API has no
-/// isatty, but /dev/tty reachability is a faithful proxy — when stdin is
-/// redirected, opening the CONTROLLING tty succeeds while reading stdin
-/// would come from the pipe (the case tests inject). Simple heuristic: a
-/// Stdio `is_terminal()` (std, 1.70+, safe).
-#[cfg(unix)]
-fn unsafe_tty_check() -> bool {
-    use std::io::IsTerminal as _;
-    std::io::stdin().is_terminal()
 }
 
 /// Restore the account, not merely its existence. Never print credential bytes.
@@ -374,26 +426,21 @@ fn replace_secret(account: &str, secret: &str) -> Result<Option<String>> {
     Ok(previous)
 }
 
-/// #2234/45c — injectable profile-save seam (issue Tests requested:
-/// "Profile-save failure rolls back the newly stored secret"). Production
-/// passes the direct store save; tests inject a failing closure to pin the
-/// rollback without touching the real profile store.
-fn set_key_with_save(
-    name: &str,
-    value: Option<String>,
-    profile_id: Option<&str>,
-    store: &ProfileStore,
-    save_profile: impl Fn(&crate::profiles::UserProfile) -> Result<()>,
-) -> Result<()> {
+/// Store `name` in the keychain and point every referencing profile (or the
+/// one `profile_id` names) at it. A profile-save failure rolls back that
+/// account's newly stored secret (#2234/45c), except a shared key that an
+/// earlier successful save already references, which is kept.
+fn set_key(name: &str, value: Option<String>, profile_id: Option<&str>) -> Result<()> {
+    let store = open_profile_store()?;
     // Get the secret value: from argument or interactive prompt
     let secret = match value {
         Some(v) => v,
         None => {
-            let prompt = format!("Enter value for {}: ", name.cyan());
-            let trimmed = read_secret_line(std::io::stdin().lock(), &prompt)?;
-            if trimmed.is_empty() {
-                eyre::bail!("no value provided");
-            }
+            let trimmed = read_secret_line(
+                std::io::stdin().lock(),
+                &format!("Enter value for {}: ", name.cyan()),
+            )?;
+            eyre::ensure!(!trimmed.is_empty(), "no value provided");
             trimmed
         }
     };
@@ -403,70 +450,69 @@ fn set_key_with_save(
     // never share — and overwrite — one keychain item. Other keys keep a single
     // shared account.
     let scoped = should_scope(name, &secret);
-
+    let profiles = get_profiles(&store, profile_id)?;
     // #2234/45b — the explicit-`--profile` guard runs BEFORE any secret is
     // written: an unreferenced name under an explicit profile id is almost
     // certainly a typo (the issue's exact failure mode), so refuse up front
     // instead of storing an orphan secret.
-    let profiles = get_profiles(store, profile_id)?;
-    if profile_id.is_some() && !profiles.iter().any(|p| profile_references_key(p, name)) {
+    if let Some(id) = profile_id
+        && !profiles.iter().any(|p| profile_references_key(p, name))
+    {
         eyre::bail!(
-            "profile '{}' does not reference '{}' (not in env_vars, no LLM route \
+            "profile '{id}' does not reference '{name}' (not in env_vars, no LLM route \
              api_key_env, no sub_provider api_key_env); refusing to store an \
-             unreferenced secret — check the name or configure the profile first",
-            profile_id.unwrap_or_default(),
-            name
+             unreferenced secret — check the name or configure the profile first"
         );
     }
 
     // Shared keys: store once up front (also covers the orphan / no-profile
     // case). Scoped keys are stored per profile in the loop below.
-    let shared_previous = if !scoped {
-        replace_secret(name, &secret)?
-    } else {
-        None
-    };
+    let shared_previous = (!scoped)
+        .then(|| replace_secret(name, &secret))
+        .transpose()?
+        .flatten();
 
     // Update profile(s) to use the keychain marker
     let mut updated_count = 0;
     for mut profile in profiles {
-        if profile_references_key(&profile, name) {
-            let (account, marker) = keychain_target(name, &profile.id, &secret);
-            let previous = if scoped {
-                replace_secret(&account, &secret)?
-            } else {
-                shared_previous.clone()
-            };
-            profile.config.env_vars.insert(name.to_string(), marker);
-            profile.updated_at = chrono::Utc::now();
+        if !profile_references_key(&profile, name) {
+            continue;
+        }
+        let (account, marker) = keychain_target(name, &profile.id, &secret);
+        let previous = if scoped {
+            replace_secret(&account, &secret)?
+        } else {
+            shared_previous.clone()
+        };
+        profile.config.env_vars.insert(name.to_string(), marker);
+        profile.updated_at = chrono::Utc::now();
+        if let Err(save_err) = store.save(&profile) {
             // Per-account rollback, not an all-profile transaction: earlier
             // successful saves remain committed. In particular, a shared key
             // must stay available once any successful save references it.
-            if let Err(save_err) = save_profile(&profile) {
-                if !scoped && updated_count > 0 {
-                    return Err(eyre::eyre!(
-                        "profile '{}' save failed; {updated_count} profile(s) updated; shared secret retained for those profiles: {save_err}",
-                        profile.id
-                    ));
-                }
-                if let Err(rollback_error) = restore_secret(&account, previous.as_deref()) {
-                    return Err(eyre::eyre!(
-                        "profile '{}' save failed ({save_err}); secret rollback also failed ({rollback_error}); {updated_count} profile(s) updated; check the account before retrying",
-                        profile.id
-                    ));
-                }
-                return Err(eyre::eyre!(
-                    "profile '{}' save failed; rolled back that account's secret; {updated_count} profile(s) updated: {save_err}",
+            if !scoped && updated_count > 0 {
+                eyre::bail!(
+                    "profile '{}' save failed; {updated_count} profile(s) updated; shared secret retained for those profiles: {save_err}",
                     profile.id
-                ));
+                );
             }
-            updated_count += 1;
-            println!(
-                "  {} profile '{}' updated to use keychain",
-                "->".dimmed(),
-                profile.id.cyan()
+            if let Err(rollback_error) = restore_secret(&account, previous.as_deref()) {
+                eyre::bail!(
+                    "profile '{}' save failed ({save_err}); secret rollback also failed ({rollback_error}); {updated_count} profile(s) updated; check the account before retrying",
+                    profile.id
+                );
+            }
+            eyre::bail!(
+                "profile '{}' save failed; rolled back that account's secret; {updated_count} profile(s) updated: {save_err}",
+                profile.id
             );
         }
+        updated_count += 1;
+        println!(
+            "  {} profile '{}' updated to use keychain",
+            "->".dimmed(),
+            profile.id.cyan()
+        );
     }
 
     // A scoped key is only ever written inside the per-profile loop, so if no
@@ -481,24 +527,17 @@ fn set_key_with_save(
         return Ok(());
     }
 
+    let detail = if updated_count > 0 {
+        format!("{updated_count} profile(s) updated")
+    } else {
+        "no profiles reference this key".to_string()
+    };
     println!(
-        "{} Stored {} in keychain ({})",
+        "{} Stored {} in keychain ({detail})",
         "OK".green().bold(),
         name.cyan(),
-        if updated_count > 0 {
-            format!("{updated_count} profile(s) updated")
-        } else {
-            "no profiles reference this key".to_string()
-        }
     );
     Ok(())
-}
-
-fn set_key(name: &str, value: Option<String>, profile_id: Option<&str>) -> Result<()> {
-    let store = open_profile_store()?;
-    set_key_with_save(name, value, profile_id, &store, |profile| {
-        store.save(profile)
-    })
 }
 
 fn list_keys(profile_id: Option<&str>) -> Result<()> {
@@ -573,82 +612,51 @@ fn list_keys(profile_id: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// What a `remove-key` invocation should do, computed purely (no keychain or
-/// store I/O) so it's unit-testable.
-struct RemovalPlan {
-    /// Profile ids to drop the env var from.
-    profiles_to_update: Vec<String>,
-    /// Keychain accounts that are safe to delete.
-    accounts_to_delete: Vec<String>,
-}
-
-/// Plan a `remove-key name` over `entries` — `(profile_id, stored value for
-/// name)` for EVERY profile that has the key. `is_target` selects the profiles
-/// being removed from.
-///
-/// The subtle case: a **bare** account (`VERTEX_SA_JSON`) can be shared by many
-/// legacy profiles, so it is only deleted when no *non-target* profile still
-/// references it. A **scoped** account (`VERTEX_SA_JSON::<id>`) is unique to one
-/// profile and always safe to delete.
-fn plan_removal(
-    entries: &[(String, String)],
-    name: &str,
-    is_target: impl Fn(&str) -> bool,
-) -> RemovalPlan {
-    let bare_shared_by_other = entries.iter().any(|(pid, value)| {
-        !is_target(pid)
-            && keychain::is_marker(value)
-            && keychain::marker_account(value, name) == name
-    });
-
-    let mut profiles_to_update = Vec::new();
-    let mut accounts_to_delete = Vec::new();
-    for (pid, value) in entries {
-        if !is_target(pid) || !keychain::is_marker(value) {
-            continue;
-        }
-        profiles_to_update.push(pid.clone());
-        let account = keychain::marker_account(value, name);
-        let shared_bare = account == name && bare_shared_by_other;
-        if !shared_bare {
-            accounts_to_delete.push(account.to_string());
-        }
-    }
-    accounts_to_delete.sort();
-    accounts_to_delete.dedup();
-    RemovalPlan {
-        profiles_to_update,
-        accounts_to_delete,
-    }
-}
-
 fn remove_key(name: &str, profile_id: Option<&str>) -> Result<()> {
     let store = open_profile_store()?;
     // Load ALL profiles (not just the target) so we can tell whether a shared
     // bare keychain account is still referenced by a profile we're NOT removing.
     let all_profiles = store.list()?;
-    if let Some(id) = profile_id {
-        if !all_profiles.iter().any(|p| p.id == id) {
-            eyre::bail!("{}", super::profile_not_found_message(&all_profiles, id));
-        }
+    if let Some(id) = profile_id
+        && !all_profiles.iter().any(|p| p.id == id)
+    {
+        eyre::bail!("{}", super::profile_not_found_message(&all_profiles, id));
     }
 
-    let entries: Vec<(String, String)> = all_profiles
-        .iter()
-        .filter_map(|p| {
-            p.config
-                .env_vars
-                .get(name)
-                .map(|v| (p.id.clone(), v.clone()))
-        })
-        .collect();
-    let plan = plan_removal(&entries, name, |pid| match profile_id {
-        Some(id) => pid == id,
-        None => true,
+    // `is_target` selects the profiles being removed from. The subtle case: a
+    // **bare** account (`VERTEX_SA_JSON`) can be shared by many legacy
+    // profiles, so it is only deleted when no *non-target* profile still
+    // references it. A **scoped** account (`VERTEX_SA_JSON::<id>`) is unique
+    // to one profile and always safe to delete.
+    let is_target = |pid: &str| profile_id.is_none_or(|id| pid == id);
+    let bare_shared_by_other = all_profiles.iter().any(|p| {
+        !is_target(&p.id)
+            && p.config.env_vars.get(name).is_some_and(|v| {
+                keychain::is_marker(v) && keychain::marker_account(v, name) == name
+            })
     });
 
+    let mut accounts_to_delete = std::collections::BTreeSet::new();
+    let mut updated_count = 0;
+    for mut profile in all_profiles {
+        let Some(value) = profile.config.env_vars.get(name) else {
+            continue;
+        };
+        if !is_target(&profile.id) || !keychain::is_marker(value) {
+            continue;
+        }
+        let account = keychain::marker_account(value, name);
+        if !(account == name && bare_shared_by_other) {
+            accounts_to_delete.insert(account.to_string());
+        }
+        profile.config.env_vars.remove(name);
+        profile.updated_at = chrono::Utc::now();
+        store.save(&profile)?;
+        updated_count += 1;
+    }
+
     let mut deleted = false;
-    for account in &plan.accounts_to_delete {
+    for account in &accounts_to_delete {
         deleted |= keychain::delete_secret(account).unwrap_or(false);
     }
     // A global removal (no `--profile`) also cleans up a legacy/orphan bare
@@ -657,34 +665,21 @@ fn remove_key(name: &str, profile_id: Option<&str>) -> Result<()> {
         deleted |= keychain::delete_secret(name).unwrap_or(false);
     }
 
-    let to_update: std::collections::HashSet<&str> =
-        plan.profiles_to_update.iter().map(String::as_str).collect();
-    let mut updated_count = 0;
-    for mut profile in all_profiles {
-        if to_update.contains(profile.id.as_str()) {
-            profile.config.env_vars.remove(name);
-            profile.updated_at = chrono::Utc::now();
-            store.save(&profile)?;
-            updated_count += 1;
-        }
-    }
-
     if updated_count == 0 && !deleted {
         println!("No {} key found to remove.", name.cyan());
     } else {
         // Distinguish "deleted the keychain account" from "removed the env var
         // but kept a shared account another profile still uses".
         let keychain_note = if deleted {
-            "keychain account removed".to_string()
+            "keychain account removed"
         } else {
-            "shared keychain account kept (still used by another profile)".to_string()
+            "shared keychain account kept (still used by another profile)"
         };
         println!(
-            "{} Removed {} from {} profile(s); {}",
+            "{} Removed {} from {} profile(s); {keychain_note}",
             "OK".green().bold(),
             name.cyan(),
             updated_count,
-            keychain_note
         );
     }
     Ok(())
@@ -718,7 +713,11 @@ fn issue_work_secret(
     profile: Option<String>,
     data_dir: Option<PathBuf>,
 ) -> Result<()> {
-    let (secret, grant) = create_work_secret(session, ttl, api_base_url, profile, data_dir)?;
+    let store = open_grant_store(data_dir)?;
+    let ttl = parse_ttl(ttl)?;
+    let token = generate_ingress_token()?;
+    let grant = store.issue(session, &token, api_base_url, ttl, profile)?;
+    let secret = WorkSecret::new(api_base_url, token);
     // stdout stays the encoded secret and nothing else (scripts and the docs
     // both rely on that); operator-facing notes go to stderr.
     println!("{}", secret.encode()?);
@@ -731,27 +730,17 @@ fn issue_work_secret(
     Ok(())
 }
 
-fn create_work_secret(
-    session: &str,
-    ttl: &str,
-    api_base_url: &str,
-    profile: Option<String>,
-    data_dir: Option<PathBuf>,
-) -> Result<(WorkSecret, WorkSecretGrantRecord)> {
-    let data_dir = super::resolve_data_dir(data_dir)?;
-    let ttl = parse_ttl(ttl)?;
-    let token = generate_ingress_token()?;
-    let store = WorkSecretGrantStore::new(&data_dir);
-    let grant = store.issue(session, &token, api_base_url, ttl, profile)?;
-    Ok((WorkSecret::new(api_base_url, token), grant))
+fn open_grant_store(data_dir: Option<PathBuf>) -> Result<WorkSecretGrantStore> {
+    Ok(WorkSecretGrantStore::new(&super::resolve_data_dir(
+        data_dir,
+    )?))
 }
 
 fn revoke_work_secret(token_or_secret: &str, data_dir: Option<PathBuf>) -> Result<()> {
-    let data_dir = super::resolve_data_dir(data_dir)?;
+    let store = open_grant_store(data_dir)?;
     let token = WorkSecret::decode(token_or_secret)
         .map(|secret| secret.session_ingress_token)
         .unwrap_or_else(|_| token_or_secret.to_string());
-    let store = WorkSecretGrantStore::new(&data_dir);
     if store.revoke_token(&token)? {
         println!("{} Revoked work secret", "OK".green().bold());
     } else {
@@ -760,23 +749,125 @@ fn revoke_work_secret(token_or_secret: &str, data_dir: Option<PathBuf>) -> Resul
     Ok(())
 }
 
-fn list_work_secrets(data_dir: Option<PathBuf>) -> Result<()> {
-    let data_dir = super::resolve_data_dir(data_dir)?;
-    let store = WorkSecretGrantStore::new(&data_dir);
-    let grants = store.list()?;
-    if grants.is_empty() {
-        println!("No work secret grants in {}.", store.path().display());
+fn list_work_secrets(
+    data_dir: Option<PathBuf>,
+    status: WorkSecretStatusFilter,
+    profile: Option<&str>,
+    session: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let store = open_grant_store(data_dir)?;
+    let now = chrono::Utc::now();
+    let mut grants = store.list()?;
+    grants.retain(|grant| {
+        let status_ok = match status {
+            WorkSecretStatusFilter::All => true,
+            WorkSecretStatusFilter::Active => {
+                work_secret_status(grant, now) == WorkSecretGrantStatus::Active
+            }
+            WorkSecretStatusFilter::Expired => {
+                work_secret_status(grant, now) == WorkSecretGrantStatus::Expired
+            }
+            WorkSecretStatusFilter::Revoked => {
+                work_secret_status(grant, now) == WorkSecretGrantStatus::Revoked
+            }
+        };
+        status_ok
+            && profile.is_none_or(|p| grant.profile_id.as_deref() == Some(p))
+            && session.is_none_or(|s| grant.session_id == s)
+    });
+    grants.sort_by(|a, b| {
+        (a.expires_at, a.created_at, &a.session_id, &a.token_hash).cmp(&(
+            b.expires_at,
+            b.created_at,
+            &b.session_id,
+            &b.token_hash,
+        ))
+    });
+    if json {
+        let items: Vec<WorkSecretGrantJson> = grants
+            .iter()
+            .map(|grant| WorkSecretGrantJson {
+                session_id: grant.session_id.clone(),
+                profile_id: grant.profile_id.clone(),
+                status: work_secret_status(grant, now),
+                token_hash_prefix: token_hash_prefix(&grant.token_hash).to_string(),
+                token_hash: grant.token_hash.clone(),
+                api_base_url: grant.api_base_url.clone(),
+                created_at: grant.created_at,
+                expires_at: grant.expires_at,
+                revoked_at: grant.revoked_at,
+                ttl: format_ttl(grant.expires_at - grant.created_at),
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "store_path": store.path().display().to_string(),
+            "generated_at": now,
+            "grants": items,
+        });
+        println!(
+            "{}",
+            escape_json_terminal_controls(&serde_json::to_string_pretty(&payload)?)
+        );
         return Ok(());
     }
-    let now = chrono::Utc::now();
+    let store_path_display = display_id(&store.path().display().to_string());
+    if grants.is_empty() {
+        let qualifier =
+            if status != WorkSecretStatusFilter::All || profile.is_some() || session.is_some() {
+                "matching "
+            } else {
+                ""
+            };
+        println!("No {qualifier}work secret grants in {store_path_display}.");
+        return Ok(());
+    }
     println!(
         "{}",
-        format!("Work secret grants in {}:", store.path().display()).bold()
+        format!(
+            "Work secret grants in {store_path_display} (re-issuing for a session replaces its earlier grant; revoked grants stay listed unless filtered with --status active):",
+        )
+        .bold()
     );
     for grant in &grants {
         println!("{}", format_work_secret_grant(grant, now));
     }
     Ok(())
+}
+
+fn work_secret_status(
+    grant: &WorkSecretGrantRecord,
+    now: chrono::DateTime<chrono::Utc>,
+) -> WorkSecretGrantStatus {
+    if grant.revoked_at.is_some() {
+        WorkSecretGrantStatus::Revoked
+    } else if grant.active(now) {
+        WorkSecretGrantStatus::Active
+    } else {
+        WorkSecretGrantStatus::Expired
+    }
+}
+
+fn token_hash_prefix(token_hash: &str) -> &str {
+    token_hash.get(..12).unwrap_or(token_hash)
+}
+
+/// Escape DEL (`U+007F`) and C1 control characters (`U+0080..=U+009F`,
+/// including 8-bit CSI `U+009B` and NEL `U+0085`) in serialized JSON text so
+/// terminal stdout never emits raw control bytes while JSON parsers decode the
+/// exact original strings. `serde_json` already escapes C0 controls inside JSON
+/// string literals.
+fn escape_json_terminal_controls(serialized: &str) -> String {
+    let mut out = String::with_capacity(serialized.len());
+    for ch in serialized.chars() {
+        if matches!(ch, '\u{007F}'..='\u{009F}') {
+            use std::fmt::Write as _;
+            let _ = write!(out, "\\u{:04x}", ch as u32);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Session and profile ids are user-controlled (they end up in the grant
@@ -802,7 +893,7 @@ fn format_work_secret_grant(
         None if !grant.active(now) => "expired".yellow().to_string(),
         None => "active".green().to_string(),
     };
-    let hash_prefix = grant.token_hash.get(..12).unwrap_or(&grant.token_hash);
+    let hash_prefix = display_id(token_hash_prefix(&grant.token_hash));
     format!(
         "  {}: {} [profile {}] hash {}… created {} expires {} ttl {}",
         display_id(&grant.session_id).cyan(),
@@ -824,18 +915,14 @@ fn format_work_secret_grant(
 /// via a hand-edited grant file) render verbatim with an `s` suffix.
 fn format_ttl(ttl: chrono::Duration) -> String {
     let seconds = ttl.num_seconds();
-    if seconds <= 0 {
-        return format!("{seconds}s");
+    if seconds > 0 {
+        for (unit, suffix) in [(86_400, 'd'), (3_600, 'h'), (60, 'm')] {
+            if seconds % unit == 0 {
+                return format!("{}{suffix}", seconds / unit);
+            }
+        }
     }
-    if seconds % 86_400 == 0 {
-        format!("{}d", seconds / 86_400)
-    } else if seconds % 3_600 == 0 {
-        format!("{}h", seconds / 3_600)
-    } else if seconds % 60 == 0 {
-        format!("{}m", seconds / 60)
-    } else {
-        format!("{seconds}s")
-    }
+    format!("{seconds}s")
 }
 
 fn generate_ingress_token() -> Result<String> {

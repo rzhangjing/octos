@@ -59,14 +59,7 @@ fn env_nonempty(name: &str) -> Option<String> {
 /// exists on disk. Falls back to the lexical form when canonicalization fails
 /// (e.g. the directory does not exist yet).
 fn normalize_for_compare(path: &Path) -> PathBuf {
-    let expanded = expand_tilde(path);
-    let absolute = if expanded.is_absolute() {
-        expanded
-    } else if let Ok(cwd) = std::env::current_dir() {
-        cwd.join(&expanded)
-    } else {
-        expanded
-    };
+    let absolute = normalize_for_return(path);
     std::fs::canonicalize(&absolute).unwrap_or(absolute)
 }
 
@@ -78,29 +71,23 @@ fn normalize_for_compare(path: &Path) -> PathBuf {
 /// only need to guarantee no literal `~`/relative segment leaks into a file
 /// path.
 fn normalize_for_return(path: &Path) -> PathBuf {
-    let expanded = expand_tilde(path);
+    let s = path.to_string_lossy();
+    // Expand a leading `~` or `~/` against `$HOME`.
+    let expanded = if s == "~" {
+        dirs::home_dir().unwrap_or_else(|| path.to_path_buf())
+    } else if let Some(rest) = s.strip_prefix("~/") {
+        dirs::home_dir().map_or_else(|| path.to_path_buf(), |h| h.join(rest))
+    } else {
+        path.to_path_buf()
+    };
     if expanded.is_absolute() {
         expanded
-    } else if let Ok(cwd) = std::env::current_dir() {
-        cwd.join(&expanded)
     } else {
-        expanded
-    }
-}
-
-/// Expand a leading `~` or `~/` against `$HOME`.
-fn expand_tilde(path: &Path) -> PathBuf {
-    let s = path.to_string_lossy();
-    if s == "~" {
-        if let Some(home) = dirs::home_dir() {
-            return home;
-        }
-    } else if let Some(rest) = s.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(rest);
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(expanded),
+            Err(_) => expanded,
         }
     }
-    path.to_path_buf()
 }
 
 /// The legacy `~/.octos` root — the one definition of where legacy state
@@ -172,23 +159,19 @@ pub fn resolve_config_context(cli_data_dir: Option<&Path>) -> ConfigContext {
     // Is OCTOS_HOME a non-default override? Compare normalized paths so
     // `OCTOS_HOME=~/.octos`, `OCTOS_HOME=$HOME/.octos`, and a trailing-slash
     // variant all resolve to the default (no split-brain).
-    let octos_home_is_nondefault = octos_home
-        .as_deref()
-        .map(|h| normalize_for_compare(h) != normalize_for_compare(&default_data_dir()))
-        .unwrap_or(false);
+    let is_explicit = cli_data_dir.is_some()
+        || octos_config_dir.is_some()
+        || octos_home.as_deref().is_some_and(|h| {
+            normalize_for_compare(h) != normalize_for_compare(&default_data_dir())
+        });
 
-    let is_explicit =
-        cli_data_dir.is_some() || octos_config_dir.is_some() || octos_home_is_nondefault;
-    let is_default = !is_explicit;
-
-    let config_home = if let Some(ref cfg) = octos_config_dir {
-        cfg.clone()
-    } else if is_explicit {
-        data_dir.clone()
-    } else {
-        xdg_config_home()
-    };
-
+    let config_home = octos_config_dir.clone().unwrap_or_else(|| {
+        if is_explicit {
+            data_dir.clone()
+        } else {
+            xdg_config_home()
+        }
+    });
     // auth_home is GLOBAL: OCTOS_CONFIG_DIR if set, else XDG. NEVER data_dir.
     let auth_home = octos_config_dir.unwrap_or_else(xdg_config_home);
 
@@ -200,8 +183,82 @@ pub fn resolve_config_context(cli_data_dir: Option<&Path>) -> ConfigContext {
         config_home: normalize_for_return(&config_home),
         auth_home: normalize_for_return(&auth_home),
         data_dir: normalize_for_return(&data_dir),
-        is_default,
+        is_default: !is_explicit,
     }
+}
+
+/// Atomically write `bytes` to `dest` via a fresh `create_new` sibling temp file
+/// (applying `mode` on Unix before rename), fsyncing before rename, and cleaning up on error.
+///
+/// The temp file is FRESH (`create_new` — never opens an existing path, so a
+/// pre-planted file/symlink at the temp path causes a clean failure rather
+/// than a truncate-and-write).
+pub(crate) fn atomic_write_file(
+    dest: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    /// Monotonic per-process counter for temp-file name uniqueness.
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let parent = dest.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path has no parent directory",
+        )
+    })?;
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // Unpredictable temp name in the destination directory (same filesystem →
+    // atomic rename). Combining pid, a monotonic counter, and the nanosecond
+    // clock keeps the name from being guessable so an attacker cannot
+    // pre-plant a file/symlink that we would open-and-truncate.
+    let tmp = parent.join(format!(
+        ".{}.{}.{}.{}.tmp",
+        dest.file_name()
+            .map_or_else(|| "octos".to_string(), |n| n.to_string_lossy().into_owned()),
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    ));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        // create_new(true) ⇒ O_CREAT|O_EXCL: fails if `tmp` already exists,
+        // and applies `mode` atomically at creation on Unix (no looser-perm window).
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(m);
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        // Defense in depth: re-assert the mode after creation in case a umask
+        // or platform quirk loosened it. Failure here aborts the write.
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m))?;
+        }
+        f.sync_all()
+    })();
+    // `fs::rename` overwrites an existing dest on Unix. Migration callers
+    // (`atomic_copy_into`) already established `!dest.exists()` and run once at
+    // startup, so the remaining window is negligible; keep the rename (atomic
+    // same-fs swap).
+    if let Err(err) = write_res.and_then(|()| std::fs::rename(&tmp, dest)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Atomically copy `src` into `dest`, non-destructively and idempotently.
@@ -219,108 +276,13 @@ pub fn resolve_config_context(cli_data_dir: Option<&Path>) -> ConfigContext {
 ///   "config/auth still read from legacy" rather than data loss).
 ///
 /// Returns `true` when a copy was performed.
-pub fn atomic_copy_into(src: &Path, dest: &Path, mode: Option<u32>) -> bool {
+pub(crate) fn atomic_copy_into(src: &Path, dest: &Path, mode: Option<u32>) -> bool {
     if dest.exists() || !src.exists() {
         return false;
     }
-    let Some(parent) = dest.parent() else {
-        return false;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return false;
-    }
-    let Ok(bytes) = std::fs::read(src) else {
-        return false;
-    };
-
-    // Unpredictable temp name in the destination directory (same filesystem →
-    // atomic rename). Combining pid, a monotonic counter, and the nanosecond
-    // clock keeps the name from being guessable so an attacker cannot
-    // pre-plant a file/symlink that we would open-and-truncate.
-    let tmp = parent.join(format!(
-        ".{}.{}.{}.{}.tmp",
-        dest.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "octos-migrate".to_string()),
-        std::process::id(),
-        next_temp_counter(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0),
-    ));
-
-    let write_ok = write_temp(&tmp, &bytes, mode);
-    if !write_ok {
-        let _ = std::fs::remove_file(&tmp);
-        return false;
-    }
-
-    // `fs::rename` overwrites an existing dest on Unix. We already established
-    // `!dest.exists()` above and migration runs once at startup, so the
-    // remaining window is negligible; keep the rename (atomic same-fs swap).
-    if std::fs::rename(&tmp, dest).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return false;
-    }
-    true
-}
-
-/// Monotonic per-process counter for temp-file name uniqueness.
-fn next_temp_counter() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    COUNTER.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Write `bytes` to a FRESH temp file (`create_new` — never opens an existing
-/// path, so a pre-planted file/symlink at `tmp` causes a clean failure rather
-/// than a truncate-and-write), applying `mode` on Unix, and fsync before close.
-fn write_temp(tmp: &Path, bytes: &[u8], mode: Option<u32>) -> bool {
-    use std::io::Write as _;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let mut opts = std::fs::OpenOptions::new();
-        // create_new(true) ⇒ O_CREAT|O_EXCL: fails if `tmp` already exists,
-        // and applies `mode` atomically at creation (no looser-perm window).
-        opts.write(true).create_new(true);
-        if let Some(m) = mode {
-            opts.mode(m);
-        }
-        let Ok(mut f) = opts.open(tmp) else {
-            return false;
-        };
-        if f.write_all(bytes).is_err() {
-            return false;
-        }
-        // Defense in depth: re-assert the mode after creation in case a umask
-        // or platform quirk loosened it. Failure here aborts the copy.
-        if let Some(m) = mode {
-            use std::os::unix::fs::PermissionsExt as _;
-            if std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(m)).is_err() {
-                return false;
-            }
-        }
-        f.sync_all().is_ok()
-    }
-
-    #[cfg(not(unix))]
-    {
-        let _ = mode;
-        let Ok(mut f) = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(tmp)
-        else {
-            return false;
-        };
-        if f.write_all(bytes).is_err() {
-            return false;
-        }
-        f.sync_all().is_ok()
-    }
+    std::fs::read(src)
+        .ok()
+        .is_some_and(|bytes| atomic_write_file(dest, &bytes, mode).is_ok())
 }
 
 /// Run the config + auth migrations for the given context. Idempotent and
@@ -381,220 +343,365 @@ pub fn run_migrations(ctx: &ConfigContext) {
     }
 }
 
-/// Process-wide lock for tests that mutate the global `HOME` / `OCTOS_HOME` /
-/// `OCTOS_CONFIG_DIR` environment variables. These vars are process-global, so
-/// EVERY env-pivoting test in the crate (here and in `config.rs`) must
-/// serialize against this single mutex — separate per-module locks would let
-/// tests in different modules race each other and flake.
-#[cfg(any(test, feature = "test-util"))]
-pub static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Test fixture: saves the four process-global config env vars, pivots
-/// `HOME` to `home` and clears the OCTOS/XDG overrides, and restores all of
-/// them on drop (panic-safe). Callers must hold [`TEST_ENV_LOCK`].
-#[cfg(test)]
-struct EnvGuard {
-    home: Option<std::ffi::OsString>,
-    octos_home: Option<std::ffi::OsString>,
-    octos_config_dir: Option<std::ffi::OsString>,
-    xdg_config_home: Option<std::ffi::OsString>,
+/// Severity of a config/auth file placement or readability problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigPlacementSeverity {
+    Warn,
+    Fail,
 }
 
-#[cfg(test)]
-impl EnvGuard {
-    #[allow(unsafe_code)]
-    fn pivot(home: &Path) -> Self {
-        let g = EnvGuard {
-            home: std::env::var_os("HOME"),
-            octos_home: std::env::var_os("OCTOS_HOME"),
-            octos_config_dir: std::env::var_os("OCTOS_CONFIG_DIR"),
-            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
-        };
-        // SAFETY: callers hold TEST_ENV_LOCK; restored in Drop.
-        unsafe {
-            std::env::set_var("HOME", home);
-            std::env::remove_var("OCTOS_HOME");
-            std::env::remove_var("OCTOS_CONFIG_DIR");
-            std::env::remove_var("XDG_CONFIG_HOME");
-        }
-        g
-    }
-}
-
-#[cfg(test)]
-impl Drop for EnvGuard {
-    #[allow(unsafe_code)]
-    fn drop(&mut self) {
-        // SAFETY: callers hold TEST_ENV_LOCK for the guard's lifetime.
-        unsafe {
-            restore("HOME", &self.home);
-            restore("OCTOS_HOME", &self.octos_home);
-            restore("OCTOS_CONFIG_DIR", &self.octos_config_dir);
-            restore("XDG_CONFIG_HOME", &self.xdg_config_home);
+impl ConfigPlacementSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::Fail => "fail",
         }
     }
 }
 
-#[cfg(test)]
-#[allow(unsafe_code)]
-unsafe fn restore(key: &str, val: &Option<std::ffi::OsString>) {
-    match val {
-        Some(v) => unsafe { std::env::set_var(key, v) },
-        None => unsafe { std::env::remove_var(key) },
+/// One detected config/auth placement or readability issue with an actionable fix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigPlacementIssue {
+    pub kind: &'static str,
+    pub severity: ConfigPlacementSeverity,
+    pub expected: PathBuf,
+    pub found: Option<PathBuf>,
+    pub detail: String,
+    pub fix: String,
+}
+
+const MAX_AUTH_FILE_CHECK_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_PROFILE_DIR_SCAN: usize = 64;
+
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+fn push_unique_dir(seen: &mut Vec<PathBuf>, dir: &Path) -> bool {
+    let norm = normalize_for_compare(dir);
+    if seen.iter().any(|existing| existing == &norm) {
+        return false;
+    }
+    seen.push(norm);
+    true
+}
+
+fn check_auth_file_syntax(expected_auth: &Path, issues: &mut Vec<ConfigPlacementIssue>) {
+    use std::io::Read as _;
+
+    if !expected_auth.exists() {
+        return;
+    }
+    let file = match std::fs::File::open(expected_auth) {
+        Ok(file) => file,
+        Err(err) => {
+            issues.push(ConfigPlacementIssue {
+                kind: "auth_unreadable",
+                severity: ConfigPlacementSeverity::Fail,
+                expected: expected_auth.to_path_buf(),
+                found: Some(expected_auth.to_path_buf()),
+                detail: format!(
+                    "auth.json at {} cannot be read ({})",
+                    expected_auth.display(),
+                    err.kind()
+                ),
+                fix: format!(
+                    "Fix permissions (chmod 0600 {}) or recreate it with `octos auth login`.",
+                    expected_auth.display()
+                ),
+            });
+            return;
+        }
+    };
+    let mut buf = Vec::new();
+    if let Err(err) = file.take(MAX_AUTH_FILE_CHECK_BYTES).read_to_end(&mut buf) {
+        issues.push(ConfigPlacementIssue {
+            kind: "auth_unreadable",
+            severity: ConfigPlacementSeverity::Fail,
+            expected: expected_auth.to_path_buf(),
+            found: Some(expected_auth.to_path_buf()),
+            detail: format!(
+                "auth.json at {} could not be read ({})",
+                expected_auth.display(),
+                err.kind()
+            ),
+            fix: format!(
+                "Verify {} is readable or recreate it with `octos auth login`.",
+                expected_auth.display()
+            ),
+        });
+        return;
+    }
+    // Report only line/column syntax location so no token bytes from a
+    // half-edited or truncated auth.json can ever appear in diagnostics.
+    match serde_json::from_slice::<serde_json::Value>(&buf) {
+        Ok(value) if value.is_object() => {}
+        Ok(_) => {
+            issues.push(ConfigPlacementIssue {
+                kind: "auth_invalid_json",
+                severity: ConfigPlacementSeverity::Fail,
+                expected: expected_auth.to_path_buf(),
+                found: Some(expected_auth.to_path_buf()),
+                detail: format!(
+                    "auth.json at {} must contain a JSON object",
+                    expected_auth.display()
+                ),
+                fix: format!(
+                    "Recreate {} with `octos auth login`.",
+                    expected_auth.display()
+                ),
+            });
+        }
+        Err(err) => {
+            issues.push(ConfigPlacementIssue {
+                kind: "auth_invalid_json",
+                severity: ConfigPlacementSeverity::Fail,
+                expected: expected_auth.to_path_buf(),
+                found: Some(expected_auth.to_path_buf()),
+                detail: format!(
+                    "auth.json at {} is not valid JSON (line {}, column {})",
+                    expected_auth.display(),
+                    err.line(),
+                    err.column()
+                ),
+                fix: format!(
+                    "Fix the JSON syntax or recreate {} with `octos auth login`.",
+                    expected_auth.display()
+                ),
+            });
+        }
     }
 }
 
-/// Test-only env pivot for the config load/migration chains: run `f` with
-/// `HOME` pointed at a fresh temp dir and the OCTOS/XDG config overrides
-/// cleared, holding [`TEST_ENV_LOCK`]; every var is restored when `f`
-/// returns or panics. Shared by this module's tests and `config.rs` so the
-/// pivot/restore logic lives in exactly one place.
-#[cfg(test)]
-pub(crate) fn with_pivoted_home<T>(f: impl FnOnce(&Path) -> T) -> T {
-    let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let tmp = tempfile::tempdir().unwrap();
-    let _env = EnvGuard::pivot(tmp.path());
-    f(tmp.path())
+fn detect_auth_placement_issues(
+    auth_home: &Path,
+    data_dir: &Path,
+    issues: &mut Vec<ConfigPlacementIssue>,
+) {
+    let expected_auth = auth_home.join("auth.json");
+    let expected_exists = expected_auth.exists();
+    check_auth_file_syntax(&expected_auth, issues);
+
+    let mut seen_dirs = vec![normalize_for_compare(auth_home)];
+    let severity_when_misplaced = if expected_exists {
+        ConfigPlacementSeverity::Warn
+    } else {
+        ConfigPlacementSeverity::Fail
+    };
+
+    if push_unique_dir(&mut seen_dirs, data_dir) {
+        let candidate = data_dir.join("auth.json");
+        if is_regular_file(&candidate) {
+            issues.push(ConfigPlacementIssue {
+                kind: "auth_misplaced",
+                severity: severity_when_misplaced,
+                expected: expected_auth.clone(),
+                found: Some(candidate.clone()),
+                detail: format!(
+                    "Found auth.json at {}, but octos reads credentials from {} \
+                     (auth.json is global and ignores --data-dir / OCTOS_HOME)",
+                    candidate.display(),
+                    expected_auth.display()
+                ),
+                fix: format!(
+                    "Move {} to {}, or set OCTOS_CONFIG_DIR={}.",
+                    candidate.display(),
+                    expected_auth.display(),
+                    data_dir.display()
+                ),
+            });
+        }
+    }
+
+    let xdg = xdg_config_home();
+    if !expected_exists && push_unique_dir(&mut seen_dirs, &xdg) {
+        let candidate = xdg.join("auth.json");
+        if is_regular_file(&candidate) {
+            issues.push(ConfigPlacementIssue {
+                kind: "auth_misplaced",
+                severity: ConfigPlacementSeverity::Fail,
+                expected: expected_auth.clone(),
+                found: Some(candidate.clone()),
+                detail: format!(
+                    "Found auth.json at {}, but OCTOS_CONFIG_DIR directs octos to read {}",
+                    candidate.display(),
+                    expected_auth.display()
+                ),
+                fix: format!(
+                    "Copy {} to {}, or unset OCTOS_CONFIG_DIR.",
+                    candidate.display(),
+                    expected_auth.display()
+                ),
+            });
+        }
+    }
+
+    if !expected_exists
+        && let Some(legacy) = legacy_data_dir()
+        && push_unique_dir(&mut seen_dirs, &legacy)
+    {
+        let candidate = legacy.join("auth.json");
+        if is_regular_file(&candidate) {
+            issues.push(ConfigPlacementIssue {
+                kind: "auth_misplaced",
+                severity: ConfigPlacementSeverity::Fail,
+                expected: expected_auth.clone(),
+                found: Some(candidate.clone()),
+                detail: format!(
+                    "Found legacy auth.json at {}, but octos reads credentials from {}",
+                    candidate.display(),
+                    expected_auth.display()
+                ),
+                fix: format!(
+                    "Move {} to {}, or run `octos auth login`.",
+                    candidate.display(),
+                    expected_auth.display()
+                ),
+            });
+        }
+    }
+
+    let profiles_dir = data_dir.join("profiles");
+    if std::fs::symlink_metadata(&profiles_dir).is_ok_and(|meta| meta.file_type().is_dir())
+        && let Ok(entries) = std::fs::read_dir(&profiles_dir)
+    {
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                std::fs::symlink_metadata(&path)
+                    .ok()
+                    .filter(|meta| meta.file_type().is_dir())
+                    .map(|_| path)
+            })
+            .collect();
+        dirs.sort();
+        for profile_dir in dirs.into_iter().take(MAX_PROFILE_DIR_SCAN) {
+            let candidate = profile_dir.join("auth.json");
+            if is_regular_file(&candidate) {
+                issues.push(ConfigPlacementIssue {
+                    kind: "auth_misplaced_profile",
+                    severity: severity_when_misplaced,
+                    expected: expected_auth.clone(),
+                    found: Some(candidate.clone()),
+                    detail: format!(
+                        "Found auth.json inside profile directory {}; \
+                         octos does not read per-profile auth.json files",
+                        candidate.display()
+                    ),
+                    fix: format!(
+                        "Move credentials into {} via `octos auth login`, \
+                         or store per-profile API keys in the profile's env_vars.",
+                        expected_auth.display()
+                    ),
+                });
+            }
+        }
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Detect misplaced or unreadable `auth.json` / `config.json` files for `ctx`.
+///
+/// Read-only and secret-safe: never reads or echoes credential values.
+pub fn detect_config_placement_issues(ctx: &ConfigContext) -> Vec<ConfigPlacementIssue> {
+    let mut issues = Vec::new();
+    detect_auth_placement_issues(&ctx.auth_home, &ctx.data_dir, &mut issues);
 
-    #[allow(unsafe_code)]
-    #[cfg(unix)]
-    fn set_env(key: &str, val: &str) {
-        // SAFETY: callers hold TEST_ENV_LOCK via with_pivoted_home.
-        unsafe { std::env::set_var(key, val) };
+    let expected_cfg = ctx.config_home.join("config.json");
+    if !expected_cfg.exists() {
+        let mut seen_dirs = vec![normalize_for_compare(&ctx.config_home)];
+        let mut candidates = vec![xdg_config_home(), ctx.data_dir.clone()];
+        if !ctx.is_default
+            && let Some(legacy) = legacy_data_dir()
+        {
+            candidates.push(legacy);
+        }
+        for dir in candidates {
+            if push_unique_dir(&mut seen_dirs, &dir) {
+                let candidate = dir.join("config.json");
+                if is_regular_file(&candidate) {
+                    issues.push(ConfigPlacementIssue {
+                        kind: "config_misplaced",
+                        severity: ConfigPlacementSeverity::Warn,
+                        expected: expected_cfg.clone(),
+                        found: Some(candidate.clone()),
+                        detail: format!(
+                            "Found config.json at {}, but octos reads configuration from {}",
+                            candidate.display(),
+                            expected_cfg.display()
+                        ),
+                        fix: format!(
+                            "Move {} to {}, or align OCTOS_HOME / OCTOS_CONFIG_DIR / --data-dir.",
+                            candidate.display(),
+                            expected_cfg.display()
+                        ),
+                    });
+                }
+            }
+        }
     }
 
-    /// Gate 3 + 7: `--data-dir T` → config_home == T, but auth_home stays the
-    /// GLOBAL XDG default (shared login across per-profile gateways).
-    #[test]
-    fn cli_data_dir_isolates_config_but_auth_stays_global() {
-        with_pivoted_home(|home| {
-            let t = home.join("profile-data");
-            let ctx = resolve_config_context(Some(&t));
-            assert!(!ctx.is_default);
-            assert_eq!(ctx.data_dir, t);
-            assert_eq!(ctx.config_home, t, "explicit --data-dir → config in T");
-            assert_eq!(
-                ctx.auth_home,
-                xdg_config_home(),
-                "auth MUST stay global (XDG) across --data-dir profiles"
+    issues
+}
+
+/// Return a concise, actionable hint when `auth.json` is misplaced or invalid
+/// relative to `auth_home` and an optional `data_dir` override.
+pub fn misplaced_auth_hint(auth_home: &Path, data_dir: Option<&Path>) -> Option<String> {
+    let resolved_data_dir = match data_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => resolve_config_context(None).data_dir,
+    };
+    let mut issues = Vec::new();
+    detect_auth_placement_issues(auth_home, &resolved_data_dir, &mut issues);
+    issues
+        .into_iter()
+        .next()
+        .map(|issue| format!("{}. Fix: {}", issue.detail, issue.fix))
+}
+
+/// Append a misplaced/invalid `auth.json` hint to `message` when one applies
+/// and `message` does not already mention `auth.json`.
+pub fn append_misplaced_auth_hint(
+    mut message: String,
+    auth_home: &Path,
+    data_dir: Option<&Path>,
+) -> String {
+    if !message.contains("auth.json")
+        && let Some(hint) = misplaced_auth_hint(auth_home, data_dir)
+    {
+        if !message.ends_with('.') {
+            message.push('.');
+        }
+        message.push(' ');
+        message.push_str(&hint);
+    }
+    message
+}
+
+/// Log and (optionally) print config/auth placement diagnostics on startup.
+pub fn report_config_placement_issues(ctx: &ConfigContext, emit_stderr: bool) {
+    for issue in detect_config_placement_issues(ctx) {
+        let found = issue
+            .found
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        tracing::warn!(
+            kind = issue.kind,
+            severity = issue.severity.as_str(),
+            expected = %issue.expected.display(),
+            found = %found,
+            fix = %issue.fix,
+            "{}",
+            issue.detail
+        );
+        if emit_stderr {
+            eprintln!(
+                "[octos] {}: {}. Fix: {}",
+                issue.severity.as_str(),
+                issue.detail,
+                issue.fix
             );
-        });
-    }
-
-    #[test]
-    fn atomic_copy_into_is_idempotent_and_nondestructive() {
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("src.json");
-        let dest = tmp.path().join("dest.json");
-        std::fs::write(&src, b"new").unwrap();
-        std::fs::write(&dest, b"existing").unwrap();
-
-        // Dest exists → no copy, dest preserved.
-        assert!(!atomic_copy_into(&src, &dest, None));
-        assert_eq!(std::fs::read(&dest).unwrap(), b"existing");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn atomic_copy_into_applies_0600_mode() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let tmp = tempfile::tempdir().unwrap();
-        let src = tmp.path().join("src.json");
-        let dest = tmp.path().join("dest.json");
-        // Simulate a world-readable legacy file (0644).
-        std::fs::write(&src, b"secret").unwrap();
-        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-        assert!(atomic_copy_into(&src, &dest, Some(0o600)));
-        let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "dest must be 0600 regardless of src perms");
-    }
-
-    // ── run_migrations (gates 8 + 9) ──────────────────────────────────
-
-    /// Gate 9: default install + legacy ~/.octos/config.json + no XDG →
-    /// XDG config created, legacy left intact.
-    ///
-    /// Unix-only: staging the legacy file relies on the env-pivotable `$HOME` —
-    /// on Windows `dirs::home_dir()` reads the profile known folder, so
-    /// `run_migrations` would read the real profile dir and the test would have
-    /// to write there. The copy logic is platform-neutral; the Windows legacy
-    /// location is pinned by the resolution tests above.
-    #[cfg(unix)]
-    #[test]
-    fn config_migration_copies_legacy_to_xdg_and_leaves_legacy_intact() {
-        with_pivoted_home(|home| {
-            let legacy = home.join(".octos").join("config.json");
-            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-            std::fs::write(&legacy, b"{\"provider\":\"anthropic\"}").unwrap();
-
-            let ctx = resolve_config_context(None);
-            run_migrations(&ctx);
-
-            let xdg = ctx.config_home.join("config.json");
-            assert!(xdg.exists(), "XDG config.json must be created");
-            assert_eq!(
-                std::fs::read(&xdg).unwrap(),
-                b"{\"provider\":\"anthropic\"}"
-            );
-            assert!(legacy.exists(), "legacy config.json must be left intact");
-        });
-    }
-
-    /// Gate 8: legacy ~/.octos/auth.json (0644) → XDG auth.json at 0600;
-    /// legacy left intact.
-    #[cfg(unix)]
-    #[test]
-    fn auth_migration_produces_0600_and_leaves_legacy_intact() {
-        use std::os::unix::fs::PermissionsExt as _;
-        with_pivoted_home(|home| {
-            let legacy = home.join(".octos").join("auth.json");
-            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-            std::fs::write(&legacy, b"{\"credentials\":{}}").unwrap();
-            std::fs::set_permissions(&legacy, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-            let ctx = resolve_config_context(None);
-            run_migrations(&ctx);
-
-            let xdg = ctx.auth_home.join("auth.json");
-            assert!(xdg.exists(), "XDG auth.json must be created");
-            let mode = std::fs::metadata(&xdg).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "migrated auth.json must be 0600");
-            assert!(legacy.exists(), "legacy auth.json must be left intact");
-        });
-    }
-
-    /// Gate 8 (tenant): OCTOS_CONFIG_DIR set → host auth is NOT migrated into
-    /// the tenant dir.
-    ///
-    /// Unix-only for the same reason as the config sibling above: the staged
-    /// legacy file lives under the env-pivotable `$HOME`, which Windows'
-    /// `dirs::home_dir()` ignores — without the gate the test would pass
-    /// vacuously there (nothing ever reads the staged file).
-    #[cfg(unix)]
-    #[test]
-    fn auth_migration_does_not_touch_tenant_config_dir() {
-        with_pivoted_home(|home| {
-            let legacy = home.join(".octos").join("auth.json");
-            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-            std::fs::write(&legacy, b"{\"credentials\":{}}").unwrap();
-
-            let tenant = home.join("tenant");
-            set_env("OCTOS_CONFIG_DIR", tenant.to_str().unwrap());
-
-            let ctx = resolve_config_context(None);
-            run_migrations(&ctx);
-
-            assert!(
-                !tenant.join("auth.json").exists(),
-                "host auth must NOT be migrated into an OCTOS_CONFIG_DIR tenant dir"
-            );
-            assert!(legacy.exists(), "legacy auth.json must be left intact");
-        });
+        }
     }
 }

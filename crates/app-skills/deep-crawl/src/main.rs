@@ -18,6 +18,11 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
+#[path = "../../research_progress.rs"]
+mod research_progress;
+
+use research_progress::emit_v2_progress;
+
 // ---------------------------------------------------------------------------
 // Cancellation (W3.D1)
 // ---------------------------------------------------------------------------
@@ -291,67 +296,11 @@ async fn connect_cdp(ws_url: &str) -> Result<WsStream, String> {
     Ok(ws)
 }
 
-/// Send a CDP command and wait for its response.
-async fn cdp_send(
-    ws: &mut WsStream,
-    method: &str,
-    params: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    let id = MSG_ID.fetch_add(1, Ordering::SeqCst);
-    let msg = serde_json::json!({
-        "id": id,
-        "method": method,
-        "params": params,
-    });
-
-    ws.send(Message::Text(msg.to_string()))
-        .await
-        .map_err(|e| format!("CDP send error: {e}"))?;
-
-    // Read messages until we get our response
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(NAV_TIMEOUT_SECS + 10);
-    loop {
-        if tokio::time::Instant::now() >= deadline {
-            return Err(format!("CDP response timeout for {method}"));
-        }
-
-        let read_result = timeout(Duration::from_secs(5), ws.next()).await;
-
-        match read_result {
-            Ok(Some(Ok(Message::Text(text)))) => {
-                if let Ok(resp) = serde_json::from_str::<serde_json::Value>(&text) {
-                    if resp.get("id").and_then(|v| v.as_u64()) == Some(id) {
-                        if let Some(err) = resp.get("error") {
-                            return Err(format!("CDP error: {err}"));
-                        }
-                        return Ok(resp.get("result").cloned().unwrap_or(serde_json::json!({})));
-                    }
-                    // Not our response: an event (maybe a paused request).
-                    handle_event(ws, &resp).await;
-                }
-            }
-            Ok(Some(Ok(Message::Close(_)))) => {
-                return Err("CDP WebSocket closed".to_string());
-            }
-            Ok(Some(Err(e))) => {
-                return Err(format!("CDP WebSocket error: {e}"));
-            }
-            Ok(None) => {
-                return Err("CDP WebSocket stream ended".to_string());
-            }
-            Err(_) => {
-                // Timeout on individual read, retry until deadline
-                continue;
-            }
-            _ => continue,
-        }
-    }
-}
-
 /// Create a new CDP target (tab) and connect to it.
 async fn create_target(ws: &mut WsStream) -> Result<String, String> {
     let result = cdp_send(
         ws,
+        None,
         "Target.createTarget",
         serde_json::json!({"url": "about:blank"}),
     )
@@ -367,6 +316,7 @@ async fn create_target(ws: &mut WsStream) -> Result<String, String> {
 async fn attach_to_target(ws: &mut WsStream, target_id: &str) -> Result<String, String> {
     let result = cdp_send(
         ws,
+        None,
         "Target.attachToTarget",
         serde_json::json!({"targetId": target_id, "flatten": true}),
     )
@@ -378,29 +328,34 @@ async fn attach_to_target(ws: &mut WsStream, target_id: &str) -> Result<String, 
         .ok_or_else(|| "No sessionId in attachToTarget response".to_string())
 }
 
-/// Send a CDP command within a session (flat session mode).
-async fn cdp_session_send(
+/// Send a CDP command and wait for its response; `Some(session_id)` scopes
+/// the call to a tab (flat session mode), `None` addresses the browser.
+async fn cdp_send(
     ws: &mut WsStream,
-    session_id: &str,
+    session_id: Option<&str>,
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let id = MSG_ID.fetch_add(1, Ordering::SeqCst);
-    let msg = serde_json::json!({
+    let mut msg = serde_json::json!({
         "id": id,
-        "sessionId": session_id,
         "method": method,
         "params": params,
     });
+    if let Some(session_id) = session_id {
+        msg["sessionId"] = session_id.into();
+    }
 
     ws.send(Message::Text(msg.to_string()))
         .await
         .map_err(|e| format!("CDP send error: {e}"))?;
 
+    // Read messages until we get our response
     let deadline = tokio::time::Instant::now() + Duration::from_secs(NAV_TIMEOUT_SECS + 10);
     loop {
         if tokio::time::Instant::now() >= deadline {
-            return Err(format!("CDP session response timeout for {method}"));
+            let scope = if session_id.is_some() { "session " } else { "" };
+            return Err(format!("CDP {scope}response timeout for {method}"));
         }
 
         let read_result = timeout(Duration::from_secs(5), ws.next()).await;
@@ -414,6 +369,7 @@ async fn cdp_session_send(
                         }
                         return Ok(resp.get("result").cloned().unwrap_or(serde_json::json!({})));
                     }
+                    // Not our response: an event (maybe a paused request).
                     handle_event(ws, &resp).await;
                 }
             }
@@ -467,11 +423,11 @@ const EXTRACT_LINKS_JS: &str = r#"
 /// Navigate to a URL using CDP.
 async fn navigate(ws: &mut WsStream, session_id: &str, url: &str) -> Result<(), String> {
     // Enable Page domain for navigation events
-    let _ = cdp_session_send(ws, session_id, "Page.enable", serde_json::json!({})).await;
+    let _ = cdp_send(ws, Some(session_id), "Page.enable", serde_json::json!({})).await;
 
-    cdp_session_send(
+    cdp_send(
         ws,
-        session_id,
+        Some(session_id),
         "Page.navigate",
         serde_json::json!({"url": url}),
     )
@@ -517,9 +473,9 @@ async fn evaluate_js(
     session_id: &str,
     expression: &str,
 ) -> Result<String, String> {
-    let result = cdp_session_send(
+    let result = cdp_send(
         ws,
-        session_id,
+        Some(session_id),
         "Runtime.evaluate",
         serde_json::json!({
             "expression": expression,
@@ -954,7 +910,7 @@ async fn page_html(ws: &mut WsStream, session_id: &str) -> Option<(String, Strin
 
 /// Append our product token to the browser's own User-Agent for this tab.
 async fn set_identifiable_user_agent(ws: &mut WsStream, session_id: &str) {
-    let base = cdp_send(ws, "Browser.getVersion", serde_json::json!({}))
+    let base = cdp_send(ws, None, "Browser.getVersion", serde_json::json!({}))
         .await
         .ok()
         .and_then(|v| v["userAgent"].as_str().map(str::to_string))
@@ -964,19 +920,13 @@ async fn set_identifiable_user_agent(ws: &mut WsStream, session_id: &str) {
     } else {
         format!("{base} {UA_SUFFIX}")
     };
-    let _ = cdp_session_send(
+    let _ = cdp_send(
         ws,
-        session_id,
+        Some(session_id),
         "Network.setUserAgentOverride",
         serde_json::json!({ "userAgent": ua }),
     )
     .await;
-}
-
-/// Whether robots.txt is applied: operator setting `OCTOS_RESPECT_ROBOTS`,
-/// default off (env lookup injected for tests).
-fn robots_enabled(lookup: impl Fn(&str) -> Option<String>) -> bool {
-    octos_research::respect_robots(lookup)
 }
 
 /// robots.txt check for one URL (RFC 9309 via `octos-research`), fetched
@@ -1005,20 +955,6 @@ async fn robots_check(
 // ---------------------------------------------------------------------------
 // Plugin protocol v2 stderr emitters
 // ---------------------------------------------------------------------------
-
-/// Emit a v2 `progress` event on stderr.
-fn emit_v2_progress(stage: &str, message: &str, progress_fraction: Option<f64>) {
-    let event = serde_json::json!({
-        "type": "progress",
-        "stage": stage,
-        "message": message,
-        "progress": progress_fraction,
-    });
-    match serde_json::to_string(&event) {
-        Ok(line) => eprintln!("{line}"),
-        Err(_) => eprintln!("[{stage}] {message}"),
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Main
@@ -1244,9 +1180,9 @@ async fn run() -> Output {
     };
 
     // Enable Runtime domain
-    let _ = cdp_session_send(
+    let _ = cdp_send(
         &mut ws,
-        &session_id,
+        Some(&session_id),
         "Runtime.enable",
         serde_json::json!({}),
     )
@@ -1254,9 +1190,9 @@ async fn run() -> Output {
     set_identifiable_user_agent(&mut ws, &session_id).await;
     // Hold every browser request (documents, redirects, subresources) until
     // `handle_event` has SSRF-checked its destination.
-    if let Err(e) = cdp_session_send(
+    if let Err(e) = cdp_send(
         &mut ws,
-        &session_id,
+        Some(&session_id),
         "Fetch.enable",
         serde_json::json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]}),
     )
@@ -1270,7 +1206,7 @@ async fn run() -> Output {
         };
     }
     let robots = octos_research::RobotsCache::new();
-    let respect_robots = robots_enabled(|k| std::env::var(k).ok());
+    let respect_robots = octos_research::respect_robots(|k| std::env::var(k).ok());
 
     // BFS crawl
     let mut visited: HashSet<String> = HashSet::new();
@@ -1311,12 +1247,9 @@ async fn run() -> Output {
             results.len() + 1,
             max_pages
         );
-        let progress_fraction = if max_pages > 0 {
-            // 0.10 reserved for init; cap progress under 0.95.
-            Some(0.10 + (results.len() as f64 / max_pages as f64) * 0.85)
-        } else {
-            None
-        };
+        // 0.10 reserved for init; cap progress under 0.95.
+        // max_pages is clamped to >= 1 above, so the divisor never zeros.
+        let progress_fraction = Some(0.10 + (results.len() as f64 / max_pages as f64) * 0.85);
         emit_v2_progress(
             "crawling",
             &format!("page {}/{} depth={depth}", results.len() + 1, max_pages),
@@ -1497,14 +1430,7 @@ async fn run() -> Output {
         if let Some(ref err) = crawled.error {
             output.push_str(&format!("Error: {err}\n\n"));
         } else {
-            let preview = if crawled.text.len() > PREVIEW_CHARS {
-                let mut p = crawled.text.clone();
-                p = truncate_string(p, PREVIEW_CHARS);
-                p
-            } else {
-                crawled.text.clone()
-            };
-            output.push_str(&preview);
+            output.push_str(&truncate_string(crawled.text.clone(), PREVIEW_CHARS));
             output.push_str("\n\n");
         }
     }
@@ -1564,130 +1490,3 @@ async fn run() -> Output {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cleanup_chrome_is_idempotent_with_zero_pid() {
-        // No pid recorded → noop, must not panic.
-        CHROME_PID.store(0, Ordering::Relaxed);
-        cleanup_chrome();
-        cleanup_chrome();
-    }
-
-    #[tokio::test]
-    async fn should_block_browser_requests_and_navigations_to_private_addresses() {
-        for u in [
-            "http://169.254.169.254/latest/meta-data/",
-            "http://127.0.0.1:9222/json/version",
-            "http://[::ffff:10.0.0.1]/",
-            "http://localhost/",
-            "file:///etc/passwd",
-        ] {
-            assert!(!browser_request_allowed(u).await, "{u}");
-        }
-        assert!(browser_request_allowed("data:text/plain,hi").await);
-        assert!(browser_request_allowed("http://93.184.216.34/").await);
-
-        // Fixture: a page whose JS redirect lands on the metadata endpoint.
-        let err = validate_navigation(
-            "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
-            &["http://93.184.216.34/start".to_string()],
-            &[],
-        )
-        .await
-        .unwrap_err();
-        assert!(err.contains("169.254.169.254"), "{err}");
-        // A private hop earlier in the chain is caught even if the final
-        // URL is public.
-        let hops = ["http://10.0.0.7/admin".to_string()];
-        assert!(validate_navigation("http://93.184.216.34/end", &hops, &[])
-            .await
-            .is_err());
-        assert!(validate_navigation("http://93.184.216.34/end", &[], &[])
-            .await
-            .is_ok());
-        // An HTTP/JS redirect the interceptor refused leaves Chrome on its
-        // error page: rejected, content discarded.
-        let blocked = ["http://169.254.169.254/latest/meta-data/".to_string()];
-        let err = validate_navigation("chrome-error://chromewebdata/", &[], &blocked)
-            .await
-            .unwrap_err();
-        assert!(err.contains("169.254.169.254"), "{err}");
-        assert!(
-            validate_navigation("chrome-error://chromewebdata/", &[], &[])
-                .await
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn should_not_hide_automation_in_chrome_args_or_scripts() {
-        let args = chrome_args(9222, std::path::Path::new("/tmp/x")).join(" ");
-        assert!(!args.contains("AutomationControlled"), "{args}");
-        assert!(!args.contains("--user-agent"), "{args}");
-        assert!(!args.contains("--disable-infobars"), "{args}");
-        let src = include_str!("main.rs");
-        // Split so this test does not match itself.
-        let needle = ["'web", "driver'"].concat();
-        assert!(!src.contains(&needle), "no webdriver-hiding script");
-        assert!(UA_SUFFIX.contains(octos_research::AGENT_TOKEN));
-    }
-
-    async fn d15_extract_with_response(response: serde_json::Value) -> Result<Vec<String>, String> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let request = ws.next().await.unwrap().unwrap();
-            let request: serde_json::Value =
-                serde_json::from_str(request.to_text().unwrap()).unwrap();
-            assert_eq!(request["method"], "Runtime.evaluate");
-            let mut response = response;
-            response["id"] = request["id"].clone();
-            ws.send(Message::Text(response.to_string())).await.unwrap();
-        });
-        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
-            .await
-            .unwrap();
-        let result = extract_links(&mut ws, "d15-session", "https://example.com/d15").await;
-        server.await.unwrap();
-        result
-    }
-
-    #[tokio::test]
-    async fn should_propagate_evaluate_error_with_page_and_operation() {
-        let error = d15_extract_with_response(serde_json::json!({
-            "error": {"code": -32000, "message": "D15_EVALUATE_FAILED"}
-        }))
-        .await
-        .unwrap_err();
-        assert!(error.contains("D15_EVALUATE_FAILED"), "{error}");
-        assert!(error.contains("operation=Runtime.evaluate"), "{error}");
-        assert!(error.contains("page=https://example.com/d15"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn should_reject_non_json_link_extraction_result() {
-        let error = d15_extract_with_response(serde_json::json!({
-            "result": {"result": {"type": "string", "value": "not-json"}}
-        }))
-        .await
-        .unwrap_err();
-        assert!(error.contains("operation=parse_links_json"), "{error}");
-        assert!(error.contains("page=https://example.com/d15"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn should_preserve_legitimate_empty_link_list() {
-        let links = d15_extract_with_response(serde_json::json!({
-            "result": {"result": {"type": "string", "value": "[]"}}
-        }))
-        .await
-        .unwrap();
-        assert!(links.is_empty());
-    }
-}

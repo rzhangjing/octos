@@ -106,24 +106,30 @@ pub fn backend_name() -> &'static str {
     }
 }
 
+macro_rules! dispatch_secret_store {
+    ($test_expr:expr, $macos_expr:expr, $linux_expr:expr, $other_expr:expr) => {{
+        #[cfg(any(test, feature = "test-util"))]
+        if test_store::root().is_some() {
+            return $test_expr;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            $macos_expr
+        }
+        #[cfg(target_os = "linux")]
+        {
+            $linux_expr
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            $other_expr
+        }
+    }};
+}
+
 /// Whether a secret-store backend exists on this platform.
 pub fn is_available() -> bool {
-    #[cfg(any(test, feature = "test-util"))]
-    if test_store::root().is_some() {
-        return true;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        true
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_file::is_available()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        false
-    }
+    dispatch_secret_store!(true, true, linux_file::is_available(), false)
 }
 
 /// Explicit error for platforms with no secret-store backend (#2234).
@@ -146,47 +152,26 @@ fn unsupported_store_error(op: &str) -> eyre::Report {
 ///
 /// No-op on Linux (the file store has no lock); unsupported elsewhere.
 pub fn unlock(password: &str) -> Result<()> {
-    #[cfg(any(test, feature = "test-util"))]
-    if test_store::root().is_some() {
-        return Ok(());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos_unlock(password)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // The file-backed store is always usable when the home dir resolves;
-        // there is no keychain lock to open.
-        let _ = password;
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = password;
+    // The file-backed store is always usable when the home dir resolves;
+    // there is no keychain lock to open.
+    let _ = password;
+    dispatch_secret_store!(
+        Ok(()),
+        macos_unlock(password),
+        Ok(()),
         Err(unsupported_store_error("unlock"))
-    }
+    )
 }
 
 /// Store a secret in the platform secret store.
 pub fn set_secret(name: &str, secret: &str) -> Result<()> {
-    #[cfg(any(test, feature = "test-util"))]
-    if test_store::root().is_some() {
-        return test_store::set_secret(name, secret);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos_set_secret(name, secret)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_file::set_secret(name, secret)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (name, secret);
+    let _ = (name, secret);
+    dispatch_secret_store!(
+        test_store::set_secret(name, secret),
+        macos_set_secret(name, secret),
+        linux_file::set_secret(name, secret),
         Err(unsupported_store_error("set_secret"))
-    }
+    )
 }
 
 /// Retrieve a secret from the platform secret store.
@@ -194,66 +179,36 @@ pub fn set_secret(name: &str, secret: &str) -> Result<()> {
 /// Returns `Ok(Some(secret))` on success, `Ok(None)` if not found,
 /// or `Err` on unexpected failures (keychain locked, etc.).
 pub fn get_secret(name: &str) -> Result<Option<String>> {
-    #[cfg(any(test, feature = "test-util"))]
-    if test_store::root().is_some() {
-        return test_store::get_secret(name);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos_get_secret(name)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_file::get_secret(name)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = name;
+    let _ = name;
+    dispatch_secret_store!(
+        test_store::get_secret(name),
+        macos_get_secret(name),
+        linux_file::get_secret(name),
         Err(unsupported_store_error("get_secret"))
-    }
+    )
 }
 
 /// Delete a secret from the platform secret store.
 ///
 /// Returns `Ok(true)` if deleted, `Ok(false)` if not found.
 pub fn delete_secret(name: &str) -> Result<bool> {
-    #[cfg(any(test, feature = "test-util"))]
-    if test_store::root().is_some() {
-        return test_store::delete_secret(name);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos_delete_secret(name)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_file::delete_secret(name)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = name;
+    let _ = name;
+    dispatch_secret_store!(
+        test_store::delete_secret(name),
+        macos_delete_secret(name),
+        linux_file::delete_secret(name),
         Err(unsupported_store_error("delete_secret"))
-    }
+    )
 }
 
 /// Check if the secret store is accessible (unlocked / usable).
 pub fn is_accessible() -> bool {
-    #[cfg(any(test, feature = "test-util"))]
-    if test_store::root().is_some() {
-        return test_store::is_accessible();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos_is_accessible()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        linux_file::is_accessible()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
+    dispatch_secret_store!(
+        test_store::is_accessible(),
+        macos_is_accessible(),
+        linux_file::is_accessible(),
         false
-    }
+    )
 }
 
 // ── Linux file-backed store ────────────────────────────────────────────────
@@ -436,9 +391,6 @@ pub(crate) mod linux_file {
 /// Explicit, thread-local test backend on EVERY host; never a no-op that falls
 /// through to the login Keychain. Keep the tempdir alive until the guard drops.
 #[cfg(any(test, feature = "test-util"))]
-pub use test_store::override_root as test_override_secrets_root;
-
-#[cfg(any(test, feature = "test-util"))]
 mod test_store {
     use std::path::PathBuf;
 
@@ -450,23 +402,10 @@ mod test_store {
         ROOT.with(|slot| slot.borrow().clone())
     }
 
-    pub fn override_root(dir: PathBuf) -> RootGuard {
-        RootGuard {
-            previous: ROOT.with(|slot| slot.replace(Some(dir))),
-            // Restoring a thread-local override on another thread is invalid.
-            _not_send: std::marker::PhantomData,
-        }
-    }
-
-    pub struct RootGuard {
-        previous: Option<PathBuf>,
-        _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
-    }
-
-    impl Drop for RootGuard {
-        fn drop(&mut self) {
-            ROOT.with(|slot| *slot.borrow_mut() = self.previous.take());
-        }
+    /// Redirect the thread-local credential store root for tests. `None`
+    /// restores the default backend.
+    pub fn override_root(root: Option<PathBuf>) {
+        ROOT.with(|slot| *slot.borrow_mut() = root);
     }
 
     #[cfg(unix)]
@@ -511,6 +450,63 @@ mod test_store {
     }
 }
 
+/// Upper bound for one `security` call. A locked login keychain in a
+/// session with no GUI (e.g. SSH) makes `security` wait for an unlock dialog
+/// that never appears; without a bound, `octos init` and every other caller
+/// hang forever.
+#[cfg(target_os = "macos")]
+const SECURITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Run the `security` CLI with no stdin and a hard timeout. On timeout the
+/// child is killed and reaped, so it cannot outlive the caller and keep an
+/// SSH session's output pipes open.
+#[cfg(target_os = "macos")]
+fn run_security(args: &[&str]) -> std::io::Result<std::process::Output> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    let mut child = std::process::Command::new("security")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = std::time::Instant::now() + SECURITY_TIMEOUT;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "`security {}` did not finish within {}s (keychain locked with no GUI to unlock it?)",
+                    args.first().copied().unwrap_or_default(),
+                    SECURITY_TIMEOUT.as_secs()
+                ),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    // `security` output is a few lines at most, well under the pipe buffer,
+    // so reading after exit cannot deadlock.
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    if let Some(mut out) = child.stdout.take() {
+        out.read_to_end(&mut stdout)?;
+    }
+    if let Some(mut err) = child.stderr.take() {
+        err.read_to_end(&mut stderr)?;
+    }
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// Unlock the login keychain so subsequent operations succeed from SSH.
 ///
 /// Also disables auto-lock so the keychain stays unlocked until reboot.
@@ -518,22 +514,15 @@ mod test_store {
 fn macos_unlock(password: &str) -> Result<()> {
     let home = std::env::var("HOME").unwrap_or_default();
     let keychain_path = format!("{home}/Library/Keychains/login.keychain-db");
-
-    let out = std::process::Command::new("security")
-        .args(["unlock-keychain", "-p", password, &keychain_path])
-        .output()
+    let out = run_security(&["unlock-keychain", "-p", password, &keychain_path])
         .wrap_err("failed to run security unlock-keychain")?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        eyre::bail!("failed to unlock keychain: {err}");
-    }
-
+    eyre::ensure!(
+        out.status.success(),
+        "failed to unlock keychain: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     // Disable auto-lock so it stays unlocked until reboot
-    let _ = std::process::Command::new("security")
-        .args(["set-keychain-settings", &keychain_path])
-        .output();
-
+    let _ = run_security(&["set-keychain-settings", &keychain_path]);
     Ok(())
 }
 
@@ -543,35 +532,26 @@ fn macos_unlock(password: &str) -> Result<()> {
 /// Handles updates by deleting existing entries first.
 #[cfg(target_os = "macos")]
 fn macos_set_secret(name: &str, secret: &str) -> Result<()> {
-    // Delete all existing entries for this name
-    loop {
-        let out = std::process::Command::new("security")
-            .args(["delete-generic-password", "-s", SERVICE, "-a", name])
-            .output();
-        match out {
-            Ok(o) if o.status.success() => continue,
-            _ => break,
-        }
-    }
+    // Replace = delete-before-add; only a not-found delete may be ignored,
+    // a real delete failure stops here (issue #3494).
+    macos_delete_secret(name)?;
 
     // Add new entry
-    let out = std::process::Command::new("security")
-        .args([
-            "add-generic-password",
-            "-s",
-            SERVICE,
-            "-a",
-            name,
-            "-w",
-            secret,
-        ])
-        .output()
-        .wrap_err("failed to run security add-generic-password")?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        eyre::bail!("failed to store {name} in keychain: {err}");
-    }
+    let out = run_security(&[
+        "add-generic-password",
+        "-s",
+        SERVICE,
+        "-a",
+        name,
+        "-w",
+        secret,
+    ])
+    .wrap_err("failed to run security add-generic-password")?;
+    eyre::ensure!(
+        out.status.success(),
+        "failed to store {name} in keychain: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     Ok(())
 }
 
@@ -613,17 +593,14 @@ fn macos_get_secret(name: &str) -> Result<Option<String>> {
     let name_owned = name.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let out = std::process::Command::new("security")
-            .args([
-                "find-generic-password",
-                "-s",
-                SERVICE,
-                "-a",
-                &name_owned,
-                "-w",
-            ])
-            .output();
-        let _ = tx.send(out);
+        let _ = tx.send(run_security(&[
+            "find-generic-password",
+            "-s",
+            SERVICE,
+            "-a",
+            &name_owned,
+            "-w",
+        ]));
     });
 
     match rx.recv_timeout(std::time::Duration::from_secs(3)) {
@@ -655,58 +632,55 @@ fn macos_get_secret(name: &str) -> Result<Option<String>> {
 ///
 /// Returns `Ok(true)` if deleted, `Ok(false)` if not found.
 #[cfg(target_os = "macos")]
+/// `security delete-generic-password` exit 44 = errSecItemNotFound: the
+/// replace path may ignore ONLY that; every other failure (locked
+/// keychain, permission, malformed input) is a real error and must not be
+/// silently swallowed before the add (issue #3494).
 fn macos_delete_secret(name: &str) -> Result<bool> {
     let mut deleted = false;
     loop {
-        let out = std::process::Command::new("security")
-            .args(["delete-generic-password", "-s", SERVICE, "-a", name])
-            .output();
-        match out {
-            Ok(o) if o.status.success() => {
-                deleted = true;
-                continue;
-            }
-            _ => break,
+        let out = run_security(&["delete-generic-password", "-s", SERVICE, "-a", name])
+            .wrap_err("failed to run security delete-generic-password")?;
+        if out.status.success() {
+            deleted = true;
+            continue;
         }
+        if out.status.code() == Some(44) {
+            return Ok(deleted);
+        }
+        eyre::bail!(
+            "security delete-generic-password failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
-    Ok(deleted)
 }
 
 /// Check if the keychain is accessible (unlocked).
 #[cfg(target_os = "macos")]
 fn macos_is_accessible() -> bool {
     // Try to add and immediately delete a test entry
-    let out = std::process::Command::new("security")
-        .args([
-            "add-generic-password",
-            "-s",
-            "octos-access-test",
-            "-a",
-            "test",
-            "-w",
-            "test",
-        ])
-        .output();
-
-    match out {
+    match run_security(&[
+        "add-generic-password",
+        "-s",
+        "octos-access-test",
+        "-a",
+        "test",
+        "-w",
+        "test",
+    ]) {
         Ok(o) if o.status.success() => {
             // Clean up
-            let _ = std::process::Command::new("security")
-                .args([
-                    "delete-generic-password",
-                    "-s",
-                    "octos-access-test",
-                    "-a",
-                    "test",
-                ])
-                .output();
+            let _ = run_security(&[
+                "delete-generic-password",
+                "-s",
+                "octos-access-test",
+                "-a",
+                "test",
+            ]);
             true
         }
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr);
-            // "already exists" also means accessible
-            err.contains("already exists")
-        }
+        // "already exists" also means accessible
+        Ok(o) => String::from_utf8_lossy(&o.stderr).contains("already exists"),
         Err(_) => false,
     }
 }
@@ -750,319 +724,11 @@ pub fn resolve_value(name: &str, value: &str) -> Option<String> {
 /// Returns a new `HashMap` with real secrets substituted in.
 /// Entries that fail to resolve are omitted (logged as warnings).
 pub fn resolve_env_vars(env_vars: &HashMap<String, String>) -> HashMap<String, String> {
-    let mut resolved = HashMap::with_capacity(env_vars.len());
-    for (key, value) in env_vars {
-        if let Some(real_value) = resolve_value(key, value) {
-            resolved.insert(key.clone(), real_value);
-        }
-    }
-    resolved
+    env_vars
+        .iter()
+        .filter_map(|(k, v)| resolve_value(k, v).map(|rv| (k.clone(), rv)))
+        .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Fixture for the account-link tests: a temp `secrets/` root plus an
-    /// `outside` file the planted link points at. The operation under test
-    /// must never read, write, or chmod the target through the link.
-    #[cfg(unix)]
-    fn secrets_root_with_outside() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("secrets");
-        std::fs::create_dir(&root).unwrap();
-        let outside = tmp.path().join("outside");
-        std::fs::write(&outside, "outside-fixture").unwrap();
-        (tmp, root, outside)
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn should_reject_read_through_account_symlink() {
-        let (_tmp, root, outside) = secrets_root_with_outside();
-        std::os::unix::fs::symlink(&outside, root.join("KEY")).unwrap();
-        let _root = test_override_secrets_root(root);
-        assert!(get_secret("KEY").is_err());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn should_replace_account_symlink_without_touching_target() {
-        let (_tmp, root, outside) = secrets_root_with_outside();
-        std::os::unix::fs::symlink(&outside, root.join("KEY")).unwrap();
-        let _root = test_override_secrets_root(root.clone());
-        set_secret("KEY", "new-fixture").unwrap();
-        assert_eq!(std::fs::read_to_string(outside).unwrap(), "outside-fixture");
-        assert!(
-            std::fs::symlink_metadata(root.join("KEY"))
-                .unwrap()
-                .is_file()
-        );
-        assert_eq!(get_secret("KEY").unwrap().as_deref(), Some("new-fixture"));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn should_refuse_symlinked_secret_directory_without_chmod_or_write() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let outside = tmp.path().join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let root = tmp.path().join("secrets");
-        std::os::unix::fs::symlink(&outside, &root).unwrap();
-        let _root = test_override_secrets_root(root);
-        assert!(set_secret("KEY", "fixture").is_err());
-        assert!(get_secret("KEY").is_err());
-        assert!(delete_secret("KEY").is_err());
-        assert!(!is_accessible());
-        assert_eq!(
-            std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn should_replace_hardlinked_account_without_changing_other_link() {
-        let (_tmp, root, outside) = secrets_root_with_outside();
-        std::fs::hard_link(&outside, root.join("KEY")).unwrap();
-        let _root = test_override_secrets_root(root);
-        set_secret("KEY", "new-fixture").unwrap();
-        assert_eq!(std::fs::read_to_string(outside).unwrap(), "outside-fixture");
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn should_leave_no_temporary_secret_when_atomic_replace_fails() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join("KEY")).unwrap();
-        let _root = test_override_secrets_root(tmp.path().to_path_buf());
-        assert!(set_secret("KEY", "fixture").is_err());
-        let names: Vec<_> = std::fs::read_dir(tmp.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("KEY")]);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn should_reject_fifo_account_without_blocking() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(tmp.path().join("KEY"))
-                .status()
-                .unwrap()
-                .success()
-        );
-        let _root = test_override_secrets_root(tmp.path().to_path_buf());
-        assert!(get_secret("KEY").is_err());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn should_not_create_missing_store_during_read_or_delete() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("missing");
-        let _root = test_override_secrets_root(root.clone());
-        assert_eq!(get_secret("KEY").unwrap(), None);
-        assert!(!delete_secret("KEY").unwrap());
-        assert!(!root.exists());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn should_keep_owner_read_write_permissions_under_restrictive_umask() {
-        use std::os::unix::fs::PermissionsExt;
-        const CHILD_ROOT: &str = "OCTOS_TEST_SECRET_UMASK_ROOT";
-        if let Some(root) = std::env::var_os(CHILD_ROOT) {
-            let root = std::path::PathBuf::from(root);
-            let _root = test_override_secrets_root(root.clone());
-            set_secret("KEY", "fixture").unwrap();
-            assert_eq!(
-                std::fs::metadata(root.join("KEY"))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777,
-                0o600
-            );
-            assert_eq!(get_secret("KEY").unwrap().as_deref(), Some("fixture"));
-            return;
-        }
-        // umask is process-global: change it ONLY in a dedicated child, never
-        // in the parallel test runner. The existing root is owned by this test.
-        let root = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new("sh")
-            .args(["-c", "umask 777; exec \"$@\"", "secret-fixture"])
-            .arg(std::env::current_exe().unwrap())
-            .args([
-                "should_keep_owner_read_write_permissions_under_restrictive_umask",
-                "--nocapture",
-            ])
-            .env(CHILD_ROOT, root.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn should_refuse_symlinked_store_parent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let outside = tmp.path().join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        let parent = tmp.path().join("octos-home");
-        std::os::unix::fs::symlink(&outside, &parent).unwrap();
-        let _root = test_override_secrets_root(parent.join("secrets"));
-        assert!(set_secret("KEY", "fixture").is_err());
-        assert!(get_secret("KEY").is_err());
-        assert!(delete_secret("KEY").is_err());
-        assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn linux_file_backend_roundtrip_with_permissions() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let _guard = test_override_secrets_root(tmp.path().to_path_buf());
-
-        // Full CRUD against the injected root — the `security` binary does
-        // not exist on Linux, so success proves no macOS CLI path runs.
-        set_secret("ZAI_API_KEY", "sk-test-123").unwrap();
-        assert_eq!(
-            get_secret("ZAI_API_KEY").unwrap().as_deref(),
-            Some("sk-test-123")
-        );
-
-        // Directory 0700, per-key file 0600.
-        let dir_mode = std::fs::metadata(tmp.path()).unwrap().permissions().mode() & 0o777;
-        assert_eq!(dir_mode, 0o700);
-        let file_mode = std::fs::metadata(tmp.path().join("ZAI_API_KEY"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(file_mode, 0o600);
-
-        // Overwrite updates in place (still 0600); scoped accounts map to
-        // their own file; multiline SA JSON round-trips byte-exact.
-        set_secret("ZAI_API_KEY", "sk-second").unwrap();
-        assert_eq!(
-            get_secret("ZAI_API_KEY").unwrap().as_deref(),
-            Some("sk-second")
-        );
-        let sa = "{\n  \"type\": \"service_account\",\n  \"private_key\": \"x\"\n}";
-        let acct = scoped_account("VERTEX_SA_JSON", "alice");
-        set_secret(&acct, sa).unwrap();
-        assert_eq!(get_secret(&acct).unwrap().as_deref(), Some(sa));
-
-        // Delete: true once, then false (not found); read back None.
-        assert!(delete_secret("ZAI_API_KEY").unwrap());
-        assert!(!delete_secret("ZAI_API_KEY").unwrap());
-        assert_eq!(get_secret("ZAI_API_KEY").unwrap(), None);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn linux_file_backend_rejects_path_escaping_names() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _guard = test_override_secrets_root(tmp.path().to_path_buf());
-        assert!(set_secret("../evil", "x").is_err());
-        assert!(set_secret("a/b", "x").is_err());
-        assert!(set_secret("", "x").is_err());
-        // Nothing was written outside the root.
-        assert!(
-            std::fs::read_dir(tmp.path().parent().unwrap())
-                .unwrap()
-                .all(|e| e.unwrap().path() != tmp.path().with_file_name("evil"))
-        );
-    }
-
-    #[test]
-    fn needs_relocation_closes_custom_env_name_bypass() {
-        let sa = r#"{"type":"service_account","private_key":"x"}"#;
-        // The declared name with a raw value → relocate.
-        assert!(needs_keychain_relocation("VERTEX_SA_JSON", sa));
-        // SA JSON under a CUSTOM name (the dashboard bypass) → still relocate.
-        assert!(needs_keychain_relocation("VERTEX_API_KEY", sa));
-        assert!(needs_keychain_relocation("ANYTHING", sa));
-        // A plain key, or a non-SA JSON under a non-whitelisted name → leave it.
-        assert!(!needs_keychain_relocation("VERTEX_API_KEY", "sk-plain"));
-        assert!(!needs_keychain_relocation("OPENAI_API_KEY", r#"{"a":1}"#));
-        // An already-relocated marker is not a raw value → no relocation.
-        assert!(!needs_keychain_relocation(
-            "VERTEX_SA_JSON",
-            "keychain:VERTEX_SA_JSON::alice"
-        ));
-    }
-
-    #[test]
-    #[ignore = "requires macOS Keychain access"]
-    fn keychain_integration_scoped_accounts_dont_collide() {
-        // Real-keychain proof of the P1 fix: two profiles' scoped accounts are
-        // independent — writing/deleting one never affects the other.
-        let alice = scoped_account("VERTEX_SA_JSON", "alice-itest");
-        let bob = scoped_account("VERTEX_SA_JSON", "bob-itest");
-        let _ = delete_secret(&alice);
-        let _ = delete_secret(&bob);
-
-        set_secret(&alice, "alice-key").unwrap();
-        set_secret(&bob, "bob-key").unwrap();
-        assert_eq!(get_secret(&alice).unwrap().as_deref(), Some("alice-key"));
-        assert_eq!(
-            get_secret(&bob).unwrap().as_deref(),
-            Some("bob-key"),
-            "bob's account must not be overwritten by alice's"
-        );
-
-        // Deleting alice's account leaves bob's intact.
-        delete_secret(&alice).unwrap();
-        assert!(get_secret(&alice).unwrap().is_none());
-        assert_eq!(get_secret(&bob).unwrap().as_deref(), Some("bob-key"));
-
-        delete_secret(&bob).unwrap();
-    }
-
-    // Integration tests that require a real Keychain session.
-    // Run manually with: cargo test -p octos-cli keychain_integration -- --ignored
-    #[test]
-    #[ignore = "requires macOS Keychain access"]
-    fn keychain_integration_roundtrip() {
-        let name = "octos-test-key";
-        let secret = "test-secret-value-12345";
-
-        // Clean up from any previous failed run
-        let _ = delete_secret(name);
-
-        // Set
-        set_secret(name, secret).expect("set_secret should succeed");
-
-        // Get
-        let retrieved = get_secret(name)
-            .expect("get_secret should succeed")
-            .expect("secret should exist");
-        assert_eq!(retrieved, secret);
-
-        // Resolve via marker
-        let resolved = resolve_value(name, KEYCHAIN_MARKER);
-        assert_eq!(resolved, Some(secret.to_string()));
-
-        // Delete
-        let deleted = delete_secret(name).expect("delete should succeed");
-        assert!(deleted, "should report deletion");
-
-        // Verify gone
-        let after = get_secret(name).expect("get after delete should succeed");
-        assert!(after.is_none(), "should be None after deletion");
-
-        // Delete again (no-op)
-        let deleted_again = delete_secret(name).expect("re-delete should succeed");
-        assert!(!deleted_again, "should report not found");
-    }
-}
+#[cfg(any(test, feature = "test-util"))]
+pub use test_store::override_root as test_override_secrets_root;

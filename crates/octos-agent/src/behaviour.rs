@@ -27,7 +27,7 @@ pub enum ActionResult {
 }
 
 impl ActionResult {
-    pub fn is_pass(&self) -> bool {
+    pub(crate) fn is_pass(&self) -> bool {
         matches!(self, Self::Pass | Self::Notify { .. })
     }
 }
@@ -86,25 +86,6 @@ pub fn notifications(results: &[(String, ActionResult)]) -> Vec<String> {
         .collect()
 }
 
-/// Parse and execute a behaviour action spec against a workspace root.
-///
-/// Action specs follow the format `"action_kind:argument"`.
-///
-/// Supported actions:
-/// - `file_exists:<glob>` — at least one file matches the glob pattern
-/// - `file_size_min:<glob>:<bytes>` — matched files are at least N bytes
-/// - `file_count_eq:<glob>:<count>` — exactly N files match the glob or named target
-/// - `file_count_min:<glob>:<count>` — at least N files match the glob or named target
-/// - `file_count_max:<glob>:<count>` — at most N files match the glob or named target
-/// - `any_exists:<glob>|<glob>|...` — at least one target resolves to an existing file
-/// - `all_exist:<glob>|<glob>|...` — every listed target resolves to an existing file
-/// - `cleanup:<glob>` — remove files matching the glob (always passes)
-/// - `notify_user:<message>` — log a notification (always passes, actual
-///   delivery wired by caller)
-pub fn run_action(workspace_root: &Path, spec: &str) -> Result<ActionResult> {
-    run_action_with_context(workspace_root, &ActionContext::default(), spec)
-}
-
 pub(crate) fn run_action_with_context(
     workspace_root: &Path,
     context: &ActionContext,
@@ -114,22 +95,38 @@ pub(crate) fn run_action_with_context(
 
     match kind {
         "file_exists" => action_file_exists(workspace_root, context, arg),
+        "file_signature" => action_file_signature(workspace_root, arg),
         "file_size_min" => action_file_size_min(workspace_root, context, arg),
-        "file_count_eq" => action_file_count_eq(workspace_root, context, arg),
-        "file_count_min" => action_file_count_min(workspace_root, context, arg),
-        "file_count_max" => action_file_count_max(workspace_root, context, arg),
+        "file_count_eq" => action_file_count(
+            workspace_root,
+            context,
+            arg,
+            "file_count_eq",
+            "expected",
+            |c, t| c == t,
+        ),
+        "file_count_min" => action_file_count(
+            workspace_root,
+            context,
+            arg,
+            "file_count_min",
+            "minimum is",
+            |c, t| c >= t,
+        ),
+        "file_count_max" => action_file_count(
+            workspace_root,
+            context,
+            arg,
+            "file_count_max",
+            "maximum is",
+            |c, t| c <= t,
+        ),
         "any_exists" => action_any_exists(workspace_root, context, arg),
         "all_exist" => action_all_exist(workspace_root, context, arg),
         "cleanup" => action_cleanup(workspace_root, context, arg),
         "notify_user" => action_notify_user(arg),
         _ => Err(eyre!("unknown behaviour action: {kind}")),
     }
-}
-
-/// Run a list of action specs. Returns all results. Stops early on error
-/// (action parse/execution failure), but NOT on `ActionResult::Fail`.
-pub fn run_actions(workspace_root: &Path, specs: &[String]) -> Result<Vec<(String, ActionResult)>> {
-    run_actions_with_context(workspace_root, &ActionContext::default(), specs)
 }
 
 pub(crate) fn evaluate_actions_with_context(
@@ -148,32 +145,9 @@ pub(crate) fn evaluate_actions_with_context(
         .collect()
 }
 
-pub(crate) fn run_actions_with_context(
-    workspace_root: &Path,
-    context: &ActionContext,
-    specs: &[String],
-) -> Result<Vec<(String, ActionResult)>> {
-    let mut results = Vec::with_capacity(specs.len());
-    for (spec, result) in evaluate_actions_with_context(workspace_root, context, specs) {
-        results.push((spec, result?));
-    }
-    Ok(results)
-}
-
 /// Check if all results passed.
 pub fn all_passed(results: &[(String, ActionResult)]) -> bool {
     results.iter().all(|(_, r)| r.is_pass())
-}
-
-/// Collect failure reasons from results.
-pub fn failure_reasons(results: &[(String, ActionResult)]) -> Vec<String> {
-    results
-        .iter()
-        .filter_map(|(spec, r)| match r {
-            ActionResult::Fail { reason } => Some(format!("{spec}: {reason}")),
-            ActionResult::Pass | ActionResult::Notify { .. } => None,
-        })
-        .collect()
 }
 
 fn parse_spec(spec: &str) -> Result<(&str, &str)> {
@@ -236,6 +210,30 @@ fn action_file_exists(
     }
 }
 
+fn action_file_signature(root: &Path, arg: &str) -> Result<ActionResult> {
+    let (format, pattern) = arg
+        .split_once(':')
+        .ok_or_else(|| eyre!("file_signature expects format:glob"))?;
+    let kind: crate::workspace_policy::MagicByteKind =
+        serde_json::from_value(serde_json::Value::String(format.to_owned()))?;
+    let files = resolve_glob(root, pattern)?;
+    if files.is_empty() {
+        return Ok(ActionResult::Fail {
+            reason: format!("no files match pattern: {pattern}"),
+        });
+    }
+    for file in files {
+        if !file.is_file()
+            || !kind.matches(&crate::validators::read_magic_prefix(&file).map_err(|e| eyre!(e))?)
+        {
+            return Ok(ActionResult::Fail {
+                reason: format!("{pattern} failed the {format} signature check"),
+            });
+        }
+    }
+    Ok(ActionResult::Pass)
+}
+
 fn action_file_size_min(
     workspace_root: &Path,
     context: &ActionContext,
@@ -279,53 +277,22 @@ fn action_file_size_min(
     Ok(ActionResult::Pass)
 }
 
-fn action_file_count_eq(
+fn action_file_count(
     workspace_root: &Path,
     context: &ActionContext,
     arg: &str,
+    action: &str,
+    expectation: &str,
+    predicate: fn(usize, usize) -> bool,
 ) -> Result<ActionResult> {
-    let (pattern, expected) = parse_count_spec("file_count_eq", arg)?;
-    let count = count_existing_files(workspace_root, context, pattern)?;
-    if count == expected {
-        info!(pattern, count, expected, "file_count_eq check passed");
+    let (pattern, target) = parse_count_spec(action, arg)?;
+    let count = resolve_existing_files(workspace_root, context, pattern)?.len();
+    if predicate(count, target) {
+        info!(pattern, count, target, "{action} check passed");
         Ok(ActionResult::Pass)
     } else {
         Ok(ActionResult::Fail {
-            reason: format!("{pattern} matched {count} files, expected {expected}"),
-        })
-    }
-}
-
-fn action_file_count_min(
-    workspace_root: &Path,
-    context: &ActionContext,
-    arg: &str,
-) -> Result<ActionResult> {
-    let (pattern, minimum) = parse_count_spec("file_count_min", arg)?;
-    let count = count_existing_files(workspace_root, context, pattern)?;
-    if count >= minimum {
-        info!(pattern, count, minimum, "file_count_min check passed");
-        Ok(ActionResult::Pass)
-    } else {
-        Ok(ActionResult::Fail {
-            reason: format!("{pattern} matched {count} files, minimum is {minimum}"),
-        })
-    }
-}
-
-fn action_file_count_max(
-    workspace_root: &Path,
-    context: &ActionContext,
-    arg: &str,
-) -> Result<ActionResult> {
-    let (pattern, maximum) = parse_count_spec("file_count_max", arg)?;
-    let count = count_existing_files(workspace_root, context, pattern)?;
-    if count <= maximum {
-        info!(pattern, count, maximum, "file_count_max check passed");
-        Ok(ActionResult::Pass)
-    } else {
-        Ok(ActionResult::Fail {
-            reason: format!("{pattern} matched {count} files, maximum is {maximum}"),
+            reason: format!("{pattern} matched {count} files, {expectation} {target}"),
         })
     }
 }
@@ -395,14 +362,6 @@ fn resolve_existing_files(
         .into_iter()
         .filter(|path| path.exists() && path.is_file())
         .collect())
-}
-
-fn count_existing_files(
-    workspace_root: &Path,
-    context: &ActionContext,
-    target: &str,
-) -> Result<usize> {
-    Ok(resolve_existing_files(workspace_root, context, target)?.len())
 }
 
 fn split_target_list(arg: &str) -> Vec<&str> {

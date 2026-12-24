@@ -1,3 +1,7 @@
+[profile.release.package.octos-pptx]
+# The skill loader caps the installed executable including its embedded fonts.
+strip = "symbols"
+
 [workspace]
 resolver = "2"
 # fundamental is part of this workspace; gpui/gpui-kit and other vendored
@@ -33,49 +37,41 @@ exclude = [
     "crates/gpui-component",
     "crates/gpui-component-macros",
     "crates/gpui-kit-assets",
+    "patches/chromiumoxide_types",
 ]
 members = [
     "crates/octos-core",
+    "crates/octos-ui-protocol",
+    "crates/octos-runtime-support",
     "crates/octos-diagnostics",
     "crates/octos-research",
     "crates/octos-memory",
     "crates/octos-llm",
+    "crates/octos-kernel",
+    "crates/octos-drivers",
     "crates/octos-agent",
+    "crates/octos-ext-admin",
+    "crates/octos-ext-peers",
+    "crates/octos-ext-voice",
     "crates/octos-bus",
     "crates/octos-workflows",
-    "crates/octos-server",
     "crates/octos-store",
     "crates/octos-services",
     "crates/octos-acp-ipc",
+    "crates/octos-server",
     "crates/octos-cli",
-    "crates/app-skills/news",
     "crates/app-skills/deep-search",
     "crates/app-skills/deep-crawl",
-    "crates/app-skills/send-email",
-    "crates/app-skills/account-manager",
-    "crates/app-skills/time",
     "crates/app-skills/weather",
     "crates/app-skills/office",
     "crates/app-skills/pptx-runtime",
     "crates/app-skills/smart-home",
-    "crates/app-skills/wechat-bridge",
-    "crates/app-skills/skill-evolve",
-    "crates/app-skills/harness-starter-generic",
-    "crates/app-skills/harness-starter-report",
-    "crates/app-skills/harness-starter-audio",
-    "crates/app-skills/harness-starter-coding",
     "crates/platform-skills/voice",
-    "crates/octos-dora-mcp",
     "crates/octos-plugin",
     "crates/octos-sandbox",
-    "crates/octos-swarm",
     "crates/octos-fleet",
     "crates/octos-fleet-worker",
     "crates/octos-embed-llama",
-    "crates/octos-ffi",
-    "crates/octos-uniffi",
-    "crates/octos-wasm",
-    "crates/octos-pyo3",
     "crates/desktop/crates/acp_thread",
     "crates/desktop/crates/acp_tools",
     "crates/desktop/crates/action_log",
@@ -334,7 +330,7 @@ members = [
 [workspace.package]
 # desktop/zed 的 crate 继承 publish/edition
 publish = false
-version = "2.1.0-rc.1"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.85.0"
 authors = ["octos team"]
@@ -475,28 +471,31 @@ wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767
 winit = "0.30.13"
 # #2234/45c — echo-free interactive secret input (safe termios wrapper; the workspace denies unsafe_code, blocking a hand-rolled termios arm)
 rpassword = "7"
+criterion = "0.5"
 # Internal crates
 octos-core = { path = "crates/octos-core" }
+octos-ui-protocol = { path = "crates/octos-ui-protocol" }
+octos-runtime-support = { path = "crates/octos-runtime-support" }
 octos-diagnostics = { path = "crates/octos-diagnostics" }
 octos-research = { path = "crates/octos-research" }
 octos-memory = { path = "crates/octos-memory" }
-octos-llm = { path = "crates/octos-llm" }
-octos-agent = { path = "crates/octos-agent" }
+oasp-sdk = { git = "https://github.com/OminiX-ai/oasp-sdk-rs.git", tag = "v0.2.3" }
+octos-llm = { path = "crates/octos-llm", default-features = false }
+octos-kernel = { path = "crates/octos-kernel" }
+octos-drivers = { path = "crates/octos-drivers" }
+octos-agent = { path = "crates/octos-agent", default-features = false }
+octos-ext-admin = { path = "crates/octos-ext-admin" }
+octos-ext-peers = { path = "crates/octos-ext-peers" }
+octos-ext-voice = { path = "crates/octos-ext-voice" }
 octos-bus = { path = "crates/octos-bus" }
 octos-workflows = { path = "crates/octos-workflows" }
-octos-server = { path = "crates/octos-server" }
 octos-store = { path = "crates/octos-store" }
 octos-services = { path = "crates/octos-services" }
+octos-server = { path = "crates/octos-server", default-features = false }
 octos-plugin = { path = "crates/octos-plugin" }
-octos-swarm = { path = "crates/octos-swarm" }
 octos-fleet = { path = "crates/octos-fleet" }
 octos-fleet-worker = { path = "crates/octos-fleet-worker" }
 octos-embed-llama = { path = "crates/octos-embed-llama" }
-# codex-rs crates (reused)
-codex-execpolicy = { git = "https://github.com/openai/codex", path = "codex-rs/execpolicy" }
-codex-state = { git = "https://github.com/openai/codex", path = "codex-rs/state" }
-codex-file-search = { git = "https://github.com/openai/codex", path = "codex-rs/file-search" }
-codex-linux-sandbox = { git = "https://github.com/openai/codex", path = "codex-rs/linux-sandbox" }
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
@@ -624,7 +623,7 @@ teloxide = { version = "0.17", default-features = false, features = ["rustls"] }
 # Pinned upstream PR #3599: the minimal Serenity backport to tokio-tungstenite
 # 0.23.1 / rustls 0.23. Octos does not expose Serenity's tungstenite error types.
 serenity = { git = "https://github.com/serenity-rs/serenity", rev = "72d99a7a477ac17618585dd306e0687b64d0070b", default-features = false, features = ["rustls_backend", "gateway", "client", "http", "model"] }
-tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
 # Email channel (optional)
 async-imap = { version = "0.11", default-features = false, features = ["runtime-tokio"] }
 tokio-rustls = { version = "0.26", default-features = false }
@@ -636,7 +635,6 @@ mailparse = "0.16"
 # Web API (optional)
 axum = { version = "0.8", features = ["multipart", "ws"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
-rust-embed = "8"
 metrics = "0.24"
 metrics-exporter-prometheus = "0.16"
 # Tracing
@@ -685,6 +683,19 @@ notify-types = { git = "https://github.com/zed-industries/notify", rev = "d842f1
 webrtc-sys = { git = "https://github.com/zed-industries/livekit-rust-sdks", rev = "fbda05eb278b4a7c5be8fc9b2a92e9b62e732236" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 crash-context = { git = "https://github.com/rust-minidump/minidump-writer", rev = "911b04e09b79b736cc15cbe712e83e2d3f348bb9" }
+# T-1165: decode CDP `Message<T>` via `serde_json::Value` instead of
+# `#[serde(untagged)]` so fractional timestamps (e.g. `Page.lifecycleEvent`)
+# keep decoding when `octoscript-schema` enables `serde_json/arbitrary_precision`.
+chromiumoxide_types = { path = "patches/chromiumoxide_types" }
+
+# The `octos --minimal` executable by itself, built for size:
+# `cargo build --locked --profile minimal -p octos-drivers --features minimal`.
+[profile.minimal]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
 
 # -- Build profiles -----------------------------------------------------------
 # dev：关闭调试信息 + strip，控制体积（zed 默认会把 exe 撑到约 2.4 GB、target 116 GB）。

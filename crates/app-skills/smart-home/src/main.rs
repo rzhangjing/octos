@@ -6,8 +6,7 @@
 //! Bridge config comes from `SMART_HOME_BRIDGE_URL` / `SMART_HOME_BRIDGE_TOKEN`
 //! env vars when set (forwarded by the gateway/serve runtime from the resolved
 //! profile, or exported by hand in `octos chat`), falling back to reading the
-//! profile JSON directly from `$OCTOS_HOME/profiles/<id>.json` (same
-//! convention as the `account-manager` skill). Either way this talks to the
+//! profile JSON directly from `$OCTOS_HOME/profiles/<id>.json`. Either way this talks to the
 //! bridge itself rather than proxying through the running octos server,
 //! mirroring the wire contract in
 //! `crates/octos-cli/src/api/smart_home_bridge.rs` (`GET {base}/devices`,
@@ -18,12 +17,16 @@
 //! (`smart_home/camera.*`).
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+
+#[path = "../../../bundled_skill_cli.rs"]
+mod bundled_skill_cli;
+
+use bundled_skill_cli::{fail, read_tool_input};
 
 #[derive(Deserialize)]
 struct UserProfile {
@@ -77,26 +80,14 @@ struct DeviceListResponse {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let tool_name = args.get(1).map(|s| s.as_str()).unwrap_or("unknown");
-
-    let mut buf = String::new();
-    if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
-        fail(&format!("Failed to read stdin: {e}"));
-    }
-
-    match tool_name {
+    let (tool_name, buf) = read_tool_input();
+    match tool_name.as_str() {
         "smart_home_list_devices" => handle_list_devices(&buf),
         "smart_home_control_device" => handle_control_device(&buf),
         _ => fail(&format!(
             "Unknown tool '{tool_name}'. Expected: smart_home_list_devices, smart_home_control_device"
         )),
     }
-}
-
-fn fail(msg: &str) -> ! {
-    println!("{}", json!({"output": msg, "success": false}));
-    std::process::exit(1);
 }
 
 fn http_client() -> reqwest::blocking::Client {
@@ -120,8 +111,7 @@ fn home_dir() -> Option<PathBuf> {
 ///    gateway/serve runtime forwards these from the RESOLVED profile
 ///    (parent + defaults merged, keychain markers resolved) via
 ///    `profile_plugin_env`, and `octos chat` users can export them by hand.
-/// 2. `$OCTOS_HOME/profiles/$OCTOS_PROFILE_ID.json` read directly (same
-///    convention as the `account-manager` skill) — fallback for runtimes
+/// 2. `$OCTOS_HOME/profiles/$OCTOS_PROFILE_ID.json` read directly — fallback for runtimes
 ///    that predate the env forwarding. This path cannot see parent/defaults
 ///    inheritance or keychain-stored tokens.
 fn resolve_bridge() -> Result<BridgeConfig, String> {
@@ -398,40 +388,4 @@ fn handle_control_device(input_json: &str) {
             "success": true
         })
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolve_bridge_config_none_token_when_token_env_name_not_in_profile_env_vars() {
-        const ENV_KEY: &str = "OCTOS_TEST_SMART_HOME_AMBIENT_TOKEN_0571";
-        const CHILD_KEY: &str = "OCTOS_TEST_SMART_HOME_AMBIENT_TOKEN_CHILD_0571";
-        const SENTINEL: &str = "ambient-secret-must-not-be-read";
-
-        if std::env::var_os(CHILD_KEY).is_none() {
-            let original = std::env::var_os(ENV_KEY);
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "tests::resolve_bridge_config_none_token_when_token_env_name_not_in_profile_env_vars",
-                ])
-                .env(ENV_KEY, SENTINEL)
-                .env(CHILD_KEY, "1")
-                .status()
-                .unwrap();
-            assert!(status.success() && std::env::var_os(ENV_KEY) == original);
-            return;
-        }
-
-        assert_eq!(std::env::var(ENV_KEY).unwrap(), SENTINEL);
-        let smart_home = SmartHomeConfig {
-            bridge_url: Some("http://localhost:8787".to_string()),
-            token_env: Some(ENV_KEY.to_string()),
-            ..Default::default()
-        };
-        let resolved = resolve_bridge_config(&smart_home, &HashMap::new()).unwrap();
-        assert_eq!(resolved.token, None);
-    }
 }

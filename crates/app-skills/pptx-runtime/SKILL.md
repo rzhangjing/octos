@@ -9,6 +9,42 @@ an image generator or another task scheduler. Use the existing image-generation 
 and peer sessions selected for the task. Read the returned PNG files with the host's
 image-capable `read_file` tool; paths alone are not visual review.
 
+For the full-deck one-maker-per-page workflow, read [page-first admission](references/page-first.md).
+For new separable decks, give each page its own maker and independent reviewer. Use each executing session’s exact identity. When staging returns only a slug or queue key, put a lightweight doctor call (`check_renderer:false`) in the initial peer briefs and collect `continuation.host_identity` replies in parallel. Freeze their version 2 plan with `evidence_init` using `verification_mode:"per_page"`. Every page owns its art, render, repair and final visual verdict before compilation.
+The coordinator dispatches unresolved scoring and capability questions to Octos
+peers through [page dispatch](references/page-dispatch.md). The original
+reviewer retains the verdict and the quality gate remains in force.
+The coordinator declares the complete task-local plan before production. `page_gate`
+reports bound per-page review readiness; `build`/`cycle` and `batch` then refuse
+multi-page output until the active plan passes. This checks evidence and ownership
+declarations, not whether real peers ran or whether a model's visual score is correct.
+
+`page_publish` derives the assigned candidate manifest from a current one-page
+cycle and native render receipts. A one-page `cycle` accepts
+`publish_candidate:true` to do this in the same call. Existing post-build edits
+require the actual `artifact`, `render_receipt` and ordered native `receipts`;
+do not silently publish the pre-repair PPTX. Publication emits review handoff
+data. Use `freeze_inputs:true` to keep the published page's root and
+source immutable. Reviewers submit their own judgment and actual evidence with
+`page_review_submit` using the exact candidate ID. See
+[page verdict](references/page-verdict.md). The host uses its existing
+peer queue to route the fresh candidate to its independent reviewer.
+
+Use page `bullet_lists` for OCR-backed lists. One marker starts one native
+paragraph; its unmarked continuation rows share that paragraph and wrap at the
+list's right edge. For reconstruction the artwork owns each visible marker by default.
+The text box carries editable body copy. Check the blank and full renders
+for exactly one marker at each reference position. The build receipt binds every contributing source row to the
+reopened item. See the production skill's `references/native-builder.md`.
+**Enforced low-turn workflow & schema rules (reconstruction, review & repair):**
+1. **Check capabilities & schemas first:** Call `doctor` once (`ocr.available == false` on Linux → never call `action: "ocr"`; use supplied OCR JSON files instead). Use `{"action":"help","topic":"<action>"}` for exact schemas (`review_sheet`, `source_lines`, `operations`, `cycle`, `patch`, `raster_overlap`, `fit`, `layout_region`).
+2. **One-shot spec build + auto-preview `cycle`:** Compute coordinates up front (programmatically with `jq`/TSV or a single `write_file`), author the complete page spec in one pass, and run ONE `cycle` (`width: 1376` is fast and crisp). `cycle` automatically writes and attaches compact `review-overview.jpg` (`[design | render]` side-by-side JPEG, ~150–300 KB) directly in `model_media` — do NOT separately `read_file` 3–4 MB full-res PNGs when `review-overview.jpg` already shows the slide. Hand off early via `peer_publish` without self-tweaking loops.
+3. **Batch visual review with `review_sheet` (standalone `crop` is blocked):** Top-level `action: "crop"` is rejected. Use `action: "review_sheet"` with `.jpg` output to inspect:
+   - **Multi-slide overview in 1 call:** `{"action":"review_sheet","output":"work/overview.jpg","columns":2,"items":["delivery/P01-preview.png",...]}`
+   - **Multi-region detail zoom in 1 call:** `{"action":"review_sheet","output":"work/p17-zoom.jpg","items":[{"label":"phone","left":"input/p17/original.png","right":"delivery/P17-preview.png","box":[0.05,0.22,0.48,0.65]}, ...]}` — normalized `0..1` `[x,y,w,h]` boxes auto-align mismatched resolutions (`2752x1536` vs `1600x900`) and return ONE compact JPEG directly in `model_media`. Cap review at **1–2 `review_sheet` calls per slide**.
+4. **Batch repairs & tight QA budget:** Apply all fixes for a slide in ONE `patch` + `cycle` (bundled via `action: "operations"`). For multi-slide independent QA audits, start with ONE 4-slide `review_sheet` + `inspect` across all decks, then build at most ONE zoomed `review_sheet` per slide with actual visual suspects (target ≤ 20 turns total; never create dozens of individual crop PNGs).
+5. **Key coordinate & file rules:** `box` is ALWAYS `[x, y, width, height]` (NOT `[x1, y1, x2, y2]`); `patch` and `cycle` require a **fresh** `output` path; `canvas.width_px / height_px` must match physical `width_in / height_in`. For `source_lines`, `ocr` requires `{source_sha256, canvas:[w,h], lines:[{text,box:[x,y,w,h]}]}` (or omit `ocr` and pass `additional_lines`).
+
 Choose local text targets and same-role sizes from the artwork before fitting.
 `patch` merges partial `set.format` values by default and reports effective
 before/after formatting; use explicit `format_mode:"replace"` to reset overrides.
@@ -17,9 +53,27 @@ retains the canonical copy, and validates complete non-overlapping `copy_range`
 coverage. It cannot replace a written symbol with a claimed raster equivalent.
 See the production skill's `references/rust-runtime.md` for these schemas.
 
-`cycle` also emits native QA for every text object. `evidence_record` independently
-remeasures the actual PPTX and cannot clear machine failures through model
-pass/dismissal claims. Use `qa_check` for a standalone check (CLI exit 2 means
+Stage approved text on the page row as `editable_copy`, mapping each occurrence ID to its text. On publication the independent reviewer compares the reconstruction with its original and records any material discrepancies against that candidate. A draft cycle lists all missing native occurrences in `missing_editable_copy`. Restore them before sending the page for review.
+
+When preparation identifies local illustrations to retain, bind its reference,
+preparation and text measurements once on the coordinator's page assignment.
+The runtime picks up bound `preparation` and `measurements` job inputs alongside
+the reference, or an explicit `source_artwork` handoff. Build and cycle inherit those regions even when the maker omits
+them. Consecutive `text.fitSingleLine` operations report conflicting font floors
+together with the affected shape names and native point sizes.
+
+For a single-page PPTX, `batch` accepts `shape.matchStroke`, `text.fitSingleLine`
+and `shape.replaceWithLayout`. Use these when the reference stroke, legal text box
+or replacement layout is known. The runtime chooses the physical edits and
+returns their results. See `help` with `topic:"batch"` for the parameter names.
+
+`cycle` also emits native QA for every text object. After each `cycle`, run
+`{"action":"check","cycle":"<attempt>/cycle.json"}` once: it remeasures the
+actual PPTX and returns every native problem in one bounded list (`findings`,
+`by_code`, `diagnosis`); model pass/dismissal claims cannot clear it. Add
+`"record":true` once content and layout are settled so later attempts are held
+to those constraints. `evidence_record`, `evidence_retarget` and `review_merge`
+are retired and return `status:"retired"` without evaluating. Use `qa_check` for a standalone check (CLI exit 2 means
 fail/unknown). Call `action: qa_help` for the embedded constraint schemas,
 repair feedback, coverage limits and the distinction between mechanical and visual
 acceptance. No extra model-written harness or checking script is needed.
@@ -37,22 +91,19 @@ matched before/current contextual crops for changed objects, and the persistent,
 new and no-longer-detected mechanical findings. The report never labels a blank
 as a design reference. Read the images using the host's image-capable tool and
 give the pack to the existing independent peer; generating it is not inspection.
-`pages` optionally limits an intermediate check; final review must cover all pages.
+`pages` / `page_numbers` selects a page batch. Unscoped multi-page requests return a lightweight plan without crops. Submit the page reviews, then run `check` on the same cycle; final review must cover all pages. See [review lifecycle](references/review-lifecycle.md).
 Changed acceptance targets or measurement criteria cannot count as repaired defects.
 
 `review_pack` also produces a detector-independent inventory of **every** text
 object, matched native-pixel crops, small `view_batches`, and an unreviewed
 `object-review-template.json`. Follow [object visual review](references/object-visual-review.md).
-`evidence_record` requires current object-level observations for ownership,
+Review requires current object-level observations for ownership,
 containment, alignment, direction and typography; missing/stale observations stay
 unknown. Whole-page claims cannot substitute for this evidence. Use the selected
 model's own vision; no additional vision service is introduced.
 
-New tasks separately require reference fidelity for objects with design images.
-Readable text cannot waive new interference or changed layout. Rust binds the
-original/blank/current evidence and registers confirmed defects before repair.
-See [review lifecycle](references/review-lifecycle.md) for structured observations,
-safe local background repairs, third-session arbitration, and bounded exit.
+See [review lifecycle](references/review-lifecycle.md) for the review pack/submit
+flow and peer collaboration.
 
 The index also includes `relation_signals`: local surface directions/offsets and
 canonical-text OCR reference candidates. Treat them as measured questions, not
@@ -111,7 +162,7 @@ collisions, use `layout_search` rather than repeatedly guessing coordinates.
 Choose an independent local `area`, include solid illustration interiors in
 `forbidden`, and inspect the returned obstacle overlay and candidate PNGs.
 `register:true` freezes those constraints for automatic checks of the actual
-PPTX in later `cycle`, `qa_check` and `evidence_record`; a prose pass cannot
+PPTX in later `cycle` and `qa_check`; a prose pass cannot
 clear a remaining collision. See [placement](references/placement.md) for syntax
 and conservative detector limits. Apply a chosen proposal through the existing
 page source, rebuild, and check the composite with its neighbors. An empty
@@ -138,8 +189,8 @@ maximum-size fitting can yield different sizes and is not a uniform-list solver.
 and source-format mismatches per object. For repeated labels, declare each
 same-role set in its page's `typography_groups`, e.g.
 `[{"id":"steps","members":["step-a","step-b"],"fields":["font","size_pt"],"basis":"same-level step descriptions; heading excluded"}]`.
-The producer decides membership from the design, not page numbers. `cycle`,
-`qa_check` and `evidence_record` check the reopened PPTX formatting and produce
+The producer decides membership from the design, not page numbers. `cycle`
+and `qa_check` check the reopened PPTX formatting and produce
 `TYPOGRAPHY_GROUP_MISMATCH` for differences. Do not include deliberate hierarchy
 differences. Existing group constraints are retained during repair; deleting
 members does not count as fixing typography. Groups are an explicit contract,
@@ -148,8 +199,8 @@ for remaining differences from the local Codex scripts.
 
 `cycle` generates whole-page comparisons for every declared design reference.
 Read the comparison manifest and actual images; classify all regions in the
-existing review's `comparisons` entries. `evidence_record` keeps missing/stale
-coverage incomplete and reuses reviews only for unchanged image hashes. For an
+existing review's `comparisons` entries. Missing/stale coverage stays incomplete,
+and reviews are reused only for unchanged image hashes. For an
 older cycle use `compare_cycle`, without rebuilding its PPTX. Differences are
 review prompts, not automatic defects or a quality score. Comparison reports also
 include `label_evidence`: contextual design/render/difference panels and placement,
@@ -179,10 +230,9 @@ Use fresh output paths: the tool refuses to overwrite deck sources or previous a
 
 Text localization: `action: ocr` (macOS Vision) returns hash-bound text candidates,
 confidence and pixel quadrilaterals. `doctor` reports availability. It is not an
-exact transcript or visual acceptance check. Under Octos, `evidence_init` binds
-to the host's actual execution identity; omit hand-written owner nicknames.
+exact transcript or visual acceptance check.
 
-Before a repair cycle, read [review lifecycle](references/review-lifecycle.md) for immediate defect registration, a predeclared independent verification route, and safe local evidence reuse.
+Before a repair cycle, read [review lifecycle](references/review-lifecycle.md).
 
 Use `operations` with ordered `steps` (ordinary action requests) and optional workspace
 `images` to return crops/OCR/patch/cycle results and actual pixels in one tool
@@ -203,5 +253,7 @@ and binds their image bytes into the checked cycle. Use this path for supported
 local repairs instead of post-build insertion/reordering. It does not approve
 texture seams, erase glyphs automatically, or make raster text editable. Schemas
 are in the production skill's native-builder and rust-runtime references.
+
+For a deck assembled from accepted page artifacts, use the [assembled delivery review](references/assembled-delivery.md). With per-page delivery the coordinator supplies the assembly receipt and QA path to `evidence_assembled`. An explicitly requested independent whole-deck review uses the separate rendered-deck procedure.
 
 For reconstruction from an original image, use `source_lines` before making the first spec. Keep the returned source IDs on editable objects, repair by the same IDs, and complete the independent per-line review on the actual candidate. See `references/placement.md` and `references/review-lifecycle.md`.

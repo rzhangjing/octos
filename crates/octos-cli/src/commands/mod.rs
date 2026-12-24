@@ -1,7 +1,6 @@
 //! CLI commands for octos.
 
 mod account;
-pub mod acp;
 mod admin;
 mod auth;
 mod cache;
@@ -21,7 +20,9 @@ mod inbox;
 
 mod init;
 mod ledger;
+#[cfg(feature = "mcp")]
 pub mod mcp;
+#[cfg(feature = "mcp")]
 pub mod mcp_serve;
 mod memory;
 pub(crate) mod obs_resolve;
@@ -41,7 +42,7 @@ mod profile;
 mod serve;
 pub mod serve_console;
 pub mod skills;
-pub(crate) mod skills_dev;
+pub(crate) use crate::skills_dev;
 mod status;
 mod steer;
 mod update;
@@ -52,14 +53,6 @@ use clap::{Parser, Subcommand};
 use eyre::Result;
 
 pub use account::AccountCommand;
-pub use acp::{AcpCommand, NotifyIfBusy, NotifyRequest, NotifyResponse};
-// Test-support seam for the `octos acp` bridge: the end-to-end integration test
-// in `crates/octos-cli/tests/acp_integration.rs` drives the real ACP handler
-// wiring with a `MockLlm`-backed agent over an in-process transport. Hidden
-// from docs; not part of the stable surface.
-#[doc(hidden)]
-#[cfg(feature = "api")]
-pub use acp::{OctosAcpAgentTransport, TestAgentFactory};
 pub use admin::AdminCommand;
 pub use auth::AuthCommand;
 pub use cache::CacheCommand;
@@ -79,7 +72,9 @@ pub use inbox::InboxCommand;
 
 pub use init::InitCommand;
 pub use ledger::LedgerCommand;
+#[cfg(feature = "mcp")]
 pub use mcp::McpCommand;
+#[cfg(feature = "mcp")]
 pub use mcp_serve::McpServeCommand;
 pub use memory::MemoryCommand;
 pub(crate) use obs_resolve as obs;
@@ -133,8 +128,6 @@ pub enum Command {
     HostPatch(HostPatchCommand),
     /// Manage sub-accounts under profiles.
     Account(AccountCommand),
-    /// Run as an Agent Client Protocol (ACP) agent over stdio (Zed, etc.).
-    Acp(AcpCommand),
     /// Admin commands for tenant and tunnel management.
     Admin(AdminCommand),
     /// Manage authentication for LLM providers.
@@ -158,12 +151,14 @@ pub enum Command {
     /// Query inbox notes file paths (read-only; OLP observability).
     Inbox(InboxCommand),
     /// Manage OAuth-authenticated MCP servers (`login`/`logout`).
+    #[cfg(feature = "mcp")]
     Mcp(McpCommand),
     /// Inspect and drive the memory-refresh pipeline.
     Memory(MemoryCommand),
     /// Portable profile export (QR) and payload inspection.
     Profile(ProfileCommand),
     /// Run as an MCP server so outer orchestrators can invoke octos as a sub-agent.
+    #[cfg(feature = "mcp")]
     McpServe(McpServeCommand),
     /// Start the REST API server (requires --features api).
     #[cfg(feature = "api")]
@@ -210,7 +205,9 @@ pub enum Command {
 /// Every other command keeps its historical stdout console routing untouched.
 pub fn reserve_stdout(command: &Command) -> bool {
     match command {
-        Command::Acp(_) | Command::Profile(_) | Command::McpServe(_) | Command::Chat(_) => true,
+        #[cfg(feature = "mcp")]
+        Command::McpServe(_) => true,
+        Command::Profile(_) | Command::Chat(_) => true,
         // `inbox path` is a machine-readable single path.
         Command::Inbox(_) => true,
         Command::Doctor(cmd) => cmd.json,
@@ -268,80 +265,13 @@ pub fn resolve_command_context(
     Ok(ctx)
 }
 
-/// Load a prompt from `~/.octos/prompts/{name}.md` at runtime.
-/// Falls back to `compiled_default` if the file doesn't exist or is empty.
-pub(crate) fn load_prompt(name: &str, compiled_default: &str) -> String {
-    if let Some(home) = dirs::home_dir() {
-        let path = home.join(".octos/prompts").join(format!("{name}.md"));
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            let trimmed = content.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    compiled_default.to_string()
-}
-
-/// Load optional bootstrap/personality files from the .octos/ directory.
-/// Used by both chat and gateway to build the system prompt from AGENTS.md, SOUL.md, etc.
-pub(crate) fn load_bootstrap_files(data_dir: &std::path::Path) -> String {
-    const FILES: &[&str] = &["AGENTS.md", "SOUL.md", "USER.md", "TOOLS.md", "IDENTITY.md"];
-    let mut parts = Vec::new();
-    for filename in FILES {
-        let path = data_dir.join(filename);
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            let trimmed = content.trim();
-            if !trimmed.is_empty() {
-                parts.push(format!("## {filename}\n\n{trimmed}"));
-            }
-        }
-    }
-    parts.join("\n\n")
-}
-
-/// M8.3: load a profile's `system_prompt_template` hint.
-///
-/// The path is treated as relative to `~/.octos/profiles/<profile_name>/`.
-/// Missing files are not an error — we log and return `None` so the agent
-/// keeps its default prompt. Empty files are also treated as missing.
-pub(crate) fn load_profile_prompt_template(
-    profile_name: &str,
-    template_rel: &std::path::Path,
-) -> Option<String> {
-    let home = dirs::home_dir()?;
-    let base = home.join(".octos/profiles").join(profile_name);
-    let path = base.join(template_rel);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                tracing::warn!(
-                    path = %path.display(),
-                    "profile system_prompt_template exists but is empty; using default prompt"
-                );
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        Err(err) => {
-            tracing::warn!(
-                path = %path.display(),
-                error = %err,
-                "profile system_prompt_template not found; using default prompt"
-            );
-            None
-        }
-    }
-}
+pub(crate) use octos_services::runtime_prompts::load_prompt;
 
 impl Executable for Command {
     fn execute(self) -> Result<()> {
         match self {
             Self::HostPatch(cmd) => cmd.execute(),
             Self::Account(cmd) => cmd.execute(),
-            Self::Acp(cmd) => cmd.execute(),
             Self::Admin(cmd) => cmd.execute(),
             Self::Auth(cmd) => cmd.execute(),
             Self::Channels(cmd) => cmd.execute(),
@@ -353,8 +283,10 @@ impl Executable for Command {
             Self::Docs(cmd) => cmd.execute(),
             Self::Init(cmd) => cmd.execute(),
             Self::Inbox(cmd) => cmd.execute(),
+            #[cfg(feature = "mcp")]
             Self::Mcp(cmd) => cmd.execute(),
             Self::Profile(cmd) => cmd.execute(),
+            #[cfg(feature = "mcp")]
             Self::McpServe(cmd) => cmd.execute(),
             #[cfg(feature = "api")]
             Self::Serve(cmd) => cmd.execute(),

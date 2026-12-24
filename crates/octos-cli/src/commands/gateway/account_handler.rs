@@ -16,26 +16,49 @@ fn verify_sub_account(
     }
 }
 
+fn set_sub_account_enabled(
+    store: &crate::profiles::ProfileStore,
+    sub_id: &str,
+    parent_id: &str,
+    enable: bool,
+) -> String {
+    let (usage_cmd, verb, action) = if enable {
+        ("start", "Enabled", "start")
+    } else {
+        ("stop", "Disabled", "stop")
+    };
+    if sub_id.is_empty() {
+        return format!("Usage: /account {usage_cmd} <sub-id>");
+    }
+    let mut profile = match verify_sub_account(store, sub_id, parent_id) {
+        Ok(p) => p,
+        Err(msg) => return msg,
+    };
+    profile.enabled = enable;
+    profile.updated_at = chrono::Utc::now();
+    match store.save(&profile) {
+        Ok(()) => format!("{verb} sub-account: {sub_id}\nGateway will {action} within ~5 seconds."),
+        Err(e) => format!("Error saving: {e}"),
+    }
+}
+
 /// Handle /account command — sub-account CRUD operations.
 pub async fn handle_account_command(
     args: &str,
     parent_profile_id: Option<&str>,
     profile_store: &Option<Arc<crate::profiles::ProfileStore>>,
 ) -> String {
-    let parent_id = match parent_profile_id {
-        Some(id) => id,
-        None => return "Account management requires a profile-based gateway.".to_string(),
+    let Some(parent_id) = parent_profile_id else {
+        return "Account management requires a profile-based gateway.".to_string();
+    };
+    let Some(store) = profile_store else {
+        return "Account management is not available (no octos-home configured).".to_string();
     };
 
-    let store = match profile_store {
-        Some(s) => s,
-        None => {
-            return "Account management is not available (no octos-home configured).".to_string();
-        }
-    };
-
-    let parts: Vec<&str> = args.splitn(2, ' ').collect();
-    match parts.first().copied().unwrap_or("list") {
+    let (cmd, rest) = args
+        .split_once(' ')
+        .map_or((args, ""), |(c, r)| (c, r.trim()));
+    match cmd {
         "" | "list" => match store.list_sub_accounts(parent_id) {
             Ok(subs) if subs.is_empty() => {
                 "No sub-accounts.\nCreate one with: /account create <sub-account-id> <public-subdomain> <display name>".to_string()
@@ -48,22 +71,7 @@ pub async fn handle_account_command(
                         .config
                         .channels
                         .iter()
-                        .map(|c| match c {
-                            crate::profiles::ChannelCredentials::Telegram { .. } => "telegram",
-                            crate::profiles::ChannelCredentials::Discord { .. } => "discord",
-                            crate::profiles::ChannelCredentials::DingTalk { .. } => "dingtalk",
-                            crate::profiles::ChannelCredentials::Slack { .. } => "slack",
-                            crate::profiles::ChannelCredentials::WhatsApp { .. } => "whatsapp",
-                            crate::profiles::ChannelCredentials::Feishu { .. } => "feishu",
-                            crate::profiles::ChannelCredentials::Email { .. } => "email",
-                            crate::profiles::ChannelCredentials::Twilio { .. } => "twilio",
-                            crate::profiles::ChannelCredentials::Api { .. } => "api",
-                            crate::profiles::ChannelCredentials::WeComBot { .. } => "wecom-bot",
-                            crate::profiles::ChannelCredentials::Matrix { .. } => "matrix",
-                            crate::profiles::ChannelCredentials::QQBot { .. } => "qq-bot",
-                            crate::profiles::ChannelCredentials::WeChat { .. } => "wechat",
-                            crate::profiles::ChannelCredentials::Line { .. } => "line",
-                        })
+                        .map(crate::commands::account::channel_type)
                         .collect();
                     let sb = if s.config.sandbox.enabled {
                         " | sandbox: ON"
@@ -84,8 +92,7 @@ pub async fn handle_account_command(
         },
 
         "create" => {
-            let raw = parts.get(1).copied().unwrap_or("").trim();
-            let mut fields = raw.splitn(3, ' ');
+            let mut fields = rest.splitn(3, ' ');
             let sub_account_id = fields.next().unwrap_or("").trim();
             let public_subdomain = fields.next().unwrap_or("").trim();
             let name = fields.next().unwrap_or("").trim();
@@ -109,88 +116,52 @@ pub async fn handle_account_command(
         }
 
         "delete" => {
-            let sub_id = parts.get(1).copied().unwrap_or("").trim();
-            if sub_id.is_empty() {
+            if rest.is_empty() {
                 return "Usage: /account delete <sub-id>".to_string();
             }
-            let profile = match verify_sub_account(store, sub_id, parent_id) {
+            let profile = match verify_sub_account(store, rest, parent_id) {
                 Ok(profile) => profile,
                 Err(msg) => return msg,
             };
-            match store.delete(sub_id) {
+            match store.delete(rest) {
                 Ok(true) => {
                     crate::profiles::release_deleted_profiles_keychain_items(
                         store,
                         std::iter::once(&profile),
                     );
-                    format!("Deleted sub-account: {sub_id}")
+                    format!("Deleted sub-account: {rest}")
                 }
-                Ok(false) => format!("Sub-account '{sub_id}' not found"),
+                Ok(false) => format!("Sub-account '{rest}' not found"),
                 Err(e) => format!("Error: {e}"),
             }
         }
 
-        "update" => handle_account_update(parts.get(1).copied().unwrap_or(""), parent_id, store),
+        "update" => handle_account_update(rest, parent_id, store),
 
         // /account start <sub-id> — enable and trigger gateway start
-        "start" | "enable" => {
-            let sub_id = parts.get(1).copied().unwrap_or("").trim();
-            if sub_id.is_empty() {
-                return "Usage: /account start <sub-id>".to_string();
-            }
-            let mut profile = match verify_sub_account(store, sub_id, parent_id) {
-                Ok(p) => p,
-                Err(msg) => return msg,
-            };
-            profile.enabled = true;
-            profile.updated_at = chrono::Utc::now();
-            match store.save(&profile) {
-                Ok(()) => {
-                    format!("Enabled sub-account: {sub_id}\nGateway will start within ~5 seconds.")
-                }
-                Err(e) => format!("Error saving: {e}"),
-            }
-        }
+        "start" | "enable" => set_sub_account_enabled(store, rest, parent_id, true),
 
         // /account stop <sub-id> — disable and trigger gateway stop
-        "stop" | "disable" => {
-            let sub_id = parts.get(1).copied().unwrap_or("").trim();
-            if sub_id.is_empty() {
-                return "Usage: /account stop <sub-id>".to_string();
-            }
-            let mut profile = match verify_sub_account(store, sub_id, parent_id) {
-                Ok(p) => p,
-                Err(msg) => return msg,
-            };
-            profile.enabled = false;
-            profile.updated_at = chrono::Utc::now();
-            match store.save(&profile) {
-                Ok(()) => {
-                    format!("Disabled sub-account: {sub_id}\nGateway will stop within ~5 seconds.")
-                }
-                Err(e) => format!("Error saving: {e}"),
-            }
-        }
+        "stop" | "disable" => set_sub_account_enabled(store, rest, parent_id, false),
 
         // /account restart <sub-id> — touch profile to trigger gateway restart
         "restart" => {
-            let sub_id = parts.get(1).copied().unwrap_or("").trim();
-            if sub_id.is_empty() {
+            if rest.is_empty() {
                 return "Usage: /account restart <sub-id>".to_string();
             }
-            let mut profile = match verify_sub_account(store, sub_id, parent_id) {
+            let mut profile = match verify_sub_account(store, rest, parent_id) {
                 Ok(p) => p,
                 Err(msg) => return msg,
             };
             if !profile.enabled {
                 return format!(
-                    "Sub-account '{sub_id}' is disabled. Use /account start {sub_id} first."
+                    "Sub-account '{rest}' is disabled. Use /account start {rest} first."
                 );
             }
             profile.updated_at = chrono::Utc::now();
             match store.save(&profile) {
                 Ok(()) => format!(
-                    "Restarting sub-account: {sub_id}\nGateway will restart within ~5 seconds."
+                    "Restarting sub-account: {rest}\nGateway will restart within ~5 seconds."
                 ),
                 Err(e) => format!("Error saving: {e}"),
             }
@@ -214,7 +185,7 @@ fn handle_account_update(
     let kv_str = tokens.next().unwrap_or("").trim();
     if sub_id.is_empty() || kv_str.is_empty() {
         return "Usage: /account update <sub-id> key=value [key=value ...]\n\
-            Keys: telegram-token, telegram-senders, whatsapp, \
+            Keys: telegram-token, telegram-senders, \
             feishu-app-id, feishu-app-secret, system-prompt, enabled, \
             sandbox, sandbox-mode, sandbox-network\n\
             Example: /account update my--bot sandbox=true sandbox-mode=auto"
@@ -229,102 +200,35 @@ fn handle_account_update(
 
     // Parse key=value pairs (simple split on '=')
     for pair in kv_str.split_whitespace() {
-        let mut kv = pair.splitn(2, '=');
-        let key = kv.next().unwrap_or("");
-        let val = kv.next().unwrap_or("");
+        let (key, val) = pair.split_once('=').unwrap_or((pair, ""));
         match key {
             "telegram-token" => {
-                let env_name = format!(
-                    "TELEGRAM_BOT_TOKEN_{}",
-                    profile.name.to_uppercase().replace([' ', '-'], "_")
-                );
-                profile.config.channels.retain(|ch| {
-                    !matches!(ch, crate::profiles::ChannelCredentials::Telegram { .. })
-                });
-                profile
-                    .config
-                    .channels
-                    .push(crate::profiles::ChannelCredentials::Telegram {
-                        token_env: env_name.clone(),
-                        allowed_senders: String::new(),
-                    });
-                profile.config.env_vars.insert(env_name, val.to_string());
+                crate::commands::account::set_telegram_channel(&mut profile, val, String::new());
                 changed.push("telegram channel");
             }
             "telegram-senders" => {
-                let mut found = false;
-                for ch in &mut profile.config.channels {
-                    if let crate::profiles::ChannelCredentials::Telegram {
-                        allowed_senders, ..
-                    } = ch
-                    {
-                        *allowed_senders = val.to_string();
-                        found = true;
-                    }
-                }
-                if found {
-                    changed.push("telegram senders");
-                } else {
+                if !crate::commands::account::update_telegram_senders(&mut profile, val) {
                     return "No Telegram channel to update senders on. Set telegram-token first."
                         .to_string();
                 }
+                changed.push("telegram senders");
             }
-            "whatsapp" => {
-                profile.config.channels.retain(|ch| {
-                    !matches!(ch, crate::profiles::ChannelCredentials::WhatsApp { .. })
-                });
-                if val == "true" || val == "1" {
-                    profile
-                        .config
-                        .channels
-                        .push(crate::profiles::ChannelCredentials::WhatsApp {
-                            bridge_url: String::new(),
-                        });
-                    changed.push("whatsapp enabled");
-                } else {
-                    changed.push("whatsapp disabled");
-                }
+            "feishu-app-id" => {
+                crate::commands::account::upsert_feishu_channel(
+                    &mut profile,
+                    Some(val),
+                    None,
+                    false,
+                );
+                changed.push("feishu channel");
             }
-            "feishu-app-id" | "feishu-app-secret" => {
-                let id_env = format!(
-                    "LARK_APP_ID_{}",
-                    profile.name.to_uppercase().replace([' ', '-'], "_")
+            "feishu-app-secret" => {
+                crate::commands::account::upsert_feishu_channel(
+                    &mut profile,
+                    None,
+                    Some(val),
+                    false,
                 );
-                let secret_env = format!(
-                    "LARK_APP_SECRET_{}",
-                    profile.name.to_uppercase().replace([' ', '-'], "_")
-                );
-                if key == "feishu-app-id" {
-                    profile
-                        .config
-                        .env_vars
-                        .insert(id_env.clone(), val.to_string());
-                } else {
-                    profile
-                        .config
-                        .env_vars
-                        .insert(secret_env.clone(), val.to_string());
-                }
-                // Ensure Feishu channel exists
-                if !profile
-                    .config
-                    .channels
-                    .iter()
-                    .any(|ch| matches!(ch, crate::profiles::ChannelCredentials::Feishu { .. }))
-                {
-                    profile
-                        .config
-                        .channels
-                        .push(crate::profiles::ChannelCredentials::Feishu {
-                            app_id_env: id_env,
-                            app_secret_env: secret_env,
-                            mode: "webhook".to_string(),
-                            region: String::new(),
-                            webhook_port: None,
-                            verification_token_env: String::new(),
-                            encrypt_key_env: String::new(),
-                        });
-                }
                 changed.push("feishu channel");
             }
             "system-prompt" => {
@@ -376,7 +280,7 @@ fn handle_account_update(
             }
             _ => {
                 return format!(
-                    "Unknown key: {key}\nValid keys: telegram-token, telegram-senders, whatsapp, feishu-app-id, feishu-app-secret, system-prompt, enabled, sandbox, sandbox-mode, sandbox-network"
+                    "Unknown key: {key}\nValid keys: telegram-token, telegram-senders, feishu-app-id, feishu-app-secret, system-prompt, enabled, sandbox, sandbox-mode, sandbox-network"
                 );
             }
         }

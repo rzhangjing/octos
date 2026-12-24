@@ -256,15 +256,16 @@ fn nonempty_note(value: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Reuse observations only for exactly unchanged reference/blank/render bytes.
-/// The model still supplies judgments; missing/stale coverage never means pass.
-pub fn assess(
+/// A page pack validates only the reports it contains. Whole-deck recording
+/// always uses assess() above and cannot omit any page or reference binding.
+pub fn assess_scoped(
     ctx: &Context,
     cycle: &Value,
     spec: &Spec,
     review: &Value,
     old: &Value,
     override_path: Option<&str>,
+    pages: Option<&BTreeSet<String>>,
 ) -> Result<Coverage> {
     let mut out = Coverage {
         artifacts: vec![],
@@ -283,6 +284,7 @@ pub fn assess(
         .pages
         .iter()
         .filter(|p| p.design.is_some())
+        .filter(|p| pages.is_none_or(|selected| selected.contains(&p.id)))
         .map(|p| p.id.clone())
         .collect();
     ensure!(
@@ -345,6 +347,7 @@ pub fn assess(
         .iter()
         .enumerate()
         .filter(|(_, p)| p.design.is_some())
+        .filter(|(_, p)| pages.is_none_or(|selected| selected.contains(&p.id)))
     {
         let current = inputs(ctx, &cycle, spec, i)?;
         let fingerprint = key(&current);
