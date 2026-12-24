@@ -1,0 +1,37 @@
+version = 1
+
+[[assets]]
+id = 13831773488407838971
+file = "tailwind-7755938fa1bc0d2a.css"
+hash = "7755938fa1bc0d2a07240110d07084611343bbfb34ec8786c9c471c84757879f"
+content_type = "text/css"
+
+[[assets]]
+id = 16964841321244277057
+file = "latin-400-normal-ead637fd0b6b887d.woff2"
+hash = "ead637fd0b6b887d829b3ce3f25fdc242b1de0cfb69c0d97987933675d1315ba"
+content_type = "font/woff2"
+
+[[assets]]
+id = 11995379178044454747
+file = "latin-600-normal-edde7cc4e2719898.woff2"
+hash = "edde7cc4e2719898f981a6d970a756030fff75a8ed36dd6a457a60181b889ebf"
+content_type = "font/woff2"
+
+[[assets]]
+id = 256106240582113330
+file = "latin-700-normal-728e76ff0b762124.woff2"
+hash = "728e76ff0b76212419e83011f5202c2fd1144da9d7915a4fa787561f5a3f334d"
+content_type = "font/woff2"
+
+[[assets]]
+id = 17665154848750887640
+file = "latin-500-normal-6145bf6706dbc1b6.woff2"
+hash = "6145bf6706dbc1b6686f04f871489cf724951f00b752745896ccdcac07639a53"
+content_type = "font/woff2"
+
+[[assets]]
+id = 7102740960784083157
+file = "topcoat-016b106560e3200f.js"
+hash = "016b106560e3200f53c7b73bc5d6de377dc08d640558932c69c911b77ee52a52"
+content_type = "text/javascript"
